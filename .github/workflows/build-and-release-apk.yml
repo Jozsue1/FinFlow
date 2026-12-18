@@ -98,7 +98,18 @@ jobs:
       - name: Compilar APK con Gradle 9.3.1
         shell: bash
         run: |
-          gradle :app:assembleDebug --no-daemon --no-configuration-cache
+          for attempt in 1 2 3; do
+            echo "Intento de compilación $attempt de 3..."
+            if gradle :app:assembleDebug --no-daemon --no-configuration-cache; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Error temporal de red/compilación (ej. Maven Central 429). Reintentando en 20 segundos..."
+              sleep 20
+            fi
+          done
+          echo "::error::La compilación falló tras 3 intentos."
+          exit 1
 
       - name: Preparar archivo FinFlow-latest.apk
         shell: bash
