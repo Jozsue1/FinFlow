@@ -79,24 +79,21 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -s debug.keystore.base64 ]; then
-            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore || true
+            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "Origen de firma: debug.keystore.base64 del repositorio."
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore || true
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+            echo "Origen de firma: secreto DEBUG_KEYSTORE_BASE64."
+          else
+            echo "::error::Falta la firma debug.keystore.base64. Agrega el secreto DEBUG_KEYSTORE_BASE64 en GitHub (Settings -> Secrets and variables -> Actions) copiando el contenido de debug.keystore.base64 desde AI Studio para evitar conflictos de paquete y mantener Google Sign-In."
+            exit 1
           fi
 
-          if [ -s debug.keystore ] && keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
-            echo "debug.keystore restaurado y verificado correctamente."
-          else
-            echo "Generando debug.keystore temporal (si Google Sign-In falla, agrega el secreto DEBUG_KEYSTORE_BASE64)."
-            rm -f debug.keystore
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+            echo "::error::El contenido de debug.keystore.base64 no es un keystore válido."
+            exit 1
           fi
+          echo "debug.keystore restaurado y verificado correctamente."
 
       - name: Compilar APK con Gradle 9.3.1
         shell: bash

@@ -1,0 +1,65 @@
+name: Generar llave de firma (1 sola vez)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  generate-keystore:
+    name: Crear keystore permanente y huellas SHA
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Generar keystore permanente de FinFlow
+        shell: bash
+        run: |
+          mkdir -p keystore_output
+          keytool -genkeypair -v \
+            -keystore keystore_output/debug.keystore \
+            -storetype PKCS12 \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=FinFlow Personal,O=FinFlow,C=MX"
+
+          base64 -w 0 keystore_output/debug.keystore > keystore_output/DEBUG_KEYSTORE_BASE64.txt
+
+          SHA1="$(LC_ALL=C keytool -list -v -keystore keystore_output/debug.keystore -storepass android -alias androiddebugkey | grep -m1 'SHA1:' | awk '{print $2}')"
+          SHA256="$(LC_ALL=C keytool -list -v -keystore keystore_output/debug.keystore -storepass android -alias androiddebugkey | grep -m1 'SHA256:' | awk '{print $2}')"
+
+          {
+            echo "SHA-1:   $SHA1"
+            echo "SHA-256: $SHA256"
+          } > keystore_output/HUELLAS_FIREBASE.txt
+
+          {
+            echo "## Llave de firma generada (usarla 1 sola vez)"
+            echo ""
+            echo "### 1. Huellas para Firebase Console (Google Sign-In)"
+            echo "Copia estas dos huellas en **Firebase Console → Configuración del proyecto → Tus apps (Android) → Agregar huella digital**:"
+            echo ""
+            echo "- **SHA-1:** \`${SHA1}\`"
+            echo "- **SHA-256:** \`${SHA256}\`"
+            echo ""
+            echo "### 2. Secreto para GitHub Actions"
+            echo "Descarga el archivo **llave-firma-finflow** en la sección **Artifacts** abajo, abre \`DEBUG_KEYSTORE_BASE64.txt\`, copia todo su texto y guárdalo en **Settings → Secrets and variables → Actions → New repository secret** con el nombre \`DEBUG_KEYSTORE_BASE64\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -f keystore_output/debug.keystore
+
+      - name: Subir archivo privado de llave (expira en 1 día)
+        uses: actions/upload-artifact@v4
+        with:
+          name: llave-firma-finflow
+          path: |
+            keystore_output/DEBUG_KEYSTORE_BASE64.txt
+            keystore_output/HUELLAS_FIREBASE.txt
+          retention-days: 1
