@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/notif_quick_cmd_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="8dp"
+    android:paddingEnd="8dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
+
+    <LinearLayout
+        android:id="@+id/notif_quick_cmd_box_container"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:background="@drawable/bg_notif_input_box"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="6dp">
+
+        <TextView
+            android:id="@+id/notif_quick_cmd_input_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text=""
+            android:textColor="#E2E8F0"
+            android:textSize="14sp" />
+
+        <ImageView
+            android:id="@+id/notif_quick_cmd_send_btn"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_notif_send_btn"
+            android:contentDescription="Enviar"
+            android:padding="8dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_send_quick_command" />
+    </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/notif_quick_cmd_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginTop="2dp"
+        android:max="100"
+        android:progress="0"
+        android:visibility="gone" />
+
+</LinearLayout>

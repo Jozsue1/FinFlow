@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="360dp"
+    android:height="180dp"
+    android:viewportWidth="360"
+    android:viewportHeight="180">
+    <!-- Background card with deep emerald gradient -->
+    <path android:pathData="M0,0h360v180h-360z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="360"
+                android:endY="180"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#0A2E22" />
+                <item android:offset="0.6" android:color="#0F3D2E" />
+                <item android:offset="1.0" android:color="#115E59" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Decorative ambient glow circles -->
+    <path
+        android:fillColor="#1A34D399"
+        android:pathData="M300,30m-80,0a80,80 0,1 1,160 0a80,80 0,1 1,-160 0" />
+    <path
+        android:fillColor="#26F59E0B"
+        android:pathData="M60,150m-65,0a65,65 0,1 1,130 0a65,65 0,1 1,-130 0" />
+    <!-- Minimalist Grid Lines -->
+    <path
+        android:strokeColor="#1FFFFFFF"
+        android:strokeWidth="1"
+        android:pathData="M30,45L330,45M30,90L330,90M30,135L330,135" />
+    <!-- Financial Ledger Bars (Emerald & Gold) -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M56,98h18v44h-18zM104,76h18v66h-18zM152,58h18v84h-18zM200,40h18v102h-18z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M78,114h14v28h-14zM126,96h14v46h-14zM174,84h14v58h-14zM222,68h14v74h-14z" />
+    <!-- Golden Gordita Emblem on Right -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M292,90m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0" />
+    <path
+        android:fillColor="#FEF3C7"
+        android:pathData="M292,90m-32,0a32,32 0,1 1,64 0a32,32 0,1 1,-64 0" />
+    <path
+        android:fillColor="#0F3D2E"
+        android:pathData="M280,96l8,-14l7,7l11,-15l5,4l-16,21l-7,-7l-5,8z" />
+</vector>

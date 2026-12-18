@@ -1,0 +1,6 @@
+{
+  "name": "FinFlow",
+  "description": "Modern cloud-synced income, point-of-sale gorditas sales, investment inventory, and expense manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

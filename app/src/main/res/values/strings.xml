@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">FinFlow</string>
+    <string name="login_subtitle">Control de ingresos, puntos de venta y gastos sincronizados en la nube</string>
+    <string name="sign_in_with_google">Iniciar sesión con Google</string>
+    <string name="nav_income">Ingresos</string>
+    <string name="nav_expenses">Gastos</string>
+    <string name="nav_payment_plan">Plan de Pagos</string>
+    <string name="nav_accounts">Cuentas</string>
+    <string name="nav_summary">Resumen</string>
+    <string name="nav_assistant">Asistente</string>
+    <string name="nav_settings">Configuración</string>
+    <string name="add_income">Agregar Ingreso</string>
+    <string name="add_expense">Agregar Gasto</string>
+    <string name="add_category">Agregar Categoría</string>
+    <string name="add_point_of_sale">Agregar Punto de Venta</string>
+    <string name="add_product">+ Producto</string>
+    <string name="points_of_sale_title">Puntos de Venta</string>
+    <string name="weekly_activity_title">Actividad Semanal</string>
+    <string name="mark_as_paid">Marcar como Pagado</string>
+    <string name="save_paid">Guardar como Pagado</string>
+    <string name="save_pending">Guardar como Pendiente</string>
+    <string name="sign_out">Cerrar Sesión</string>
+    <string name="clear_filters_and_controls">Limpiar filtros y controles</string>
+    <string name="voice_shortcut_short_label">Gasto por Voz</string>
+    <string name="voice_shortcut_long_label">Registrar gasto por voz</string>
+    <string name="voice_shortcut_disabled_message">Acceso rápido por voz desactivado</string>
+    <string name="voice_expense_activity_title">Gasto por Voz</string>
+</resources>

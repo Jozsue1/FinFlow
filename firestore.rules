@@ -1,0 +1,701 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNumber(val) {
+      return val is int || val is float;
+    }
+
+    function isValidUnitString(unit) {
+      return unit is string && unit.size() >= 1 && unit.size() <= 30 && (
+        unit == 'kg' ||
+        unit == 'kilo' ||
+        unit == 'kilos' ||
+        unit == 'pieza' ||
+        unit == 'bulto' ||
+        unit == 'bultos' ||
+        unit == 'paquete' ||
+        unit == 'litros' ||
+        unit == 'venta_libre' ||
+        unit == 'venta libre' ||
+        unit == 'paquetes' ||
+        unit == 'unidades' ||
+        unit == 'liters' ||
+        unit == 'packages' ||
+        unit == 'units' ||
+        unit == 'unidad' ||
+        unit == 'litro' ||
+        unit == 'gramos' ||
+        unit == 'piezas' ||
+        unit == 'cajas' ||
+        unit == 'bolsas'
+      );
+    }
+
+    // Validation Blueprints
+    function isValidTransaction(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.type is string && (data.type == 'INCOME' || data.type == 'EXPENSE') &&
+             isNumber(data.dateMillis) && data.dateMillis >= 0 &&
+             isNumber(data.year) && data.year >= 1970 && data.year <= 2100 &&
+             isNumber(data.weekOfYear) && data.weekOfYear >= 1 && data.weekOfYear <= 54 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+             data.categoryType is string && (data.categoryType == 'POS' || data.categoryType == 'INVESTMENT' || data.categoryType == 'CUSTOM') &&
+             isNumber(data.amount) && data.amount >= 0 &&
+             isNumber(data.grossAmount) && data.grossAmount >= 0 &&
+             isNumber(data.deductedExpenseAmount) && data.deductedExpenseAmount >= 0 &&
+             isNumber(data.gorditasSold) && data.gorditasSold >= 0 &&
+             data.posId is string && data.posId.size() <= 128 &&
+             data.posName is string && data.posName.size() <= 100 &&
+             isNumber(data.posUnitPrice) && data.posUnitPrice >= 0 &&
+             data.linkedExpenseReason is string && data.linkedExpenseReason.size() <= 200 &&
+             data.linkedExpenseId is string && data.linkedExpenseId.size() <= 128 &&
+             data.productId is string && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() <= 100 &&
+             data.productUnit is string && data.productUnit.size() <= 30 &&
+             isNumber(data.productQuantity) && data.productQuantity >= 0 &&
+             isNumber(data.productUnitPrice) && data.productUnitPrice >= 0 &&
+             data.paymentStatus is string && (data.paymentStatus == 'PAID' || data.paymentStatus == 'PENDING') &&
+             data.reason is string && data.reason.size() <= 200 &&
+             data.details is string && data.details.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCategory(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.type is string && (data.type == 'INCOME' || data.type == 'EXPENSE') &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPointOfSale(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             isNumber(data.sellingPrice) && data.sellingPrice > 0 &&
+             (!('isActive' in data) || data.isActive is bool) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidInvestmentProduct(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             isValidUnitString(data.unit) &&
+             isNumber(data.pricePerUnit) && data.pricePerUnit >= 0 &&
+             (!('category' in data) || (data.category is string && data.category.size() >= 1 && data.category.size() <= 100)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPaymentPlan(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.displayLabel is string && data.displayLabel.size() >= 1 && data.displayLabel.size() <= 160 &&
+             data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 128 &&
+             isNumber(data.startDateMillis) && data.startDateMillis >= 0 &&
+             isNumber(data.dueDateMillis) && data.dueDateMillis >= 0 &&
+             data.isRecurring is bool &&
+             data.frequency is string && (data.frequency == 'NONE' || data.frequency == 'WEEKLY' || data.frequency == 'BIWEEKLY' || data.frequency == 'MONTHLY') &&
+             isNumber(data.installmentNumber) && data.installmentNumber >= 1 && data.installmentNumber <= 1000 &&
+             isNumber(data.totalInstallments) && data.totalInstallments >= 1 && data.totalInstallments <= 1000 &&
+             isNumber(data.totalAmount) && data.totalAmount > 0 &&
+             isNumber(data.paidAmount) && data.paidAmount >= 0 &&
+             data.status is string && (data.status == 'ACTIVE' || data.status == 'COMPLETED' || data.status == 'PAID') &&
+             (!('paidFromAccountId' in data) || (data.paidFromAccountId is string && data.paidFromAccountId.size() <= 128)) &&
+             (!('paidFromAccountName' in data) || (data.paidFromAccountName is string && data.paidFromAccountName.size() <= 100)) &&
+             (!('paidAtMillis' in data) || (isNumber(data.paidAtMillis) && data.paidAtMillis >= 0)) &&
+             (!('hasReceipt' in data) || data.hasReceipt is bool) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPaymentPlanReceipt(data, userId, planId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.planId is string && data.planId == planId && isValidId(data.planId) &&
+             data.imageBase64 is string && data.imageBase64.size() >= 1 && data.imageBase64.size() <= 900000 &&
+             data.mimeType is string && (data.mimeType == 'image/jpeg' || data.mimeType == 'image/webp' || data.mimeType == 'image/png') &&
+             isNumber(data.width) && data.width >= 1 && data.width <= 8000 &&
+             isNumber(data.height) && data.height >= 1 && data.height <= 8000 &&
+             isNumber(data.sizeBytes) && data.sizeBytes >= 1 && data.sizeBytes <= 700000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPaymentContribution(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 128 &&
+             isNumber(data.amount) && data.amount > 0 &&
+             isNumber(data.dateMillis) && data.dateMillis >= 0 &&
+             data.note is string && data.note.size() <= 200 &&
+             (!('accountId' in data) || (data.accountId is string && data.accountId.size() <= 128)) &&
+             (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 100)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFinancialAccount(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.accountType is string && (
+               data.accountType == 'CASH' ||
+               data.accountType == 'WALLET' ||
+               data.accountType == 'PETTY_CASH' ||
+               data.accountType == 'BANK' ||
+               data.accountType == 'DIGITAL' ||
+               data.accountType == 'CUSTOM'
+             ) &&
+             isNumber(data.initialBalance) && data.initialBalance >= -100000000 && data.initialBalance <= 100000000 &&
+             data.colorKey is string && data.colorKey.size() >= 1 && data.colorKey.size() <= 30 &&
+             data.isDefault is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAccountTransfer(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.fromAccountId is string && data.fromAccountId.size() >= 1 && data.fromAccountId.size() <= 128 &&
+             data.fromAccountName is string && data.fromAccountName.size() >= 1 && data.fromAccountName.size() <= 80 &&
+             data.toAccountId is string && data.toAccountId.size() >= 1 && data.toAccountId.size() <= 128 &&
+             data.toAccountName is string && data.toAccountName.size() >= 1 && data.toAccountName.size() <= 80 &&
+             data.fromAccountId != data.toAccountId &&
+             isNumber(data.amount) && data.amount > 0 &&
+             isNumber(data.dateMillis) && data.dateMillis >= 0 &&
+             data.note is string && data.note.size() <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGorditaSale(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+             isNumber(data.quantity) && data.quantity > 0 &&
+             isNumber(data.price) && data.price >= 0 &&
+             data.timestamp is timestamp && data.timestamp <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidProductionPreset(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.pointName is string && data.pointName.size() >= 1 && data.pointName.size() <= 80 &&
+             data.presentationLabel is string && data.presentationLabel.size() >= 1 && data.presentationLabel.size() <= 80 &&
+             isNumber(data.totalPieces) && data.totalPieces >= 0 &&
+             data.distributionJson is string && data.distributionJson.size() <= 4000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEmployee(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.role is string && data.role.size() >= 1 && data.role.size() <= 100 &&
+             data.phone is string && data.phone.size() <= 40 &&
+             isNumber(data.baseSalary) && data.baseSalary >= 0 &&
+             isNumber(data.dailySalary) && data.dailySalary >= 0 &&
+             data.paymentFrequency is string && (
+               data.paymentFrequency == 'WEEKLY' ||
+               data.paymentFrequency == 'BIWEEKLY' ||
+               data.paymentFrequency == 'DAILY'
+             ) &&
+             data.assignedPosName is string && data.assignedPosName.size() <= 100 &&
+             data.attendanceJson is string && data.attendanceJson.size() <= 4000 &&
+             data.isActive is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPayrollRecord(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128 &&
+             data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120 &&
+             data.employeeRole is string && data.employeeRole.size() <= 100 &&
+             data.employeePhone is string && data.employeePhone.size() <= 40 &&
+             data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 120 &&
+             isNumber(data.year) && data.year >= 1970 && data.year <= 2100 &&
+             isNumber(data.weekOfYear) && data.weekOfYear >= 1 && data.weekOfYear <= 54 &&
+             isNumber(data.daysWorked) && data.daysWorked >= 0 && data.daysWorked <= 31 &&
+             isNumber(data.basePay) && data.basePay >= 0 &&
+             isNumber(data.bonusAmount) && data.bonusAmount >= 0 &&
+             isNumber(data.deductionAmount) && data.deductionAmount >= 0 &&
+             isNumber(data.netAmount) && data.netAmount >= 0 &&
+             data.status is string && (data.status == 'PAID' || data.status == 'PENDING') &&
+             data.notes is string && data.notes.size() <= 500 &&
+             isNumber(data.paidAtMillis) && data.paidAtMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      // 1. Transactions Collection
+      match /transactions/{transactionId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(transactionId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(transactionId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'type', 'dateMillis', 'year', 'weekOfYear',
+                           'category', 'categoryType', 'amount', 'grossAmount',
+                           'deductedExpenseAmount', 'gorditasSold', 'posId', 'posName',
+                           'posUnitPrice', 'linkedExpenseReason', 'linkedExpenseId',
+                           'productId', 'productName', 'productUnit', 'productQuantity',
+                           'productUnitPrice', 'paymentStatus', 'reason', 'details',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'type', 'dateMillis', 'year', 'weekOfYear',
+                           'category', 'categoryType', 'amount', 'grossAmount',
+                           'deductedExpenseAmount', 'gorditasSold', 'posId', 'posName',
+                           'posUnitPrice', 'linkedExpenseReason', 'linkedExpenseId',
+                           'productId', 'productName', 'productUnit', 'productQuantity',
+                           'productUnitPrice', 'paymentStatus', 'reason', 'details',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTransaction(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(transactionId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidTransaction(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dateMillis', 'year', 'weekOfYear', 'category', 'categoryType',
+                           'amount', 'grossAmount', 'deductedExpenseAmount', 'gorditasSold',
+                           'posId', 'posName', 'posUnitPrice', 'linkedExpenseReason',
+                           'linkedExpenseId', 'productId', 'productName', 'productUnit',
+                           'productQuantity', 'productUnitPrice', 'paymentStatus',
+                           'reason', 'details', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(transactionId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 2. Categories Collection
+      match /categories/{categoryId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(categoryId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(categoryId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['userId', 'name', 'type', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'type', 'createdAt', 'updatedAt']) &&
+                         isValidCategory(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(categoryId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidCategory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(categoryId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 3. Points of Sale Collection
+      match /points_of_sale/{posId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(posId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(posId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['userId', 'name', 'sellingPrice', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'sellingPrice', 'isActive', 'createdAt', 'updatedAt']) &&
+                         isValidPointOfSale(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(posId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidPointOfSale(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingPrice', 'isActive', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(posId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 4. Investment Products Collection
+      match /investment_products/{productId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(productId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(productId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['userId', 'name', 'unit', 'pricePerUnit', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'unit', 'pricePerUnit', 'category', 'createdAt', 'updatedAt']) &&
+                         isValidInvestmentProduct(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(productId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidInvestmentProduct(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'unit', 'pricePerUnit', 'category', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(productId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 5. Payment Plans Collection
+      match /payment_plans/{planId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'displayLabel', 'groupId',
+                           'startDateMillis', 'dueDateMillis', 'isRecurring',
+                           'frequency', 'installmentNumber', 'totalInstallments',
+                           'totalAmount', 'paidAmount', 'status',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'displayLabel', 'groupId',
+                           'startDateMillis', 'dueDateMillis', 'isRecurring',
+                           'frequency', 'installmentNumber', 'totalInstallments',
+                           'totalAmount', 'paidAmount', 'status',
+                           'paidFromAccountId', 'paidFromAccountName', 'paidAtMillis', 'hasReceipt',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPaymentPlan(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidPaymentPlan(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'displayLabel', 'groupId', 'startDateMillis', 'dueDateMillis',
+                           'totalAmount', 'paidAmount', 'status',
+                           'paidFromAccountId', 'paidFromAccountName', 'paidAtMillis', 'hasReceipt',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 5b. Payment Plan Receipts Collection (Base64 receipt images stored on demand)
+      match /payment_plan_receipts/{planId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'planId', 'imageBase64', 'mimeType',
+                           'width', 'height', 'sizeBytes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'planId', 'imageBase64', 'mimeType',
+                           'width', 'height', 'sizeBytes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPaymentPlanReceipt(incoming(), userId, planId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidPaymentPlanReceipt(incoming(), userId, planId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().planId == existing().planId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'imageBase64', 'mimeType', 'width', 'height', 'sizeBytes', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(planId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 6. Payment Contributions Collection
+      match /payment_contributions/{contributionId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(contributionId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(contributionId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'planId', 'amount', 'dateMillis', 'note',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'planId', 'amount', 'dateMillis', 'note',
+                           'accountId', 'accountName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPaymentContribution(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(contributionId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidPaymentContribution(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().planId == existing().planId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'amount', 'dateMillis', 'note', 'accountId', 'accountName', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(contributionId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 7. Financial Accounts Collection ("¿Dónde está el dinero?")
+      match /accounts/{accountId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'accountType', 'initialBalance',
+                           'colorKey', 'isDefault', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'accountType', 'initialBalance',
+                           'colorKey', 'isDefault', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidFinancialAccount(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidFinancialAccount(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'accountType', 'initialBalance', 'colorKey', 'isDefault', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 8. Account Transfers Collection ("Transferencias entre cuentas")
+      match /account_transfers/{transferId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(transferId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(transferId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'fromAccountId', 'fromAccountName',
+                           'toAccountId', 'toAccountName', 'amount',
+                           'dateMillis', 'note', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'fromAccountId', 'fromAccountName',
+                           'toAccountId', 'toAccountName', 'amount',
+                           'dateMillis', 'note', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAccountTransfer(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(transferId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidAccountTransfer(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'fromAccountId', 'fromAccountName', 'toAccountId', 'toAccountName',
+                           'amount', 'dateMillis', 'note', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(transferId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 9. Gordita Sales Collection
+      match /gordita_sales/{saleId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'itemName', 'quantity', 'price', 'timestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'itemName', 'quantity', 'price', 'timestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidGorditaSale(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidGorditaSale(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'itemName', 'quantity', 'price', 'timestamp', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 10. Production Presets Collection
+      match /production_presets/{presetId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(presetId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(presetId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'pointName', 'presentationLabel', 'totalPieces',
+                           'distributionJson', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'pointName', 'presentationLabel', 'totalPieces',
+                           'distributionJson', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidProductionPreset(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(presetId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidProductionPreset(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'pointName', 'presentationLabel', 'totalPieces',
+                           'distributionJson', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(presetId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 11. Employees Collection
+      match /employees/{employeeId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(employeeId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(employeeId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'role', 'phone', 'baseSalary', 'dailySalary',
+                           'paymentFrequency', 'assignedPosName', 'attendanceJson', 'isActive',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'role', 'phone', 'baseSalary', 'dailySalary',
+                           'paymentFrequency', 'assignedPosName', 'attendanceJson', 'isActive',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidEmployee(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(employeeId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidEmployee(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'role', 'phone', 'baseSalary', 'dailySalary',
+                           'paymentFrequency', 'assignedPosName', 'attendanceJson', 'isActive',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(employeeId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 12. Payroll Records Collection
+      match /payroll_records/{payrollId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(payrollId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(payrollId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'employeeId', 'employeeName', 'employeeRole', 'employeePhone',
+                           'periodLabel', 'year', 'weekOfYear', 'daysWorked', 'basePay',
+                           'bonusAmount', 'deductionAmount', 'netAmount', 'status', 'notes',
+                           'paidAtMillis', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'employeeId', 'employeeName', 'employeeRole', 'employeePhone',
+                           'periodLabel', 'year', 'weekOfYear', 'daysWorked', 'basePay',
+                           'bonusAmount', 'deductionAmount', 'netAmount', 'status', 'notes',
+                           'paidAtMillis', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPayrollRecord(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(payrollId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidPayrollRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'employeeName', 'employeeRole', 'employeePhone', 'periodLabel',
+                           'year', 'weekOfYear', 'daysWorked', 'basePay', 'bonusAmount',
+                           'deductionAmount', 'netAmount', 'status', 'notes', 'paidAtMillis',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(payrollId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+    }
+  }
+}

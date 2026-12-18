@@ -1,0 +1,708 @@
+{
+  "entities": {
+    "LedgerTransaction": {
+      "title": "LedgerTransaction",
+      "description": "Represents an income or expense transaction organized by year and week, supporting POS gorditas sales with automatic expense deduction and Investment product calculations with Paid/Pending status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["INCOME", "EXPENSE"],
+          "description": "Transaction type: INCOME or EXPENSE."
+        },
+        "dateMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds for the transaction date."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Year of the transaction for grouping."
+        },
+        "weekOfYear": {
+          "type": "integer",
+          "description": "Week of the year (1-53) for weekly organization."
+        },
+        "category": {
+          "type": "string",
+          "description": "Category name (Point of Sale name, Investment, or custom category)."
+        },
+        "categoryType": {
+          "type": "string",
+          "enum": ["POS", "INVESTMENT", "CUSTOM"],
+          "description": "Classification of the category."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Net transaction amount (for POS, gross sales minus point expense; for others, total amount)."
+        },
+        "grossAmount": {
+          "type": "number",
+          "description": "Gross sales amount before POS expense deduction."
+        },
+        "deductedExpenseAmount": {
+          "type": "number",
+          "description": "Expense amount deducted at the Point of Sale."
+        },
+        "gorditasSold": {
+          "type": "integer",
+          "description": "Number of gorditas sold when a Point of Sale is selected."
+        },
+        "posId": {
+          "type": "string",
+          "description": "Referenced Point of Sale ID if categoryType is POS."
+        },
+        "posName": {
+          "type": "string",
+          "description": "Name of the Point of Sale."
+        },
+        "posUnitPrice": {
+          "type": "number",
+          "description": "Selling price per gordita at the Point of Sale."
+        },
+        "linkedExpenseReason": {
+          "type": "string",
+          "description": "Reason for the synchronized Point of Sale expense."
+        },
+        "linkedExpenseId": {
+          "type": "string",
+          "description": "Document ID of the synchronized expense entry."
+        },
+        "productId": {
+          "type": "string",
+          "description": "Referenced InvestmentProduct ID if categoryType is INVESTMENT."
+        },
+        "productName": {
+          "type": "string",
+          "description": "Name of the investment product."
+        },
+        "productUnit": {
+          "type": "string",
+          "description": "Unit of measurement (kg, litros, paquetes, unidades, liters, packages, units)."
+        },
+        "productQuantity": {
+          "type": "number",
+          "description": "Quantity of the investment product purchased."
+        },
+        "productUnitPrice": {
+          "type": "number",
+          "description": "Unit price of the investment product."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["PAID", "PENDING"],
+          "description": "Payment status (PAID or PENDING for expenses)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Primary reason or concept for the transaction."
+        },
+        "details": {
+          "type": "string",
+          "description": "Additional details or notes for the transaction."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "type",
+        "dateMillis",
+        "year",
+        "weekOfYear",
+        "category",
+        "categoryType",
+        "amount",
+        "grossAmount",
+        "deductedExpenseAmount",
+        "gorditasSold",
+        "posId",
+        "posName",
+        "posUnitPrice",
+        "linkedExpenseReason",
+        "linkedExpenseId",
+        "productId",
+        "productName",
+        "productUnit",
+        "productQuantity",
+        "productUnitPrice",
+        "paymentStatus",
+        "reason",
+        "details",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LedgerCategory": {
+      "title": "LedgerCategory",
+      "description": "Custom income or expense category created by the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the category."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["INCOME", "EXPENSE"],
+          "description": "Whether this category applies to INCOME or EXPENSE."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "type", "createdAt", "updatedAt"]
+    },
+    "PointOfSale": {
+      "title": "PointOfSale",
+      "description": "Point of sale location with its registered selling price per gordita.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the point of sale."
+        },
+        "sellingPrice": {
+          "type": "number",
+          "description": "Selling price per gordita at this point of sale."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether this point of sale is currently active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "sellingPrice", "createdAt", "updatedAt"]
+    },
+    "InvestmentProduct": {
+      "title": "InvestmentProduct",
+      "description": "Catalog product under an expense category with unit of measurement and price per unit.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Product name (e.g., Cheese, Masa, Oil)."
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["kg", "kilo", "pieza", "bulto", "paquete", "litros", "venta_libre", "venta libre", "paquetes", "unidades", "packages", "units", "liters", "unidad", "litro", "gramos", "piezas", "cajas", "bolsas"],
+          "description": "Unit of measurement in Spanish or English."
+        },
+        "pricePerUnit": {
+          "type": "number",
+          "description": "Cost per single unit of measurement (0 for free-sale products)."
+        },
+        "category": {
+          "type": "string",
+          "description": "Expense category linked to this product (e.g., Inversión, Comida, Transporte, or custom category)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "unit", "pricePerUnit", "createdAt", "updatedAt"]
+    },
+    "PaymentPlan": {
+      "title": "PaymentPlan",
+      "description": "Scheduled payment plan or installment calculating Mon-Sat daily savings goals rounded to the nearest multiple of 10.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Base name of the payment plan."
+        },
+        "displayLabel": {
+          "type": "string",
+          "description": "Formatted label: 'Plan Name [ 1 / N ]'."
+        },
+        "groupId": {
+          "type": "string",
+          "description": "Group identifier linking recurring installments."
+        },
+        "startDateMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when contributions start."
+        },
+        "dueDateMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds for the payment deadline."
+        },
+        "isRecurring": {
+          "type": "boolean",
+          "description": "Whether this plan is part of a recurring payment series."
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["NONE", "WEEKLY", "BIWEEKLY", "MONTHLY"],
+          "description": "Recurrence frequency."
+        },
+        "installmentNumber": {
+          "type": "integer",
+          "description": "1-based index of this installment."
+        },
+        "totalInstallments": {
+          "type": "integer",
+          "description": "Total number of installments in the series."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Target payment amount for this installment/debt."
+        },
+        "paidAmount": {
+          "type": "number",
+          "description": "Cumulative amount contributed so far."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "COMPLETED", "PAID"],
+          "description": "Current status of the payment plan (ACTIVE, COMPLETED when contributions cover target, PAID when settled and moved to Completed Payments)."
+        },
+        "paidFromAccountId": {
+          "type": "string",
+          "description": "Optional ID of the FinancialAccount from which the completed payment plan was paid."
+        },
+        "paidFromAccountName": {
+          "type": "string",
+          "description": "Optional name of the FinancialAccount from which the completed payment plan was paid."
+        },
+        "paidAtMillis": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when the plan was marked as PAID."
+        },
+        "hasReceipt": {
+          "type": "boolean",
+          "description": "Optional flag indicating whether a Base64 payment receipt image is saved for this plan."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "displayLabel",
+        "groupId",
+        "startDateMillis",
+        "dueDateMillis",
+        "isRecurring",
+        "frequency",
+        "installmentNumber",
+        "totalInstallments",
+        "totalAmount",
+        "paidAmount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentContribution": {
+      "title": "PaymentContribution",
+      "description": "Individual contribution made toward a PaymentPlan.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "planId": {
+          "type": "string",
+          "description": "ID of the associated PaymentPlan."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Contribution amount."
+        },
+        "dateMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the contribution was made."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note for the contribution."
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Optional ID of the FinancialAccount where the contribution was deposited."
+        },
+        "accountName": {
+          "type": "string",
+          "description": "Optional name of the FinancialAccount where the contribution was deposited."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "planId",
+        "amount",
+        "dateMillis",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FinancialAccount": {
+      "title": "FinancialAccount",
+      "description": "Represents a cash, wallet, petty cash, bank, or digital account in the 'Where is the money?' section.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the account (e.g., Efectivo, Cartera, Caja Chica, BBVA, Nu, Mercado Pago)."
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["CASH", "WALLET", "PETTY_CASH", "BANK", "DIGITAL", "CUSTOM"],
+          "description": "Category/type of the financial account."
+        },
+        "initialBalance": {
+          "type": "number",
+          "description": "Base or starting balance configured for this account."
+        },
+        "colorKey": {
+          "type": "string",
+          "description": "Visual accent key for the account mini-card."
+        },
+        "isDefault": {
+          "type": "boolean",
+          "description": "Whether this is one of the preset accounts."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "accountType",
+        "initialBalance",
+        "colorKey",
+        "isDefault",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccountTransfer": {
+      "title": "AccountTransfer",
+      "description": "Represents a transfer of funds from one FinancialAccount to another, subtracting from origin and adding to destination to prevent duplicate balances.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "fromAccountId": {
+          "type": "string",
+          "description": "Source account ID."
+        },
+        "fromAccountName": {
+          "type": "string",
+          "description": "Source account display name."
+        },
+        "toAccountId": {
+          "type": "string",
+          "description": "Destination account ID."
+        },
+        "toAccountName": {
+          "type": "string",
+          "description": "Destination account display name."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Amount transferred (> 0)."
+        },
+        "dateMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the transfer occurred."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note or concept for the transfer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "fromAccountId",
+        "fromAccountName",
+        "toAccountId",
+        "toAccountName",
+        "amount",
+        "dateMillis",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GorditaSale": {
+      "title": "GorditaSale",
+      "description": "Represents an individual Gordita sale record with item name, quantity, price, and timestamp.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated owner."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Name of the gordita item (e.g., Chicharrón, Prensado, Deshebrada, Rajas)."
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Quantity of gorditas sold."
+        },
+        "price": {
+          "type": "number",
+          "description": "Unit price of the gordita."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the sale occurred."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "itemName",
+        "quantity",
+        "price",
+        "timestamp",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductionPreset": {
+      "title": "ProductionPreset",
+      "description": "Stores a Point of Sale production presentation and its item distribution (Comidas quantities) plus active H1/H2/H3 batch assignments.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "pointName": { "type": "string" },
+        "presentationLabel": { "type": "string" },
+        "totalPieces": { "type": "integer" },
+        "distributionJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "pointName", "presentationLabel", "totalPieces", "distributionJson", "createdAt", "updatedAt"]
+    },
+    "EmployeeRecord": {
+      "title": "EmployeeRecord",
+      "description": "Employee profile with role, WhatsApp phone, salary configuration, and weekly attendance state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string" },
+        "phone": { "type": "string" },
+        "baseSalary": { "type": "number" },
+        "dailySalary": { "type": "number" },
+        "paymentFrequency": { "type": "string", "enum": ["WEEKLY", "BIWEEKLY", "DAILY"] },
+        "assignedPosName": { "type": "string" },
+        "attendanceJson": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "name", "role", "phone", "baseSalary", "dailySalary",
+        "paymentFrequency", "assignedPosName", "attendanceJson", "isActive",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PayrollRecord": {
+      "title": "PayrollRecord",
+      "description": "Payroll payment and receipt record for an employee in a specific week/period.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "employeeRole": { "type": "string" },
+        "employeePhone": { "type": "string" },
+        "periodLabel": { "type": "string" },
+        "year": { "type": "integer" },
+        "weekOfYear": { "type": "integer" },
+        "daysWorked": { "type": "number" },
+        "basePay": { "type": "number" },
+        "bonusAmount": { "type": "number" },
+        "deductionAmount": { "type": "number" },
+        "netAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["PAID", "PENDING"] },
+        "notes": { "type": "string" },
+        "paidAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "employeeId", "employeeName", "employeeRole", "employeePhone",
+        "periodLabel", "year", "weekOfYear", "daysWorked", "basePay",
+        "bonusAmount", "deductionAmount", "netAmount", "status", "notes",
+        "paidAtMillis", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/LedgerTransaction" },
+      "description": "User-scoped income and expense transactions organized by year and week."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/LedgerCategory" },
+      "description": "User-scoped custom categories for income and expenses."
+    },
+    "/users/{userId}/points_of_sale/{posId}": {
+      "schema": { "$ref": "#/entities/PointOfSale" },
+      "description": "User-scoped Points of Sale with gordita selling prices."
+    },
+    "/users/{userId}/investment_products/{productId}": {
+      "schema": { "$ref": "#/entities/InvestmentProduct" },
+      "description": "User-scoped Investment category products with measurement units and unit prices."
+    },
+    "/users/{userId}/payment_plans/{planId}": {
+      "schema": { "$ref": "#/entities/PaymentPlan" },
+      "description": "User-scoped payment plans and installments with Mon-Sat daily savings targets and settlement status."
+    },
+    "/users/{userId}/payment_plan_receipts/{planId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string" },
+          "planId": { "type": "string" },
+          "imageBase64": { "type": "string" },
+          "mimeType": { "type": "string", "enum": ["image/jpeg", "image/webp", "image/png"] },
+          "width": { "type": "integer" },
+          "height": { "type": "integer" },
+          "sizeBytes": { "type": "integer" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["userId", "planId", "imageBase64", "mimeType", "width", "height", "sizeBytes", "createdAt", "updatedAt"]
+      },
+      "description": "User-scoped Base64 payment receipt images loaded on demand per settled payment plan."
+    },
+    "/users/{userId}/payment_contributions/{contributionId}": {
+      "schema": { "$ref": "#/entities/PaymentContribution" },
+      "description": "User-scoped contribution history records for payment plans."
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/FinancialAccount" },
+      "description": "User-scoped financial accounts (Cash, Wallet, Petty Cash, BBVA, Nu, Mercado Pago, and custom accounts)."
+    },
+    "/users/{userId}/account_transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/AccountTransfer" },
+      "description": "User-scoped fund transfers between financial accounts."
+    },
+    "/users/{userId}/gordita_sales/{saleId}": {
+      "schema": { "$ref": "#/entities/GorditaSale" },
+      "description": "User-scoped individual gordita sale records."
+    },
+    "/users/{userId}/production_presets/{presetId}": {
+      "schema": { "$ref": "#/entities/ProductionPreset" },
+      "description": "User-scoped production presentations and Comida distributions per Point of Sale."
+    },
+    "/users/{userId}/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/EmployeeRecord" },
+      "description": "User-scoped employee administration records with salary and attendance."
+    },
+    "/users/{userId}/payroll_records/{payrollId}": {
+      "schema": { "$ref": "#/entities/PayrollRecord" },
+      "description": "User-scoped payroll payment and receipt records."
+    }
+  }
+}
