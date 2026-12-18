@@ -1,0 +1,108 @@
+name: Compilar y Publicar APK (FinFlow)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-release-apk:
+    name: Generar APK actualizado
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configurar Gradle con caché
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Aceptar licencias del SDK de Android
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Restaurar keystore de firma (compatible con Google Sign-In)
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "debug.keystore restaurado desde debug.keystore.base64"
+          else
+            echo "debug.keystore.base64 no encontrado; generando keystore de depuración..."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Compilar APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Preparar archivo FinFlow-latest.apk
+        run: |
+          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "No se encontró el APK compilado en $APK_SOURCE"
+            exit 1
+          fi
+          cp "$APK_SOURCE" FinFlow-latest.apk
+          ls -lh FinFlow-latest.apk
+
+      - name: Guardar respaldo del APK en Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: FinFlow-latest-apk
+          path: FinFlow-latest.apk
+          retention-days: 30
+
+      - name: Publicar APK en el Release fijo (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          RELEASE_NOTES="Última compilación automática de **FinFlow**.
+
+          - **Fecha:** ${BUILD_DATE}
+          - **Commit:** \`${SHORT_SHA}\` — ${COMMIT_MSG}
+          - **Archivo:** \`FinFlow-latest.apk\`
+
+          Toca el archivo **FinFlow-latest.apk** abajo en *Assets* para descargar e instalar directamente en tu Android (sin PC ni cable USB)."
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest FinFlow-latest.apk --clobber
+            gh release edit latest \
+              --target "${GITHUB_SHA}" \
+              --title "FinFlow — Última versión" \
+              --notes "$RELEASE_NOTES"
+          else
+            gh release create latest FinFlow-latest.apk \
+              --target "${GITHUB_SHA}" \
+              --title "FinFlow — Última versión" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          fi
