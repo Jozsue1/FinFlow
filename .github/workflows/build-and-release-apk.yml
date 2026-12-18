@@ -14,6 +14,10 @@ concurrency:
   group: release-apk-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GITHUB_APP_ID: com.aistudio.gorditasledger.vxkpmq.app
+  BASE_APP_ID: com.aistudio.gorditasledger.vxkpmq
+
 jobs:
   build-and-release-apk:
     name: Generar APK actualizado
@@ -49,6 +53,15 @@ jobs:
             echo "Advertencia: sdkmanager no encontrado; Gradle intentará descargar el SDK automáticamente."
           fi
 
+      - name: Aplicar ID de paquete exclusivo de GitHub
+        shell: bash
+        run: |
+          sed -i "s|applicationId = \"${BASE_APP_ID}\"|applicationId = \"${GITHUB_APP_ID}\"|g" app/build.gradle.kts
+          if [ -f app/src/main/res/xml/shortcuts.xml ]; then
+            sed -i "s|android:targetPackage=\"${BASE_APP_ID}\"|android:targetPackage=\"${GITHUB_APP_ID}\"|g" app/src/main/res/xml/shortcuts.xml
+          fi
+          grep -n "applicationId" app/build.gradle.kts
+
       - name: Restaurar configuración de Firebase (google-services.json)
         shell: bash
         env:
@@ -64,13 +77,20 @@ jobs:
             fi
             echo "app/google-services.json restaurado desde el secreto GOOGLE_SERVICES_JSON."
           else
-            echo "::error::Falta app/google-services.json. Crea el secreto GOOGLE_SERVICES_JSON en GitHub (Settings -> Secrets and variables -> Actions -> New repository secret) con el contenido de app/google-services.json."
+            echo "::error::Falta app/google-services.json. Crea el secreto GOOGLE_SERVICES_JSON en GitHub (Settings -> Secrets and variables -> Actions -> New repository secret)."
             exit 1
           fi
 
           if ! grep -q '"project_info"' app/google-services.json; then
             echo "::error::El archivo app/google-services.json no parece ser un JSON válido de Firebase."
             exit 1
+          fi
+
+          if ! grep -q "\"${GITHUB_APP_ID}\"" app/google-services.json; then
+            echo "Adaptando package_name en app/google-services.json para ${GITHUB_APP_ID}..."
+            sed -i "s|\"${BASE_APP_ID}\"|\"${GITHUB_APP_ID}\"|g" app/google-services.json
+          else
+            echo "app/google-services.json ya incluye ${GITHUB_APP_ID}."
           fi
 
       - name: Restaurar keystore de firma (compatible con Google Sign-In)
@@ -85,7 +105,7 @@ jobs:
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
             echo "Origen de firma: secreto DEBUG_KEYSTORE_BASE64."
           else
-            echo "::error::Falta la firma debug.keystore.base64. Agrega el secreto DEBUG_KEYSTORE_BASE64 en GitHub (Settings -> Secrets and variables -> Actions) copiando el contenido de debug.keystore.base64 desde AI Studio para evitar conflictos de paquete y mantener Google Sign-In."
+            echo "::error::Falta la firma debug.keystore.base64. Agrega el secreto DEBUG_KEYSTORE_BASE64 en GitHub (Settings -> Secrets and variables -> Actions)."
             exit 1
           fi
 
@@ -93,6 +113,15 @@ jobs:
             echo "::error::El contenido de debug.keystore.base64 no es un keystore válido."
             exit 1
           fi
+
+          SHA1="$(LC_ALL=C keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 'SHA1:' | awk '{print $2}')"
+          SHA256="$(LC_ALL=C keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 'SHA256:' | awk '{print $2}')"
+          {
+            echo "### Datos de esta compilación"
+            echo "- **Paquete (Application ID):** \`${GITHUB_APP_ID}\`"
+            echo "- **SHA-1:** \`${SHA1}\`"
+            echo "- **SHA-256:** \`${SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "debug.keystore restaurado y verificado correctamente."
 
       - name: Compilar APK con Gradle 9.3.1
@@ -145,6 +174,7 @@ jobs:
 
           - **Compilación:** #${GITHUB_RUN_NUMBER}
           - **Fecha:** ${BUILD_DATE}
+          - **Paquete:** \`${GITHUB_APP_ID}\`
           - **Commit:** \`${SHORT_SHA}\` — ${COMMIT_MSG}
           - **Archivo:** \`FinFlow-latest.apk\`
 
