@@ -191,3 +191,53 @@ jobs:
             --title "$RELEASE_TITLE" \
             --notes "$RELEASE_NOTES" \
             --latest
+
+      - name: Enviar APK actualizado por Telegram
+        shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID no configurados; omitiendo envío por Telegram."
+            exit 0
+          fi
+
+          BUILD_DATE="$(TZ='America/Mexico_City' date '+%d/%m/%Y %H:%M')"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          APK_BYTES="$(stat -c%s FinFlow-latest.apk)"
+          APK_MB="$(awk "BEGIN {printf \"%.1f\", ${APK_BYTES}/1048576}")"
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/latest/FinFlow-latest.apk"
+
+          CAPTION="$(printf 'FinFlow actualizado (#%s)\nFecha: %s\nCambio: %s\nCommit: %s | Tamaño: %s MB' \
+            "${GITHUB_RUN_NUMBER}" "${BUILD_DATE}" "${COMMIT_MSG}" "${SHORT_SHA}" "${APK_MB}")"
+
+          # Límite de la API estándar de Bots de Telegram: 50 MB
+          if [ "$APK_BYTES" -le 50000000 ]; then
+            echo "Enviando FinFlow-latest.apk (${APK_MB} MB) a Telegram..."
+            if curl -sS --fail-with-body -X POST \
+              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+              -F "chat_id=${TELEGRAM_CHAT_ID}" \
+              -F "document=@FinFlow-latest.apk" \
+              -F "caption=${CAPTION}"; then
+              echo ""
+              echo "APK enviado correctamente por Telegram."
+              exit 0
+            else
+              echo ""
+              echo "Advertencia: no se pudo adjuntar el archivo directo; enviando enlace de descarga..."
+            fi
+          else
+            echo "El APK pesa ${APK_MB} MB (> 50 MB); enviando enlace directo del Release por Telegram..."
+          fi
+
+          FALLBACK_MSG="$(printf '%s\n\nDescarga directa del APK:\n%s' "${CAPTION}" "${DOWNLOAD_URL}")"
+
+          curl -sS --fail-with-body -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${FALLBACK_MSG}"
+          echo ""
+          echo "Notificación con enlace enviada correctamente por Telegram."
+

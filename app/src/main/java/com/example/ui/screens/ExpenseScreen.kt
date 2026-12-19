@@ -185,6 +185,12 @@ fun ExpenseScreen(
     val searchFocusRequester = remember { FocusRequester() }
     var searchFocusRequestId by remember { mutableIntStateOf(0) }
 
+    LaunchedEffect(Unit) {
+        AppOperationalPreferences.ensureLoaded(context)
+    }
+    val savedSurplusAmountBanner by AppOperationalPreferences.expenseWhatsAppSavedSurplusFlow.collectAsState()
+    val surplusMemoryEnabledBanner by AppOperationalPreferences.expenseWhatsAppSurplusMemoryEnabledFlow.collectAsState()
+
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var showChart by rememberSaveable { mutableStateOf(false) }
@@ -384,6 +390,70 @@ fun ExpenseScreen(
                         isPendingFilterActive = filterOnlyPending,
                         onTogglePendingFilter = { filterOnlyPending = !filterOnlyPending }
                     )
+                }
+
+                AnimatedVisibility(
+                    visible = savedSurplusAmountBanner > 0.009 && !isSearchVisible,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Top,
+                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Top,
+                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                    ) + fadeOut(animationSpec = tween(durationMillis = 160))
+                ) {
+                    val surplusAccent = Color(0xFF16A34A)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = surplusAccent.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, surplusAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .testTag("expense_saved_surplus_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Sobrante a favor: $${WhatsAppCommandProcessor.formatAmountCompact(savedSurplusAmountBanner)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = surplusAccent
+                                )
+                                Text(
+                                    text = if (surplusMemoryEnabledBanner) {
+                                        "Se descontará en tu próximo resumen de pago"
+                                    } else {
+                                        "Memoria desactivada (puedes aplicarlo al enviar)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    AppOperationalPreferences.clearExpenseWhatsAppSavedSurplus(context)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("expense_banner_clear_surplus_btn")
+                            ) {
+                                Text(
+                                    text = "Limpiar",
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                 }
 
                 AnimatedVisibility(
