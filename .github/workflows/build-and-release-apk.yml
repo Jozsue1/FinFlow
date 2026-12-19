@@ -215,7 +215,7 @@ jobs:
           APK_MB="$(awk "BEGIN {printf \"%.1f\", ${APK_BYTES}/1048576}")"
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/latest/FinFlow-latest.apk"
 
-          CAPTION="$(printf '<b>FinFlow · Nueva versión disponible</b>\n━━━━━━━━━━━━━━━━━━\n<b>Compilación:</b> #%s\n<b>Fecha:</b> %s\n<b>Cambios:</b> %s\n<b>Archivo:</b> <code>FinFlow-latest.apk</code> (%s MB)\n<b>Versión:</b> <code>%s</code>\n━━━━━━━━━━━━━━━━━━\n<i>Toca el archivo adjunto para actualizar tu aplicación.</i>' \
+          CAPTION="$(printf '📦 <b>FinFlow · Nueva versión disponible</b>\n━━━━━━━━━━━━━━━━━━\n<b>Compilación:</b> #%s\n<b>Fecha:</b> %s\n<b>Cambios:</b> %s\n<b>Archivo:</b> <code>FinFlow-latest.apk</code> (%s MB)\n<b>Versión:</b> <code>%s</code>\n━━━━━━━━━━━━━━━━━━\n<i>Toca el archivo adjunto para actualizar tu aplicación.</i>' \
             "${GITHUB_RUN_NUMBER}" "${BUILD_DATE}" "${SAFE_COMMIT_MSG}" "${APK_MB}" "${SHORT_SHA}")"
 
           # Límite de la API estándar de Bots de Telegram: 50 MB
@@ -223,10 +223,10 @@ jobs:
             echo "Enviando FinFlow-latest.apk (${APK_MB} MB) a Telegram..."
             if curl -sS --fail-with-body -X POST \
               "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-              -F "chat_id=${TELEGRAM_CHAT_ID}" \
+              --form-string "chat_id=${TELEGRAM_CHAT_ID}" \
               -F "document=@FinFlow-latest.apk" \
-              -F "parse_mode=HTML" \
-              -F "caption=${CAPTION}"; then
+              --form-string "parse_mode=HTML" \
+              --form-string "caption=${CAPTION}"; then
               echo ""
               echo "APK enviado correctamente por Telegram."
               exit 0

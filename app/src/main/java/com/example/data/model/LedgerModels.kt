@@ -266,10 +266,13 @@ data class LedgerTransaction(
 
         val strippedNotes = raw
             .let { BRACKET_BREAKDOWN_REGEX.replace(it, "") }
+            .let { AUTO_EXPENSE_SEGMENT_REGEX.replace(it, "") }
             .let { AUTO_SUMMARY_REGEX.replace(it, "") }
             .let { LEGACY_PARENS_REGEX.replace(it, "") }
+            .let { WHATSAPP_TAG_REGEX.replace(it, "") }
             .trim()
             .trimStart('|', '•', '-', ' ')
+            .trimEnd('|', '•', '-', ' ')
             .trim()
 
         return PosPieceBreakdown(
@@ -286,6 +289,11 @@ data class LedgerTransaction(
         private val LUNCH_PIECES_REGEX = Regex("""Almuerzo:\s*(\d+)""", RegexOption.IGNORE_CASE)
         private val LEFTOVER_PIECES_REGEX = Regex("""Quedaron:\s*(\d+)""", RegexOption.IGNORE_CASE)
         private val BRACKET_BREAKDOWN_REGEX = Regex("""\[Enviadas:[^\]]*\]\s*""", RegexOption.IGNORE_CASE)
+        private val AUTO_EXPENSE_SEGMENT_REGEX = Regex(
+            """(?:[•|]\s*)?(?:Gasto(?:\s+descontado)?|Descuento)\s*(?:\([^)]*\))?\s*:\s*-?\$?[\d,]+(?:\.\d+)?\s*(?:\|\s*Total\s+recibido:\s*\$?[\d,]+(?:\.\d+)?)?""",
+            RegexOption.IGNORE_CASE
+        )
+        private val WHATSAPP_TAG_REGEX = Regex("""\[WhatsApp\]\s*""", RegexOption.IGNORE_CASE)
         private val LEGACY_TOTAL_REGEX = Regex("""Total:\s*(\d+)\s*-""", RegexOption.IGNORE_CASE)
         private val LEGACY_REMAINING_REGEX = Regex("""Restantes:\s*(\d+)""", RegexOption.IGNORE_CASE)
         private val LEGACY_PARENS_REGEX = Regex("""\(?Total:\s*\d+\s*-\s*Restantes:\s*\d+\s*=\s*\d+\s*vendidas\)?""", RegexOption.IGNORE_CASE)
@@ -312,20 +320,45 @@ data class LedgerTransaction(
             leftoverPieces: Long,
             lunchPieces: Long,
             soldPieces: Long,
-            extraNotes: String = ""
+            extraNotes: String = "",
+            deductedExpenseAmount: Double = 0.0,
+            deductedExpenseReason: String = ""
         ): String {
             val safeDelivered = deliveredPieces.coerceAtLeast(0L)
             val safeLunch = lunchPieces.coerceAtLeast(0L)
             val safeLeftover = leftoverPieces.coerceAtLeast(0L)
             val safeSold = soldPieces.coerceAtLeast(0L)
-            val tag = buildString {
+            val safeDeducted = deductedExpenseAmount.coerceAtLeast(0.0)
+            val cleanExpenseReason = deductedExpenseReason.trim()
+            val cleanNotes = extraNotes
+                .let { BRACKET_BREAKDOWN_REGEX.replace(it, "") }
+                .let { AUTO_EXPENSE_SEGMENT_REGEX.replace(it, "") }
+                .let { AUTO_SUMMARY_REGEX.replace(it, "") }
+                .let { LEGACY_PARENS_REGEX.replace(it, "") }
+                .let { WHATSAPP_TAG_REGEX.replace(it, "") }
+                .trim()
+                .trimStart('|', '•', '-', ' ')
+                .trimEnd('|', '•', '-', ' ')
+                .trim()
+
+            return buildString {
                 append("[Enviadas: $safeDelivered")
                 if (safeLunch > 0L) append(" | Almuerzo: $safeLunch")
                 if (safeLeftover > 0L) append(" | Quedaron: $safeLeftover")
                 append(" | Vendidas: $safeSold]")
-            }
-            val cleanNotes = extraNotes.trim()
-            return if (cleanNotes.isNotBlank()) "$tag $cleanNotes".take(500) else tag.take(500)
+                if (safeDeducted > 0.009) {
+                    val fmtAmt = if (safeDeducted % 1.0 == 0.0) {
+                        String.format(Locale.US, "%,d", safeDeducted.toLong())
+                    } else {
+                        String.format(Locale.US, "%,.2f", safeDeducted)
+                    }
+                    val reasonPart = if (cleanExpenseReason.isNotBlank()) " ($cleanExpenseReason)" else ""
+                    append(" • Gasto$reasonPart: -$$fmtAmt")
+                }
+                if (cleanNotes.isNotBlank()) {
+                    append(" • $cleanNotes")
+                }
+            }.take(500)
         }
 
         private val ISO_WEEK_CAL_TL = object : ThreadLocal<Calendar>() {

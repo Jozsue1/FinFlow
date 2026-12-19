@@ -2636,7 +2636,9 @@ class LedgerViewModel(
             leftoverPieces = leftoverPieces.coerceAtLeast(0L),
             lunchPieces = lunchPieces.coerceAtLeast(0L),
             soldPieces = gorditasSold,
-            extraNotes = details
+            extraNotes = details,
+            deductedExpenseAmount = cleanExpense,
+            deductedExpenseReason = pointExpenseReason.trim()
         )
 
         val txId = UUID.randomUUID().toString()
@@ -2738,6 +2740,22 @@ class LedgerViewModel(
         val newDeducted = (incomeTransaction.deductedExpenseAmount.coerceAtLeast(0.0)) + cleanTaxi
         val newNet = (gross - newDeducted).coerceAtLeast(0.0)
 
+        val existingBreakdown = incomeTransaction.parsePosPieceBreakdown(fallbackUnitPrice = unitPrice)
+        val refreshedDetailsBase = LedgerTransaction.formatPosDetailsTag(
+            deliveredPieces = existingBreakdown.deliveredPieces,
+            leftoverPieces = existingBreakdown.leftoverPieces,
+            lunchPieces = existingBreakdown.lunchPieces,
+            soldPieces = incomeTransaction.gorditasSold.takeIf { it > 0L } ?: existingBreakdown.soldPieces,
+            extraNotes = existingBreakdown.userNotes,
+            deductedExpenseAmount = newDeducted,
+            deductedExpenseReason = "Taxi"
+        )
+        val refreshedDetails = if (incomeTransaction.isFromWhatsApp && !refreshedDetailsBase.contains("[WhatsApp]", ignoreCase = true)) {
+            "[WhatsApp] $refreshedDetailsBase"
+        } else {
+            refreshedDetailsBase
+        }
+
         val updatedIncome = incomeTransaction.copy(
             year = year,
             weekOfYear = week,
@@ -2745,7 +2763,8 @@ class LedgerViewModel(
             deductedExpenseAmount = newDeducted,
             amount = newNet,
             linkedExpenseReason = "Taxi",
-            linkedExpenseId = incomeTransaction.linkedExpenseId.ifBlank { taxiId }
+            linkedExpenseId = incomeTransaction.linkedExpenseId.ifBlank { taxiId },
+            details = refreshedDetails.take(500)
         )
 
         val taxiExpenseTx = LedgerTransaction(
@@ -3390,11 +3409,43 @@ class LedgerViewModel(
         } else {
             ""
         }
+        val normalizedPosDetails = if (isPos) {
+            val breakdown = transaction.parsePosPieceBreakdown(fallbackUnitPrice = transaction.posUnitPrice)
+            val resolvedSold = transaction.gorditasSold.coerceAtLeast(0L)
+            val resolvedDelivered = breakdown.deliveredPieces.coerceAtLeast(
+                resolvedSold + breakdown.leftoverPieces + breakdown.lunchPieces
+            )
+            val rebuilt = LedgerTransaction.formatPosDetailsTag(
+                deliveredPieces = resolvedDelivered,
+                leftoverPieces = breakdown.leftoverPieces,
+                lunchPieces = breakdown.lunchPieces,
+                soldPieces = resolvedSold,
+                extraNotes = breakdown.userNotes,
+                deductedExpenseAmount = if (hasPosExpense) transaction.deductedExpenseAmount else 0.0,
+                deductedExpenseReason = if (hasPosExpense) transaction.linkedExpenseReason.trim() else ""
+            )
+            if (transaction.isFromWhatsApp && !rebuilt.contains("[WhatsApp]", ignoreCase = true)) {
+                "[WhatsApp] $rebuilt".take(500)
+            } else {
+                rebuilt
+            }
+        } else {
+            transaction.details
+        }
+        val normalizedPosReason = if (isPos) {
+            val posTitle = transaction.posName.ifBlank { transaction.category }.ifBlank { "Punto de Venta" }
+            "Venta PV: $posTitle (${transaction.gorditasSold.coerceAtLeast(0L)} pz)".take(200)
+        } else {
+            transaction.reason
+        }
         val normalizedTx = transaction.copy(
             categoryType = resolvedCategoryType,
             year = year,
             weekOfYear = week,
-            linkedExpenseId = syncedExpenseId
+            linkedExpenseId = syncedExpenseId,
+            linkedExpenseReason = if (hasPosExpense) transaction.linkedExpenseReason.trim() else "",
+            reason = normalizedPosReason,
+            details = normalizedPosDetails
         )
         val syncedExpenseTx = if (hasPosExpense && syncedExpenseId.isNotBlank()) {
             val rawExpenseReason = normalizedTx.linkedExpenseReason.ifBlank {

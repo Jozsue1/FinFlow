@@ -643,7 +643,9 @@ fun AddIncomeBottomSheet(
                                 leftoverPieces = gorditasRemaining,
                                 lunchPieces = gorditasLunch,
                                 soldPieces = gorditasCount,
-                                extraNotes = posNotes.trim()
+                                extraNotes = posNotes.trim(),
+                                deductedExpenseAmount = posDeduction,
+                                deductedExpenseReason = taxiReason
                             )
                             onSavePosIncome(
                                 dateMillis,

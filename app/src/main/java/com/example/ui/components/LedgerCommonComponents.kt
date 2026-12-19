@@ -1225,8 +1225,26 @@ fun TransactionCard(
         }
     }
 
-    val formattedQuantitySpanish = remember(transaction, hasProductInfo, isIncome) {
-        if (isIncome && transaction.gorditasSold > 0L) {
+    val formattedQuantitySpanish = remember(transaction, hasProductInfo, isIncome, isPos) {
+        if (isIncome && isPos) {
+            val breakdown = transaction.parsePosPieceBreakdown(fallbackUnitPrice = transaction.posUnitPrice)
+            buildList {
+                if (transaction.gorditasSold > 0L) {
+                    add("${transaction.gorditasSold} pz")
+                }
+                if (breakdown.lunchPieces > 0L) {
+                    add("Alm ${breakdown.lunchPieces}")
+                }
+                if (breakdown.leftoverPieces > 0L) {
+                    add("Qued ${breakdown.leftoverPieces}")
+                }
+                if (transaction.deductedExpenseAmount > 0.009) {
+                    val dedReason = transaction.linkedExpenseReason.trim()
+                    val dedAmt = LedgerViewModel.formatAmount(transaction.deductedExpenseAmount)
+                    add(if (dedReason.isNotBlank()) "-$$dedAmt $dedReason" else "-$$dedAmt gasto")
+                }
+            }.joinToString(" • ")
+        } else if (isIncome && transaction.gorditasSold > 0L) {
             "${transaction.gorditasSold} pz"
         } else if (hasProductInfo && InvestmentProduct.isFreeSaleUnit(transaction.productUnit)) {
             "Venta libre"
@@ -2610,15 +2628,18 @@ fun TransactionDetailEditDialog(
     val dayTaxiCount = if (existingDayTaxiProvider != null) providerTaxiCount else fallbackExtraTaxiCount
     val dayTaxiTotal = if (existingDayTaxiProvider != null) providerTaxiTotal else (fallbackExtraTaxiCount * taxiFare)
 
+    val livePosAutoDescription = LedgerTransaction.formatPosDetailsTag(
+        deliveredPieces = fastDelivered,
+        leftoverPieces = fastLeftover,
+        lunchPieces = fastLunch,
+        soldPieces = fastSold,
+        extraNotes = details.trim(),
+        deductedExpenseAmount = liveDeducted,
+        deductedExpenseReason = if (liveDeducted > 0.009) linkedExpenseReason.trim() else ""
+    )
+
     fun buildFastPosDraft(): LedgerTransaction {
-        val baseNotes = details.trim()
-        val taggedDetails = LedgerTransaction.formatPosDetailsTag(
-            deliveredPieces = fastDelivered,
-            leftoverPieces = fastLeftover,
-            lunchPieces = fastLunch,
-            soldPieces = fastSold,
-            extraNotes = baseNotes
-        )
+        val taggedDetails = livePosAutoDescription
         val finalDetails = if (transaction.isFromWhatsApp && !taggedDetails.contains("[WhatsApp]", ignoreCase = true)) {
             "[WhatsApp] $taggedDetails"
         } else {
@@ -2635,7 +2656,7 @@ fun TransactionDetailEditDialog(
             posId = resolvedPosId,
             posName = posDisplayName,
             posUnitPrice = effectivePosUnitPrice,
-            linkedExpenseReason = linkedExpenseReason.trim(),
+            linkedExpenseReason = if (liveDeducted > 0.009) linkedExpenseReason.trim() else "",
             paymentStatus = paymentStatus,
             reason = "Venta PV: $posDisplayName ($fastSold pz)",
             details = finalDetails.take(500)
@@ -2673,15 +2694,18 @@ fun TransactionDetailEditDialog(
                 Button(
                     onClick = {
                         val draftBeforeTaxi = buildFastPosDraft()
+                        val nextDeducted = (deductedExpenseAmount + taxiFare).coerceAtLeast(0.0)
                         if (onRecordPosTaxi != null) {
                             onRecordPosTaxi(draftBeforeTaxi, taxiFare)
-                            deductedExpenseAmount = (deductedExpenseAmount + taxiFare).coerceAtLeast(0.0)
+                            deductedExpenseAmount = nextDeducted
+                            deductedExpenseText = if (nextDeducted % 1.0 == 0.0) nextDeducted.toLong().toString() else nextDeducted.toString()
                             linkedExpenseReason = "Taxi"
                             if (existingDayTaxiProvider == null) {
                                 fallbackExtraTaxiCount += 1
                             }
                         } else {
-                            deductedExpenseAmount = (deductedExpenseAmount + taxiFare).coerceAtLeast(0.0)
+                            deductedExpenseAmount = nextDeducted
+                            deductedExpenseText = if (nextDeducted % 1.0 == 0.0) nextDeducted.toLong().toString() else nextDeducted.toString()
                             linkedExpenseReason = "Taxi"
                             fallbackExtraTaxiCount += 1
                         }
@@ -3108,11 +3132,75 @@ fun TransactionDetailEditDialog(
                         }
                     }
 
-                    // 6. Compact Notes Field
+                    // 5b. Editable POS Expense Deduction (updates total net & description automatically)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = deductedExpenseText,
+                            onValueChange = { raw ->
+                                val filtered = raw.filter { it.isDigit() || it == '.' }
+                                deductedExpenseText = filtered
+                                deductedExpenseAmount = (filtered.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                            },
+                            label = { Text("Gasto ($)") },
+                            placeholder = { Text("0") },
+                            prefix = { Text("-$") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .testTag("pos_fast_deducted_amount_input")
+                        )
+
+                        OutlinedTextField(
+                            value = linkedExpenseReason,
+                            onValueChange = { linkedExpenseReason = it },
+                            label = { Text("Motivo gasto") },
+                            placeholder = { Text("Ej. Taxi") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("pos_fast_deducted_reason_input")
+                        )
+                    }
+
+                    // 6. Auto-generated live POS description preview + extra notes
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Descripción automática",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = livePosAutoDescription,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("pos_auto_description_preview")
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = details,
                         onValueChange = { details = it },
-                        label = { Text("Notas") },
+                        label = { Text("Notas adicionales") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -4118,18 +4206,39 @@ fun TransactionDetailEditDialog(
                                 Button(
                                     onClick = {
                                         val parsedAmt = amountText.toDoubleOrNull() ?: transaction.amount
-                                        val parsedGorditas = gorditasSoldText.toLongOrNull() ?: transaction.gorditasSold
+                                        val parsedGorditas = (gorditasSoldText.toLongOrNull() ?: transaction.gorditasSold).coerceAtLeast(0L)
                                         val parsedDeducted = (deductedExpenseText.toDoubleOrNull() ?: transaction.deductedExpenseAmount).coerceAtLeast(0.0)
                                         val parsedProductQty = roundQuantity2Decimals(
                                             (productQuantityText.toDoubleOrNull() ?: transaction.productQuantity).coerceAtLeast(0.0)
                                         )
-                                        val gross = if (isPos) (parsedGorditas * transaction.posUnitPrice) else parsedAmt
+                                        val gross = if (isPos) (parsedGorditas * effectivePosUnitPrice) else parsedAmt
                                         val net = if (isPos) (gross - parsedDeducted).coerceAtLeast(0.0) else parsedAmt
                                         val trimmedDetails = details.trim()
-                                        val finalDetails = if (transaction.isFromWhatsApp && !trimmedDetails.contains("[WhatsApp]", ignoreCase = true)) {
-                                            if (trimmedDetails.isBlank()) "[WhatsApp]" else "[WhatsApp] $trimmedDetails"
+                                        val cleanExpenseReason = if (isPos && parsedDeducted > 0.009) linkedExpenseReason.trim() else ""
+                                        val resolvedDetails = if (isPos) {
+                                            val updatedDelivered = (parsedGorditas + initialPosBreakdown.leftoverPieces + initialPosBreakdown.lunchPieces)
+                                                .coerceAtLeast(parsedGorditas)
+                                            LedgerTransaction.formatPosDetailsTag(
+                                                deliveredPieces = updatedDelivered,
+                                                leftoverPieces = initialPosBreakdown.leftoverPieces,
+                                                lunchPieces = initialPosBreakdown.lunchPieces,
+                                                soldPieces = parsedGorditas,
+                                                extraNotes = trimmedDetails,
+                                                deductedExpenseAmount = parsedDeducted,
+                                                deductedExpenseReason = cleanExpenseReason
+                                            )
                                         } else {
                                             trimmedDetails
+                                        }
+                                        val finalDetails = if (transaction.isFromWhatsApp && !resolvedDetails.contains("[WhatsApp]", ignoreCase = true)) {
+                                            if (resolvedDetails.isBlank()) "[WhatsApp]" else "[WhatsApp] $resolvedDetails"
+                                        } else {
+                                            resolvedDetails
+                                        }
+                                        val resolvedReason = if (isPos) {
+                                            "Venta PV: $posDisplayName ($parsedGorditas pz)"
+                                        } else {
+                                            reason.trim()
                                         }
 
                                         val updated = transaction.copy(
@@ -4139,10 +4248,10 @@ fun TransactionDetailEditDialog(
                                             grossAmount = gross,
                                             deductedExpenseAmount = if (isPos) parsedDeducted else 0.0,
                                             gorditasSold = parsedGorditas,
-                                            linkedExpenseReason = linkedExpenseReason.trim(),
+                                            linkedExpenseReason = cleanExpenseReason,
                                             paymentStatus = paymentStatus,
                                             productQuantity = parsedProductQty,
-                                            reason = reason.trim().take(200),
+                                            reason = resolvedReason.take(200),
                                             details = finalDetails.take(500)
                                         )
                                         onSave(updated)
