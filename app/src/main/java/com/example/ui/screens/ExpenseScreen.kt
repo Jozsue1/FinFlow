@@ -213,6 +213,9 @@ fun ExpenseScreen(
     // Multi-selection state activated by long-pressing any expense record
     var selectedExpenseIdsCsv by rememberSaveable { mutableStateOf("") }
     var showWhatsAppCustomizeDialog by rememberSaveable { mutableStateOf(false) }
+    var whatsAppDialogExpensesSnapshot by remember { mutableStateOf<List<LedgerTransaction>>(emptyList()) }
+    var whatsAppDialogPaidIdsSnapshot by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var whatsAppDialogSessionId by remember { mutableIntStateOf(0) }
     var showConfirmBatchDeleteDialog by rememberSaveable { mutableStateOf(false) }
     val rawSelectedExpenseIds = remember(selectedExpenseIdsCsv) {
         selectedExpenseIdsCsv.split(",").filter { it.isNotBlank() }.toSet()
@@ -247,7 +250,6 @@ fun ExpenseScreen(
 
     LaunchedEffect(isSelectionMode) {
         if (!isSelectionMode) {
-            showWhatsAppCustomizeDialog = false
             showConfirmBatchDeleteDialog = false
         }
         onMultiSelectionActiveChange(isSelectionMode)
@@ -806,18 +808,34 @@ fun ExpenseScreen(
                 onMarkAllAsPaid = {
                     if (pendingSelectedIds.isNotEmpty()) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val paidIdsSet = pendingSelectedIds.toSet()
+                        val updatedSnapshot = selectedExpenses.map { tx ->
+                            if (tx.id in paidIdsSet) {
+                                tx.copy(paymentStatus = PaymentStatus.PAID.name)
+                            } else {
+                                tx
+                            }
+                        }
                         if (onBatchMarkAsPaid != null) {
                             onBatchMarkAsPaid(pendingSelectedIds)
                         } else {
                             pendingSelectedIds.forEach { id -> onMarkAsPaid(id) }
                         }
+                        AppOperationalPreferences.ensureLoaded(context)
+                        whatsAppDialogPaidIdsSnapshot = paidIdsSet
+                        whatsAppDialogExpensesSnapshot = updatedSnapshot
+                        whatsAppDialogSessionId++
                         clearExpenseSelection()
+                        showWhatsAppCustomizeDialog = true
                     }
                 },
                 onShareWhatsApp = {
                     if (selectedExpenses.isNotEmpty()) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         AppOperationalPreferences.ensureLoaded(context)
+                        whatsAppDialogPaidIdsSnapshot = emptySet()
+                        whatsAppDialogExpensesSnapshot = selectedExpenses.toList()
+                        whatsAppDialogSessionId++
                         showWhatsAppCustomizeDialog = true
                     }
                 },
@@ -850,26 +868,47 @@ fun ExpenseScreen(
         )
     }
 
-    if (showWhatsAppCustomizeDialog && selectedExpenses.isNotEmpty()) {
+    if (showWhatsAppCustomizeDialog && whatsAppDialogExpensesSnapshot.isNotEmpty()) {
         val defaultIncludePriorDebt by AppOperationalPreferences.expenseWhatsAppIncludePriorDebtFlow.collectAsState()
         val configuredPhone by AppOperationalPreferences.expenseWhatsAppPhoneFlow.collectAsState()
-        ExpenseWhatsAppCustomizeDialog(
-            selectedExpenses = selectedExpenses,
-            allExpenseTransactions = data.expenseTransactions,
-            todayIncomeTransactions = data.incomeTransactions,
-            pointsOfSale = data.pointsOfSale,
-            defaultIncludePriorDebt = defaultIncludePriorDebt,
-            targetPhone = configuredPhone.ifBlank { AppOperationalPreferences.DEFAULT_EXPENSE_WHATSAPP_PHONE },
-            onDismiss = { showWhatsAppCustomizeDialog = false },
-            onSend = { finalMessage, targetPhone ->
-                showWhatsAppCustomizeDialog = false
-                sendExpenseSummaryViaWhatsApp(
-                    context = context,
-                    message = finalMessage,
-                    rawPhone = targetPhone
-                )
+        val effectiveAllExpenses = remember(data.expenseTransactions, whatsAppDialogPaidIdsSnapshot) {
+            if (whatsAppDialogPaidIdsSnapshot.isEmpty()) {
+                data.expenseTransactions
+            } else {
+                data.expenseTransactions.map { tx ->
+                    if (tx.id in whatsAppDialogPaidIdsSnapshot) {
+                        tx.copy(paymentStatus = PaymentStatus.PAID.name)
+                    } else {
+                        tx
+                    }
+                }
             }
-        )
+        }
+        androidx.compose.runtime.key(whatsAppDialogSessionId) {
+            ExpenseWhatsAppCustomizeDialog(
+                selectedExpenses = whatsAppDialogExpensesSnapshot,
+                allExpenseTransactions = effectiveAllExpenses,
+                todayIncomeTransactions = data.incomeTransactions,
+                pointsOfSale = data.pointsOfSale,
+                defaultIncludePriorDebt = defaultIncludePriorDebt,
+                targetPhone = configuredPhone.ifBlank { AppOperationalPreferences.DEFAULT_EXPENSE_WHATSAPP_PHONE },
+                onDismiss = {
+                    showWhatsAppCustomizeDialog = false
+                    whatsAppDialogExpensesSnapshot = emptyList()
+                    whatsAppDialogPaidIdsSnapshot = emptySet()
+                },
+                onSend = { finalMessage, targetPhone ->
+                    showWhatsAppCustomizeDialog = false
+                    whatsAppDialogExpensesSnapshot = emptyList()
+                    whatsAppDialogPaidIdsSnapshot = emptySet()
+                    sendExpenseSummaryViaWhatsApp(
+                        context = context,
+                        message = finalMessage,
+                        rawPhone = targetPhone
+                    )
+                }
+            )
+        }
     }
 }
 
@@ -1291,7 +1330,7 @@ fun buildExpenseSummaryWhatsAppMessage(
     selectedExpenses: List<LedgerTransaction>,
     allExpenseTransactions: List<LedgerTransaction>,
     includePriorDebt: Boolean = true,
-    saleDeductionAmount: Double = 0.0,
+    saleDeductionAmount: Double = 500.0,
     saleDeductionLabel: String = "venta",
     deductFromPaidOnlyWhenMixed: Boolean = true,
     nowMillis: Long = System.currentTimeMillis()
@@ -1308,10 +1347,6 @@ fun buildExpenseSummaryWhatsAppMessage(
         .entries
         .sortedByDescending { it.key }
 
-    val hasPriorDayPayments = otherDayGroups.any { (dayMs, items) ->
-        dayMs < todayStartMillis && items.any { it.paymentStatus != PaymentStatus.PENDING.name }
-    }
-
     val priorPendingDebt = allExpenseTransactions
         .filter { tx ->
             tx.paymentStatus == PaymentStatus.PENDING.name &&
@@ -1324,31 +1359,24 @@ fun buildExpenseSummaryWhatsAppMessage(
     fun formatExpenseLine(tx: LedgerTransaction): String {
         val name = resolveExpenseSummaryItemName(tx)
         val amt = formatCompact(tx.amount)
-        val status = if (tx.paymentStatus == PaymentStatus.PENDING.name) "(Pendiente)" else "(pagado)"
-        return "- $name $$amt $status"
+        return "- $name $$amt"
     }
 
     val totalAll = sortedSelected.sumOf { it.amount }
-    val totalPaidAll = sortedSelected
-        .filter { it.paymentStatus != PaymentStatus.PENDING.name }
-        .sumOf { it.amount }
-    val hasAnyPaid = sortedSelected.any { it.paymentStatus != PaymentStatus.PENDING.name }
-    val hasAnyPending = sortedSelected.any { it.paymentStatus == PaymentStatus.PENDING.name }
     val safeSaleDeduction = saleDeductionAmount.coerceAtLeast(0.0)
-    val deductionBase = if (deductFromPaidOnlyWhenMixed && hasAnyPaid && hasAnyPending) {
-        totalPaidAll
-    } else {
-        totalAll
-    }
     val cleanLegend = saleDeductionLabel.trim().ifBlank { "venta" }
 
-    fun formatSettlementFormula(baseAmount: Double): String {
-        return if (baseAmount >= safeSaleDeduction) {
-            val cashRemainder = baseAmount - safeSaleDeduction
-            "*Total pagado: $${formatCompact(baseAmount)} | $${formatCompact(safeSaleDeduction)} $cleanLegend / $${formatCompact(cashRemainder)} efectivo*"
-        } else {
-            val surplus = safeSaleDeduction - baseAmount
-            "*Total pagado: $${formatCompact(baseAmount)} | $${formatCompact(safeSaleDeduction)} $cleanLegend (sobrante $${formatCompact(surplus)})*"
+    fun appendTotalsAndOperation(sb: StringBuilder, baseAmount: Double) {
+        sb.appendLine("*Total:* $${formatCompact(baseAmount)}")
+        if (safeSaleDeduction > 0.0) {
+            sb.appendLine("*Descuento ($cleanLegend):* -$${formatCompact(safeSaleDeduction)}")
+            if (baseAmount >= safeSaleDeduction) {
+                val cashRemainder = baseAmount - safeSaleDeduction
+                sb.appendLine("*Operación:* $${formatCompact(baseAmount)} - $${formatCompact(safeSaleDeduction)} = *$${formatCompact(cashRemainder)}*")
+            } else {
+                val surplus = safeSaleDeduction - baseAmount
+                sb.appendLine("*Operación:* $${formatCompact(safeSaleDeduction)} - $${formatCompact(baseAmount)} = *$${formatCompact(surplus)}* (sobrante)")
+            }
         }
     }
 
@@ -1358,81 +1386,27 @@ fun buildExpenseSummaryWhatsAppMessage(
             todayItems.forEach { tx ->
                 appendLine(formatExpenseLine(tx))
             }
-            val paidToday = todayItems
-                .filter { it.paymentStatus != PaymentStatus.PENDING.name }
-                .sumOf { it.amount }
-            val pendingToday = todayItems
-                .filter { it.paymentStatus == PaymentStatus.PENDING.name }
-                .sumOf { it.amount }
-
-            if (safeSaleDeduction > 0.0 && otherDayGroups.isEmpty()) {
-                appendLine(formatSettlementFormula(deductionBase))
-                if (deductFromPaidOnlyWhenMixed && paidToday > 0.0 && pendingToday > 0.0) {
-                    appendLine("*Debo: $${formatCompact(pendingToday)}*")
-                }
-            } else {
-                when {
-                    paidToday > 0.0 && pendingToday > 0.0 ->
-                        appendLine("*Total pagado $${formatCompact(paidToday)}, Debo: $${formatCompact(pendingToday)}*")
-                    paidToday > 0.0 ->
-                        appendLine("*Total pagado $${formatCompact(paidToday)}*")
-                    else ->
-                        appendLine("*Total: $${formatCompact(pendingToday)}*")
-                }
+            if (otherDayGroups.isNotEmpty()) {
+                val todaySubtotal = todayItems.sumOf { it.amount }
+                appendLine("Subtotal hoy: $${formatCompact(todaySubtotal)}")
             }
         }
 
         if (otherDayGroups.isNotEmpty()) {
             if (todayItems.isNotEmpty()) appendLine()
-            val sectionHeader = when {
-                hasPriorDayPayments -> "*Pago a días anteriores*"
-                todayItems.isEmpty() -> "*Resumen de Gastos:*"
-                else -> "*Días anteriores:*"
-            }
-            appendLine(sectionHeader)
             otherDayGroups.forEach { (dayStartMillis, dayItems) ->
                 appendLine("*${formatExpenseSummaryDayHeader(dayStartMillis, todayStartMillis)}*")
                 dayItems.forEach { tx ->
                     appendLine(formatExpenseLine(tx))
                 }
             }
-            if (safeSaleDeduction > 0.0) {
-                appendLine(formatSettlementFormula(deductionBase))
-                if (todayItems.isEmpty() && deductFromPaidOnlyWhenMixed && hasAnyPaid && hasAnyPending) {
-                    val pendingOther = otherItems
-                        .filter { it.paymentStatus == PaymentStatus.PENDING.name }
-                        .sumOf { it.amount }
-                    if (pendingOther > 0.0) {
-                        appendLine("*Debo: $${formatCompact(pendingOther)}*")
-                    }
-                }
-            } else if (todayItems.isEmpty()) {
-                val paidOther = otherItems
-                    .filter { it.paymentStatus != PaymentStatus.PENDING.name }
-                    .sumOf { it.amount }
-                val pendingOther = otherItems
-                    .filter { it.paymentStatus == PaymentStatus.PENDING.name }
-                    .sumOf { it.amount }
-                when {
-                    paidOther > 0.0 && pendingOther > 0.0 ->
-                        appendLine("*Total pagado $${formatCompact(paidOther)}, Debo: $${formatCompact(pendingOther)}*")
-                    paidOther > 0.0 ->
-                        appendLine("*Total pagado $${formatCompact(paidOther)}*")
-                    pendingOther > 0.0 ->
-                        appendLine("*Total: $${formatCompact(pendingOther)}*")
-                }
-            }
         }
 
-        if (includePriorDebt) {
-            when {
-                hasPriorDayPayments -> {
-                    append("*Deuda anterior (actualizada):* $${formatCompact(priorPendingDebt)}")
-                }
-                priorPendingDebt > 0.0 -> {
-                    append("*Deuda anterior:* $${formatCompact(priorPendingDebt)}")
-                }
-            }
+        appendLine()
+        appendTotalsAndOperation(this, totalAll)
+
+        if (includePriorDebt && priorPendingDebt > 0.0) {
+            append("*Deuda anterior:* $${formatCompact(priorPendingDebt)}")
         }
     }.trimEnd()
 }
@@ -1486,7 +1460,7 @@ private fun ExpenseWhatsAppCustomizeDialog(
     }
     val scopedHasMixed = scopedPaidTotal > 0.0 && scopedPendingTotal > 0.0
 
-    var saleAmountText by rememberSaveable { mutableStateOf("") }
+    var saleAmountText by rememberSaveable { mutableStateOf("500") }
     var saleLegendText by rememberSaveable { mutableStateOf("venta") }
     var deductFromPaidOnlyWhenMixed by rememberSaveable { mutableStateOf(true) }
     var includePriorDebt by rememberSaveable(defaultIncludePriorDebt) {
@@ -1670,8 +1644,26 @@ private fun ExpenseWhatsAppCustomizeDialog(
                                     isManualEditMode = false
                                 },
                                 label = { Text("Descuento venta ($)") },
-                                placeholder = { Text("Ej. 500") },
+                                placeholder = { Text("500") },
                                 prefix = { Text("-$") },
+                                trailingIcon = if (saleAmountText.isNotEmpty()) {
+                                    {
+                                        IconButton(
+                                            onClick = {
+                                                saleAmountText = ""
+                                                isManualEditMode = false
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Quitar descuento",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 shape = RoundedCornerShape(12.dp),
@@ -1696,13 +1688,27 @@ private fun ExpenseWhatsAppCustomizeDialog(
                             )
                         }
 
-                        if (todayPosQuickChips.isNotEmpty()) {
+                        if (todayPosQuickChips.isNotEmpty() || saleAmountText != "500") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                val is500Active = saleAmountText == "500"
+                                FilterChip(
+                                    selected = is500Active,
+                                    onClick = {
+                                        saleAmountText = if (is500Active) "" else "500"
+                                        isManualEditMode = false
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "Base $500",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                )
                                 todayPosQuickChips.forEach { (chipLabel, amt) ->
                                     val amtClean = if (amt % 1.0 == 0.0) {
                                         amt.toLong().toString()
@@ -1724,44 +1730,6 @@ private fun ExpenseWhatsAppCustomizeDialog(
                                         }
                                     )
                                 }
-                            }
-                        }
-
-                        if (parsedSaleAmount > 0.0 && scopedHasMixed) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilterChip(
-                                    selected = deductFromPaidOnlyWhenMixed,
-                                    onClick = {
-                                        deductFromPaidOnlyWhenMixed = true
-                                        isManualEditMode = false
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "Sobre pagado ($${WhatsAppCommandProcessor.formatAmountCompact(scopedPaidTotal)})",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                FilterChip(
-                                    selected = !deductFromPaidOnlyWhenMixed,
-                                    onClick = {
-                                        deductFromPaidOnlyWhenMixed = false
-                                        isManualEditMode = false
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "Sobre total ($${WhatsAppCommandProcessor.formatAmountCompact(scopedPaidTotal + scopedPendingTotal)})",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
                             }
                         }
                     }

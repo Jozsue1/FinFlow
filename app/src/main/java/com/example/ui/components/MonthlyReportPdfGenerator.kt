@@ -11,7 +11,6 @@ import com.example.data.model.CategoryType
 import com.example.data.model.ContributionStatus
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.PaymentContribution
-import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PayrollRecord
 import com.example.ui.viewmodel.FinancialAccountUiModel
@@ -26,9 +25,12 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Generates a print-ready, multi-page US Letter (Carta) PDF accounting report
- * for physical archiving, including executive KPIs, account balances, category breakdowns,
- * and itemized tables for incomes, expenses, paid/active payment plans, contributions, and payroll.
+ * Generates a professional multi-page accounting PDF report (US Letter) containing:
+ *  I. Estado de Resultados (P&L / Income Statement)
+ *  II. Balance General (Estado de Situación Financiera: Activo = Pasivo + Capital Contable)
+ *  III. Estado de Flujo de Efectivo e Indicadores Financieros Clave
+ *  Anexos Contables: Resumen por Categoría, Saldos de Cuentas, Auxiliar de Ingresos,
+ *  Auxiliar de Egresos, Planes de Pago, Aportaciones y Nómina.
  */
 object MonthlyReportPdfGenerator {
 
@@ -36,7 +38,7 @@ object MonthlyReportPdfGenerator {
     private const val PAGE_HEIGHT = 792
     private const val MARGIN_X = 30f
     private const val MARGIN_TOP = 30f
-    private const val MARGIN_BOTTOM = 42f
+    private const val MARGIN_BOTTOM = 40f
     private const val CONTENT_WIDTH = PAGE_WIDTH - MARGIN_X * 2f
     private const val CONTENT_BOTTOM = PAGE_HEIGHT - MARGIN_BOTTOM
 
@@ -48,7 +50,10 @@ object MonthlyReportPdfGenerator {
         val expenses: List<LedgerTransaction>,
         val allPaymentPlans: List<PaymentPlanUiModel>,
         val accounts: List<FinancialAccountUiModel>,
-        val payrollRecords: List<PayrollRecord>
+        val payrollRecords: List<PayrollRecord>,
+        val allExpenseTransactions: List<LedgerTransaction> = expenses,
+        val allIncomeTransactions: List<LedgerTransaction> = incomes,
+        val totalLoanedMoney: Double = 0.0
     )
 
     data class GeneratedPdfResult(
@@ -69,13 +74,41 @@ object MonthlyReportPdfGenerator {
         val align: Paint.Align = Paint.Align.LEFT
     )
 
+    private data class StatementLine(
+        val label: String,
+        val amount: Double? = null,
+        val percentText: String = "",
+        val isSectionHeader: Boolean = false,
+        val isSubtotal: Boolean = false,
+        val isGrandTotal: Boolean = false,
+        val isIndented: Boolean = false,
+        val amountColor: Int? = null
+    )
+
+    private data class BalanceLine(
+        val label: String,
+        val amount: Double? = null,
+        val isHeader: Boolean = false,
+        val isSubtotal: Boolean = false,
+        val isIndented: Boolean = false,
+        val amountColor: Int? = null
+    )
+
+    private data class RatioItem(
+        val label: String,
+        val value: String,
+        val accentColor: Int
+    )
+
     fun generateMonthlyPdfReport(
         context: Context,
         payload: PdfReportPayload
     ): GeneratedPdfResult {
         val esLocale = Locale("es", "MX")
         val dateShortFmt = SimpleDateFormat("dd/MM/yy", esLocale)
-        val generatedAtStr = SimpleDateFormat("dd MMM yyyy, HH:mm", esLocale).format(Date())
+        val generatedAtStr = SimpleDateFormat("dd MMM yyyy", esLocale)
+            .format(Date())
+            .replace(".", "")
         val isAnnual = payload.monthIndex == -1
         val periodTitle = if (isAnnual) {
             "AÑO COMPLETO ${payload.year}"
@@ -134,19 +167,112 @@ object MonthlyReportPdfGenerator {
             }
             .sortedBy { it.paidAtMillis.takeIf { p -> p > 0L } ?: it.periodEndMillis }
 
-        // Executive Totals
+        // =====================================================================
+        // ACCOUNTING CALCULATIONS — ESTADO DE RESULTADOS (P&L)
+        // =====================================================================
+        val posIncomes = sortedIncomes.filter {
+            it.categoryType == CategoryType.POS.name || it.posName.isNotBlank() || it.gorditasSold > 0L
+        }
+        val otherIncomes = sortedIncomes.filterNot { tx -> posIncomes.any { it.id == tx.id } }
+
+        val posNetSales = posIncomes.sumOf { it.amount }
+        val posDeductions = posIncomes.sumOf { it.deductedExpenseAmount.coerceAtLeast(0.0) }
+        val posGrossSales = posIncomes.sumOf { tx ->
+            if (tx.grossAmount > tx.amount + 0.009) tx.grossAmount else tx.amount + tx.deductedExpenseAmount.coerceAtLeast(0.0)
+        }
+        val otherIncomesTotal = otherIncomes.sumOf { it.amount }
         val totalIncomes = sortedIncomes.sumOf { it.amount }
+        val totalGorditasSold = sortedIncomes.sumOf { it.gorditasSold }
+
+        fun isCostOfGoodsExpense(tx: LedgerTransaction): Boolean {
+            return tx.categoryType == CategoryType.INVESTMENT.name ||
+                tx.category.equals("Inversión", ignoreCase = true) ||
+                tx.category.equals("Investment", ignoreCase = true) ||
+                tx.productName.isNotBlank()
+        }
+
+        val costOfGoodsExpenses = sortedExpenses.filter { isCostOfGoodsExpense(it) }
+        val operatingExpenses = sortedExpenses.filterNot { isCostOfGoodsExpense(it) }
+
+        val costOfGoodsTotal = costOfGoodsExpenses.sumOf { it.amount }
+        val grossProfit = totalIncomes - costOfGoodsTotal
+        val grossMarginPct = if (totalIncomes > 0.0) (grossProfit / totalIncomes) * 100.0 else 0.0
+
+        val operatingByCat = operatingExpenses
+            .groupBy { it.category.ifBlank { "Gastos Generales" } }
+            .entries
+            .map { (cat, list) -> cat to list.sumOf { it.amount } }
+            .sortedByDescending { it.second }
+
+        val totalPayrollPaid = periodPayrolls.sumOf { it.netPay }
+        val payrollAlreadyInExpenses = operatingByCat.any { (cat, _) ->
+            cat.contains("nómina", ignoreCase = true) ||
+                cat.contains("nomina", ignoreCase = true) ||
+                cat.contains("sueldo", ignoreCase = true)
+        }
+        val additionalPayrollInPnl = if (totalPayrollPaid > 0.009 && !payrollAlreadyInExpenses) totalPayrollPaid else 0.0
+        val totalOperatingExpenses = operatingExpenses.sumOf { it.amount } + additionalPayrollInPnl
+
         val totalExpenses = sortedExpenses.sumOf { it.amount }
         val totalExpensesPaid = sortedExpenses.filter { it.paymentStatus == PaymentStatus.PAID.name }.sumOf { it.amount }
         val totalExpensesPending = sortedExpenses.filter { it.paymentStatus == PaymentStatus.PENDING.name }.sumOf { it.amount }
-        val netBalance = totalIncomes - totalExpenses
-        val marginPct = if (totalIncomes > 0.0) (netBalance / totalIncomes) * 100.0 else 0.0
+        val totalEgressPnl = costOfGoodsTotal + totalOperatingExpenses
+        val netIncome = totalIncomes - totalEgressPnl
+        val netMarginPct = if (totalIncomes > 0.0) (netIncome / totalIncomes) * 100.0 else 0.0
+
+        // =====================================================================
+        // ACCOUNTING CALCULATIONS — BALANCE GENERAL (SITUACIÓN FINANCIERA)
+        // =====================================================================
+        val rawAccountsTotal = payload.accounts.sumOf { it.availableBalance }
+        val loanedReceivables = payload.totalLoanedMoney.coerceAtLeast(0.0)
+        val availableCashNet = (rawAccountsTotal - loanedReceivables)
+        val pendingReceivablesIncomes = payload.allIncomeTransactions
+            .filter { it.paymentStatus == PaymentStatus.PENDING.name }
+            .sumOf { it.amount }
+        val totalAssets = rawAccountsTotal + pendingReceivablesIncomes
+
+        val allPendingExpensesLiability = payload.allExpenseTransactions
+            .filter { it.paymentStatus == PaymentStatus.PENDING.name }
+            .sumOf { it.amount }
+        val allActivePlansLiability = payload.allPaymentPlans
+            .distinctBy { it.plan.id }
+            .filter { !it.isMarkedAsPaid }
+            .sumOf { (it.plan.totalAmount - it.paidAmount).coerceAtLeast(0.0) }
+        val totalLiabilities = allPendingExpensesLiability + allActivePlansLiability
+        val totalEquity = totalAssets - totalLiabilities
+        val priorRetainedEquity = totalEquity - netIncome
+
+        // =====================================================================
+        // ACCOUNTING CALCULATIONS — FLUJO DE EFECTIVO & RATIOS
+        // =====================================================================
+        val cashInflowsPeriod = sortedIncomes
+            .filter { it.paymentStatus != PaymentStatus.PENDING.name }
+            .sumOf { it.amount }
         val totalPaidPlansAmount = paidPlansInPeriod.sumOf { maxOf(it.paidAmount, it.plan.totalAmount) }
         val totalContribsAmount = periodContributions.sumOf { it.contribution.amount }
         val totalContribsEnCaja = periodContributions.filter { it.status == ContributionStatus.EN_CAJA }.sumOf { it.contribution.amount }
         val totalContribsPagado = periodContributions.filter { it.status == ContributionStatus.PAGADO }.sumOf { it.contribution.amount }
-        val totalPayrollPaid = periodPayrolls.sumOf { it.netPay }
-        val totalGorditasSold = sortedIncomes.sumOf { it.gorditasSold }
+
+        val cashOutflowsPeriod = totalExpensesPaid + totalPaidPlansAmount + additionalPayrollInPnl
+        val netCashFlowPeriod = cashInflowsPeriod - cashOutflowsPeriod
+
+        val liquidityRatioText = when {
+            totalLiabilities <= 0.009 && totalAssets > 0.009 -> "Sin pasivos"
+            totalLiabilities <= 0.009 -> "—"
+            else -> String.format(Locale.US, "%.2fx", totalAssets / totalLiabilities)
+        }
+        val debtRatioPct = if (totalAssets > 0.009) (totalLiabilities / totalAssets) * 100.0 else 0.0
+        val expensePaidPct = if (totalExpenses > 0.009) (totalExpensesPaid / totalExpenses) * 100.0 else 100.0
+        val avgPricePerPiece = if (totalGorditasSold > 0L) posGrossSales / totalGorditasSold else 0.0
+        val avgCostPerPiece = if (totalGorditasSold > 0L && costOfGoodsTotal > 0.0) costOfGoodsTotal / totalGorditasSold else 0.0
+
+        fun pctOfIncome(amount: Double): String {
+            return if (totalIncomes > 0.009) {
+                String.format(Locale.US, "%.1f%%", (amount / totalIncomes) * 100.0)
+            } else {
+                "—"
+            }
+        }
 
         val pdfDocument = PdfDocument()
         val writer = PdfPageWriter(
@@ -155,51 +281,226 @@ object MonthlyReportPdfGenerator {
             generatedAtStr = generatedAtStr
         )
 
+        val emerald = Color.parseColor("#047857")
+        val crimson = Color.parseColor("#B91C1C")
+        val slateDark = Color.parseColor("#0F172A")
+        val blueDeep = Color.parseColor("#1D4ED8")
+        val tealDeep = Color.parseColor("#0369A1")
+        val purpleDeep = Color.parseColor("#6D28D9")
+        val amberDeep = Color.parseColor("#B45309")
+
         try {
             writer.startFirstPage(
-                title = if (isAnnual) "REPORTE FINANCIERO ANUAL" else "REPORTE FINANCIERO MENSUAL",
+                title = if (isAnnual) "ESTADOS FINANCIEROS ANUALES" else "ESTADOS FINANCIEROS MENSUALES",
                 periodTitle = periodTitle,
                 generatedAtStr = generatedAtStr
             )
 
             // -----------------------------------------------------------------
-            // EXECUTIVE SUMMARY KPI STRIP
+            // EXECUTIVE KPI STRIP
             // -----------------------------------------------------------------
             writer.drawKpiGrid(
                 items = listOf(
                     KpiBox(
-                        label = "TOTAL INGRESOS",
+                        label = "INGRESOS NETOS",
                         value = formatMoney(totalIncomes),
                         subtext = "${sortedIncomes.size} mov." + if (totalGorditasSold > 0L) " • $totalGorditasSold pzas" else "",
-                        accentColor = Color.parseColor("#047857"),
+                        accentColor = emerald,
                         bgColor = Color.parseColor("#ECFDF5")
                     ),
                     KpiBox(
-                        label = "TOTAL GASTOS",
-                        value = formatMoney(totalExpenses),
-                        subtext = "${sortedExpenses.size} mov." + if (totalExpensesPending > 0.009) " • Pend: ${formatMoney(totalExpensesPending)}" else " • Todo pagado",
-                        accentColor = Color.parseColor("#B91C1C"),
+                        label = "COSTOS Y GASTOS",
+                        value = formatMoney(totalEgressPnl),
+                        subtext = "Insumos ${formatMoney(costOfGoodsTotal)} • Op. ${formatMoney(totalOperatingExpenses)}",
+                        accentColor = crimson,
                         bgColor = Color.parseColor("#FEF2F2")
                     ),
                     KpiBox(
-                        label = "BALANCE NETO",
-                        value = (if (netBalance >= 0) "+" else "-") + formatMoney(abs(netBalance)),
-                        subtext = "Margen: ${String.format(Locale.US, "%.1f%%", marginPct)}",
-                        accentColor = if (netBalance >= 0) Color.parseColor("#0369A1") else Color.parseColor("#BE123C"),
-                        bgColor = if (netBalance >= 0) Color.parseColor("#F0F9FF") else Color.parseColor("#FFF1F2")
+                        label = if (netIncome >= 0) "UTILIDAD NETA" else "PÉRDIDA NETA",
+                        value = (if (netIncome >= 0) "+" else "-") + formatMoney(abs(netIncome)),
+                        subtext = "Margen neto: ${String.format(Locale.US, "%.1f%%", netMarginPct)}",
+                        accentColor = if (netIncome >= 0) tealDeep else crimson,
+                        bgColor = if (netIncome >= 0) Color.parseColor("#F0F9FF") else Color.parseColor("#FFF1F2")
                     ),
                     KpiBox(
-                        label = "CUENTAS Y APORTES",
-                        value = formatMoney(totalPaidPlansAmount),
-                        subtext = "${paidPlansInPeriod.size} pagadas • Aportes: ${formatMoney(totalContribsAmount)}",
-                        accentColor = Color.parseColor("#6D28D9"),
+                        label = "PATRIMONIO NETO",
+                        value = formatSignedMoney(totalEquity),
+                        subtext = "Activo ${formatMoney(totalAssets)} • Pasivo ${formatMoney(totalLiabilities)}",
+                        accentColor = purpleDeep,
                         bgColor = Color.parseColor("#F5F3FF")
                     )
                 )
             )
 
             // -----------------------------------------------------------------
-            // SUMMARY BY CATEGORY (Compact side-by-side or stacked summary)
+            // I. ESTADO DE RESULTADOS (P&L)
+            // -----------------------------------------------------------------
+            writer.drawSectionHeader(
+                title = "I. ESTADO DE RESULTADOS",
+                subtitle = "",
+                accentColor = emerald,
+                bgColor = Color.parseColor("#ECFDF5")
+            )
+
+            val pnlLines = buildList {
+                add(StatementLine("INGRESOS OPERATIVOS", isSectionHeader = true))
+                if (posIncomes.isNotEmpty()) {
+                    if (posDeductions > 0.009) {
+                        add(StatementLine("Ventas Brutas — Puntos de Venta", posGrossSales, pctOfIncome(posGrossSales), isIndented = true))
+                        add(StatementLine("(-) Deducciones en Punto de Venta", -posDeductions, pctOfIncome(-posDeductions), isIndented = true, amountColor = crimson))
+                        add(StatementLine("Ventas Netas — Puntos de Venta", posNetSales, pctOfIncome(posNetSales), isIndented = true))
+                    } else {
+                        add(StatementLine("Ventas en Puntos de Venta", posNetSales, pctOfIncome(posNetSales), isIndented = true))
+                    }
+                }
+                if (otherIncomesTotal > 0.009 || posIncomes.isEmpty()) {
+                    add(StatementLine("Otros Ingresos", otherIncomesTotal, pctOfIncome(otherIncomesTotal), isIndented = true))
+                }
+                add(StatementLine("Total Ingresos Netos", totalIncomes, pctOfIncome(totalIncomes), isSubtotal = true, amountColor = emerald))
+
+                add(StatementLine("COSTO DE VENTAS", isSectionHeader = true))
+                add(StatementLine("Insumos e Inversión Directa (${costOfGoodsExpenses.size} reg.)", -costOfGoodsTotal, pctOfIncome(-costOfGoodsTotal), isIndented = true, amountColor = crimson))
+                add(
+                    StatementLine(
+                        "UTILIDAD BRUTA",
+                        grossProfit,
+                        pctOfIncome(grossProfit),
+                        isSubtotal = true,
+                        amountColor = if (grossProfit >= 0) emerald else crimson
+                    )
+                )
+
+                add(StatementLine("GASTOS DE OPERACIÓN", isSectionHeader = true))
+                if (operatingByCat.isEmpty() && additionalPayrollInPnl <= 0.009) {
+                    add(StatementLine("Sin gastos operativos en el periodo", 0.0, "0.0%", isIndented = true))
+                } else {
+                    operatingByCat.forEach { (cat, sum) ->
+                        add(StatementLine(cat, -sum, pctOfIncome(-sum), isIndented = true, amountColor = crimson))
+                    }
+                    if (additionalPayrollInPnl > 0.009) {
+                        add(StatementLine("Nómina y Sueldos (${periodPayrolls.size} recibos)", -additionalPayrollInPnl, pctOfIncome(-additionalPayrollInPnl), isIndented = true, amountColor = amberDeep))
+                    }
+                }
+                add(StatementLine("Total Gastos de Operación", -totalOperatingExpenses, pctOfIncome(-totalOperatingExpenses), isSubtotal = true, amountColor = crimson))
+
+                add(
+                    StatementLine(
+                        if (netIncome >= 0) "UTILIDAD NETA DEL PERIODO" else "PÉRDIDA NETA DEL PERIODO",
+                        netIncome,
+                        pctOfIncome(netIncome),
+                        isGrandTotal = true,
+                        amountColor = if (netIncome >= 0) emerald else crimson
+                    )
+                )
+            }
+            writer.drawIncomeStatementTable(pnlLines)
+
+            // -----------------------------------------------------------------
+            // II. BALANCE GENERAL (ESTADO DE SITUACIÓN FINANCIERA)
+            // -----------------------------------------------------------------
+            writer.drawSectionHeader(
+                title = "II. BALANCE GENERAL (SITUACIÓN FINANCIERA)",
+                subtitle = "",
+                accentColor = blueDeep,
+                bgColor = Color.parseColor("#EFF6FF")
+            )
+
+            val assetLines = buildList {
+                add(BalanceLine("ACTIVO CIRCULANTE", isHeader = true))
+                if (payload.accounts.isEmpty()) {
+                    add(BalanceLine("Efectivo y Cajas", 0.0, isIndented = true))
+                } else if (loanedReceivables > 0.009) {
+                    add(BalanceLine("Efectivo Disponible en Cuentas", availableCashNet, isIndented = true, amountColor = if (availableCashNet >= 0) slateDark else crimson))
+                    add(BalanceLine("Préstamos por Cobrar", loanedReceivables, isIndented = true, amountColor = tealDeep))
+                } else {
+                    val topAccounts = payload.accounts.take(6)
+                    topAccounts.forEach { accUi ->
+                        add(
+                            BalanceLine(
+                                accUi.account.name.ifBlank { "Cuenta" },
+                                accUi.availableBalance,
+                                isIndented = true,
+                                amountColor = if (accUi.availableBalance >= 0) slateDark else crimson
+                            )
+                        )
+                    }
+                    if (payload.accounts.size > 6) {
+                        val restSum = payload.accounts.drop(6).sumOf { it.availableBalance }
+                        add(BalanceLine("Otras cuentas (${payload.accounts.size - 6})", restSum, isIndented = true))
+                    }
+                }
+                if (pendingReceivablesIncomes > 0.009) {
+                    add(BalanceLine("Ventas por Cobrar", pendingReceivablesIncomes, isIndented = true, amountColor = tealDeep))
+                }
+                add(BalanceLine("Total Activo Circulante", totalAssets, isSubtotal = true, amountColor = blueDeep))
+            }
+
+            val liabilityEquityLines = buildList {
+                add(BalanceLine("PASIVO A CORTO PLAZO", isHeader = true))
+                add(BalanceLine("Proveedores y Gastos por Pagar", allPendingExpensesLiability, isIndented = true, amountColor = if (allPendingExpensesLiability > 0.009) crimson else slateDark))
+                add(BalanceLine("Cuentas y Planes por Liquidar", allActivePlansLiability, isIndented = true, amountColor = if (allActivePlansLiability > 0.009) crimson else slateDark))
+                add(BalanceLine("Total Pasivo", totalLiabilities, isSubtotal = true, amountColor = if (totalLiabilities > 0.009) crimson else slateDark))
+
+                add(BalanceLine("CAPITAL CONTABLE", isHeader = true))
+                add(BalanceLine("Resultado Neto del Periodo", netIncome, isIndented = true, amountColor = if (netIncome >= 0) emerald else crimson))
+                add(BalanceLine("Capital y Resultados Acumulados", priorRetainedEquity, isIndented = true))
+                add(BalanceLine("Total Capital Contable", totalEquity, isSubtotal = true, amountColor = if (totalEquity >= 0) emerald else crimson))
+            }
+
+            writer.drawBalanceSheetTwoColumn(
+                leftTitle = "ACTIVO",
+                leftLines = assetLines,
+                leftTotalLabel = "TOTAL ACTIVO",
+                leftTotalValue = totalAssets,
+                rightTitle = "PASIVO Y CAPITAL CONTABLE",
+                rightLines = liabilityEquityLines,
+                rightTotalLabel = "TOTAL PASIVO + CAPITAL",
+                rightTotalValue = totalLiabilities + totalEquity
+            )
+
+            // -----------------------------------------------------------------
+            // III. FLUJO DE EFECTIVO E INDICADORES FINANCIEROS
+            // -----------------------------------------------------------------
+            writer.drawSectionHeader(
+                title = "III. FLUJO DE EFECTIVO E INDICADORES FINANCIEROS",
+                subtitle = "",
+                accentColor = slateDark,
+                bgColor = Color.parseColor("#F1F5F9")
+            )
+
+            val cashFlowLines = buildList {
+                add(BalanceLine("(+) Cobros por Ingresos", cashInflowsPeriod, isIndented = true, amountColor = emerald))
+                add(BalanceLine("(-) Pagos de Insumos y Gastos", -totalExpensesPaid, isIndented = true, amountColor = crimson))
+                if (totalPaidPlansAmount > 0.009) {
+                    add(BalanceLine("(-) Liquidación de Planes / Cuentas", -totalPaidPlansAmount, isIndented = true, amountColor = crimson))
+                }
+                if (additionalPayrollInPnl > 0.009) {
+                    add(BalanceLine("(-) Nómina Pagada", -additionalPayrollInPnl, isIndented = true, amountColor = amberDeep))
+                }
+            }
+
+            val financialRatios = buildList {
+                add(RatioItem("Margen Bruto", String.format(Locale.US, "%.1f%%", grossMarginPct), if (grossMarginPct >= 0) emerald else crimson))
+                add(RatioItem("Margen Neto", String.format(Locale.US, "%.1f%%", netMarginPct), if (netMarginPct >= 0) emerald else crimson))
+                add(RatioItem("Razón de Liquidez (Activo/Pasivo)", liquidityRatioText, blueDeep))
+                add(RatioItem("Nivel de Endeudamiento", String.format(Locale.US, "%.1f%%", debtRatioPct), if (debtRatioPct <= 50.0) tealDeep else crimson))
+                add(RatioItem("Gastos Liquidados del Periodo", String.format(Locale.US, "%.1f%%", expensePaidPct), slateDark))
+                if (totalGorditasSold > 0L) {
+                    add(RatioItem("Precio Prom. / Pieza", formatMoney(avgPricePerPiece), emerald))
+                    if (avgCostPerPiece > 0.009) {
+                        add(RatioItem("Costo Insumo / Pieza", formatMoney(avgCostPerPiece), amberDeep))
+                    }
+                }
+            }
+
+            writer.drawCashFlowAndRatiosPanel(
+                cashFlowLines = cashFlowLines,
+                netCashFlow = netCashFlowPeriod,
+                ratios = financialRatios
+            )
+
+            // -----------------------------------------------------------------
+            // ANEXO 1: RESUMEN POR CATEGORÍA
             // -----------------------------------------------------------------
             val incomeByCat = sortedIncomes
                 .groupBy { it.category.ifBlank { "Otros Ingresos" } }
@@ -214,9 +515,9 @@ object MonthlyReportPdfGenerator {
 
             if (incomeByCat.isNotEmpty() || expenseByCat.isNotEmpty()) {
                 writer.drawSectionHeader(
-                    title = "RESUMEN POR CATEGORÍA",
+                    title = "ANEXO 1. RESUMEN POR CATEGORÍA",
                     subtitle = "",
-                    accentColor = Color.parseColor("#0F172A"),
+                    accentColor = slateDark,
                     bgColor = Color.parseColor("#F1F5F9")
                 )
                 val catCols = listOf(
@@ -232,28 +533,28 @@ object MonthlyReportPdfGenerator {
                     writer.drawTableRow(
                         cells = listOf("Ingreso", cat, count.toString(), String.format(Locale.US, "%.1f%%", pct), formatMoney(sum)),
                         isZebra = idx % 2 == 1,
-                        amountColor = Color.parseColor("#047857")
+                        amountColor = emerald
                     )
                 }
                 expenseByCat.forEachIndexed { idx, (cat, count, sum) ->
                     val pct = if (totalExpenses > 0.0) (sum / totalExpenses) * 100.0 else 0.0
                     writer.drawTableRow(
-                        cells = listOf("Gasto", cat, count.toString(), String.format(Locale.US, "%.1f%%", pct), formatMoney(sum)),
+                        cells = listOf("Egreso", cat, count.toString(), String.format(Locale.US, "%.1f%%", pct), formatMoney(sum)),
                         isZebra = (incomeByCat.size + idx) % 2 == 1,
-                        amountColor = Color.parseColor("#B91C1C")
+                        amountColor = crimson
                     )
                 }
                 writer.endTable()
             }
 
             // -----------------------------------------------------------------
-            // ACCOUNT BALANCES SNAPSHOT
+            // ANEXO 2: SALDOS EN CUENTAS Y CAJAS
             // -----------------------------------------------------------------
             if (payload.accounts.isNotEmpty()) {
                 writer.drawSectionHeader(
-                    title = "SALDOS EN CUENTAS Y CAJAS",
+                    title = "ANEXO 2. SALDOS EN CUENTAS Y CAJAS",
                     subtitle = "",
-                    accentColor = Color.parseColor("#0369A1"),
+                    accentColor = tealDeep,
                     bgColor = Color.parseColor("#F0F9FF")
                 )
                 val accCols = listOf(
@@ -278,25 +579,24 @@ object MonthlyReportPdfGenerator {
                             formatMoney(accUi.availableBalance)
                         ),
                         isZebra = idx % 2 == 1,
-                        amountColor = if (accUi.availableBalance >= 0) Color.parseColor("#0F172A") else Color.parseColor("#B91C1C")
+                        amountColor = if (accUi.availableBalance >= 0) slateDark else crimson
                     )
                 }
-                val totalAvail = payload.accounts.sumOf { it.availableBalance }
                 writer.drawTableTotalRow(
-                    leftLabel = "TOTAL DISPONIBLE EN CUENTAS (${payload.accounts.size})",
-                    rightValue = formatMoney(totalAvail),
-                    accentColor = Color.parseColor("#0369A1")
+                    leftLabel = "TOTAL EN CUENTAS (${payload.accounts.size})",
+                    rightValue = formatMoney(rawAccountsTotal),
+                    accentColor = tealDeep
                 )
                 writer.endTable()
             }
 
             // -----------------------------------------------------------------
-            // SECTION 1: DETAILED INCOMES
+            // ANEXO 3: AUXILIAR DE INGRESOS
             // -----------------------------------------------------------------
             writer.drawSectionHeader(
-                title = "1. REGISTRO DETALLADO DE INGRESOS",
+                title = "ANEXO 3. AUXILIAR DE INGRESOS",
                 subtitle = "${sortedIncomes.size} registros • Total: ${formatMoney(totalIncomes)}",
-                accentColor = Color.parseColor("#047857"),
+                accentColor = emerald,
                 bgColor = Color.parseColor("#ECFDF5")
             )
             if (sortedIncomes.isEmpty()) {
@@ -318,13 +618,13 @@ object MonthlyReportPdfGenerator {
                         }
                     }
                     val detailParts = buildList {
-                        if (tx.reason.isNotBlank()) add(tx.reason.trim())
-                        if (tx.details.isNotBlank()) add(translateUnitsInText(tx.details.trim()))
+                        if (tx.reason.isNotBlank()) add(cleanWhatsAppMarker(tx.reason).trim())
+                        if (tx.details.isNotBlank()) add(translateUnitsInText(cleanWhatsAppMarker(tx.details).trim()))
                         if (tx.deductedExpenseAmount > 0.009) {
                             val dedLabel = tx.linkedExpenseReason.ifBlank { "Descuento" }
                             add("Desc. $dedLabel: -${formatMoney(tx.deductedExpenseAmount)}")
                         }
-                    }.joinToString(" | ").ifBlank { "—" }
+                    }.filter { it.isNotBlank() }.joinToString(" | ").ifBlank { "—" }
 
                     val pcsBruto = when {
                         tx.gorditasSold > 0L && tx.grossAmount > tx.amount + 0.009 ->
@@ -343,25 +643,25 @@ object MonthlyReportPdfGenerator {
                             formatMoney(tx.amount)
                         ),
                         isZebra = idx % 2 == 1,
-                        amountColor = Color.parseColor("#047857")
+                        amountColor = emerald
                     )
                 }
                 val gordLabel = if (totalGorditasSold > 0L) " • $totalGorditasSold piezas" else ""
                 writer.drawTableTotalRow(
                     leftLabel = "TOTAL INGRESOS (${sortedIncomes.size} registros$gordLabel)",
                     rightValue = formatMoney(totalIncomes),
-                    accentColor = Color.parseColor("#047857")
+                    accentColor = emerald
                 )
                 writer.endTable()
             }
 
             // -----------------------------------------------------------------
-            // SECTION 2: DETAILED EXPENSES
+            // ANEXO 4: AUXILIAR DE GASTOS Y EGRESOS
             // -----------------------------------------------------------------
             writer.drawSectionHeader(
-                title = "2. REGISTRO DETALLADO DE GASTOS Y EGRESOS",
+                title = "ANEXO 4. AUXILIAR DE GASTOS Y EGRESOS",
                 subtitle = "${sortedExpenses.size} registros • Pagado: ${formatMoney(totalExpensesPaid)} • Pendiente: ${formatMoney(totalExpensesPending)}",
-                accentColor = Color.parseColor("#B91C1C"),
+                accentColor = crimson,
                 bgColor = Color.parseColor("#FEF2F2")
             )
             if (sortedExpenses.isEmpty()) {
@@ -391,9 +691,9 @@ object MonthlyReportPdfGenerator {
                             }
                             add(qtyStr)
                         }
-                        if (tx.reason.isNotBlank()) add(tx.reason.trim())
-                        if (tx.details.isNotBlank()) add(translateUnitsInText(tx.details.trim()))
-                    }.distinct().joinToString(" | ").ifBlank { tx.category.ifBlank { "Gasto" } }
+                        if (tx.reason.isNotBlank()) add(cleanWhatsAppMarker(tx.reason).trim())
+                        if (tx.details.isNotBlank()) add(translateUnitsInText(cleanWhatsAppMarker(tx.details).trim()))
+                    }.filter { it.isNotBlank() }.distinct().joinToString(" | ").ifBlank { tx.category.ifBlank { "Gasto" } }
 
                     val isPending = tx.paymentStatus == PaymentStatus.PENDING.name
                     val statusLabel = if (isPending) "Pendiente" else "Pagado"
@@ -407,28 +707,28 @@ object MonthlyReportPdfGenerator {
                             formatMoney(tx.amount)
                         ),
                         isZebra = idx % 2 == 1,
-                        amountColor = if (isPending) Color.parseColor("#B45309") else Color.parseColor("#B91C1C")
+                        amountColor = if (isPending) amberDeep else crimson
                     )
                 }
                 writer.drawTableTotalRow(
-                    leftLabel = "TOTAL GASTOS (${sortedExpenses.size} reg. • Pagado: ${formatMoney(totalExpensesPaid)} • Pend: ${formatMoney(totalExpensesPending)})",
+                    leftLabel = "TOTAL EGRESOS (${sortedExpenses.size} reg. • Pagado: ${formatMoney(totalExpensesPaid)} • Pend: ${formatMoney(totalExpensesPending)})",
                     rightValue = formatMoney(totalExpenses),
-                    accentColor = Color.parseColor("#B91C1C")
+                    accentColor = crimson
                 )
                 writer.endTable()
             }
 
             // -----------------------------------------------------------------
-            // SECTION 3: PAYMENT PLANS / ACCOUNTS (PAID & ACTIVE IN PERIOD)
+            // ANEXO 5: CUENTAS Y PLANES DE PAGO
             // -----------------------------------------------------------------
             writer.drawSectionHeader(
-                title = "3. CUENTAS Y PLANES DE PAGO DEL PERIODO",
-                subtitle = "${paidPlansInPeriod.size} pagadas (${formatMoney(totalPaidPlansAmount)}) • ${activePlansInPeriod.size} activas/pendientes",
-                accentColor = Color.parseColor("#1D4ED8"),
+                title = "ANEXO 5. CUENTAS Y PLANES DE PAGO",
+                subtitle = "${paidPlansInPeriod.size} pagadas (${formatMoney(totalPaidPlansAmount)}) • ${activePlansInPeriod.size} activas",
+                accentColor = blueDeep,
                 bgColor = Color.parseColor("#EFF6FF")
             )
             if (periodPlans.isEmpty()) {
-                writer.drawEmptyNotice("Sin cuentas o planes de pago con vencimiento o liquidación en este periodo.")
+                writer.drawEmptyNotice("Sin cuentas o planes de pago en este periodo.")
             } else {
                 val planCols = listOf(
                     ColumnSpec("Fecha", 56f),
@@ -477,29 +777,29 @@ object MonthlyReportPdfGenerator {
                             formatMoney(planUi.plan.totalAmount)
                         ),
                         isZebra = idx % 2 == 1,
-                        amountColor = if (planUi.isMarkedAsPaid) Color.parseColor("#047857") else Color.parseColor("#1D4ED8")
+                        amountColor = if (planUi.isMarkedAsPaid) emerald else blueDeep
                     )
                 }
                 val totalPlansTarget = periodPlans.sumOf { it.plan.totalAmount }
                 writer.drawTableTotalRow(
-                    leftLabel = "TOTAL CUENTAS (${periodPlans.size} • Liquidadas: ${formatMoney(totalPaidPlansAmount)})",
+                    leftLabel = "TOTAL PLANES (${periodPlans.size} • Liquidadas: ${formatMoney(totalPaidPlansAmount)})",
                     rightValue = formatMoney(totalPlansTarget),
-                    accentColor = Color.parseColor("#1D4ED8")
+                    accentColor = blueDeep
                 )
                 writer.endTable()
             }
 
             // -----------------------------------------------------------------
-            // SECTION 4: CONTRIBUTIONS / ABONOS
+            // ANEXO 6: APORTACIONES Y ABONOS
             // -----------------------------------------------------------------
             writer.drawSectionHeader(
-                title = "4. DETALLE DE APORTACIONES Y ABONOS",
-                subtitle = "${periodContributions.size} aportaciones • En Caja: ${formatMoney(totalContribsEnCaja)} • Pagado: ${formatMoney(totalContribsPagado)}",
-                accentColor = Color.parseColor("#6D28D9"),
+                title = "ANEXO 6. APORTACIONES Y ABONOS",
+                subtitle = "${periodContributions.size} mov. • En Caja: ${formatMoney(totalContribsEnCaja)} • Pagado: ${formatMoney(totalContribsPagado)}",
+                accentColor = purpleDeep,
                 bgColor = Color.parseColor("#F5F3FF")
             )
             if (periodContributions.isEmpty()) {
-                writer.drawEmptyNotice("Sin aportaciones o abonos registrados en este periodo.")
+                writer.drawEmptyNotice("Sin aportaciones registradas en este periodo.")
             } else {
                 val contribCols = listOf(
                     ColumnSpec("Fecha", 56f),
@@ -525,28 +825,28 @@ object MonthlyReportPdfGenerator {
                             formatMoney(c.amount)
                         ),
                         isZebra = idx % 2 == 1,
-                        amountColor = Color.parseColor("#6D28D9")
+                        amountColor = purpleDeep
                     )
                 }
                 writer.drawTableTotalRow(
-                    leftLabel = "TOTAL APORTACIONES (${periodContributions.size} mov. • En caja: ${formatMoney(totalContribsEnCaja)} • Pagado: ${formatMoney(totalContribsPagado)})",
+                    leftLabel = "TOTAL APORTACIONES (${periodContributions.size} mov.)",
                     rightValue = formatMoney(totalContribsAmount),
-                    accentColor = Color.parseColor("#6D28D9")
+                    accentColor = purpleDeep
                 )
                 writer.endTable()
             }
 
             // -----------------------------------------------------------------
-            // SECTION 5: PAYROLL RECORDS
+            // ANEXO 7: NÓMINA Y RECIBOS DE EMPLEADOS
             // -----------------------------------------------------------------
             writer.drawSectionHeader(
-                title = "5. DETALLE DE NÓMINA Y RECIBOS DE EMPLEADOS",
+                title = "ANEXO 7. NÓMINA Y RECIBOS DE EMPLEADOS",
                 subtitle = "${periodPayrolls.size} recibos • Total pagado: ${formatMoney(totalPayrollPaid)}",
-                accentColor = Color.parseColor("#B45309"),
+                accentColor = amberDeep,
                 bgColor = Color.parseColor("#FFFBEB")
             )
             if (periodPayrolls.isEmpty()) {
-                writer.drawEmptyNotice("Sin recibos de nómina registrados en este periodo.")
+                writer.drawEmptyNotice("Sin recibos de nómina en este periodo.")
             } else {
                 val payrollCols = listOf(
                     ColumnSpec("Fecha / Sem.", 78f),
@@ -582,13 +882,13 @@ object MonthlyReportPdfGenerator {
                             formatMoney(rec.netPay)
                         ),
                         isZebra = idx % 2 == 1,
-                        amountColor = Color.parseColor("#B45309")
+                        amountColor = amberDeep
                     )
                 }
                 writer.drawTableTotalRow(
                     leftLabel = "TOTAL NÓMINA PAGADA (${periodPayrolls.size} recibos)",
                     rightValue = formatMoney(totalPayrollPaid),
-                    accentColor = Color.parseColor("#B45309")
+                    accentColor = amberDeep
                 )
                 writer.endTable()
             }
@@ -599,7 +899,7 @@ object MonthlyReportPdfGenerator {
             val safeMonth = payload.monthName
                 .replace(Regex("[^A-Za-z0-9_\\-]"), "_")
                 .ifBlank { "Periodo" }
-            val fileName = "Reporte_Mensual_${safeMonth}_${payload.year}.pdf"
+            val fileName = "Estados_Financieros_${safeMonth}_${payload.year}.pdf"
             val pdfFile = File(dir, fileName)
             FileOutputStream(pdfFile).use { out ->
                 pdfDocument.writeTo(out)
@@ -641,28 +941,33 @@ object MonthlyReportPdfGenerator {
             strokeWidth = 0.7f
             color = Color.parseColor("#CBD5E1")
         }
+        private val paintDoubleRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 0.9f
+            color = Color.parseColor("#0F172A")
+        }
         private val paintTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
-            textSize = 15.5f
+            textSize = 15.0f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         private val paintSubtitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#475569")
-            textSize = 8.5f
+            textSize = 8.2f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
         private val paintSectionTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 9.5f
+            textSize = 9.2f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         private val paintSectionSub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#475569")
-            textSize = 7.8f
+            textSize = 7.6f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
         private val paintTableHeader = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1E293B")
-            textSize = 7.8f
+            textSize = 7.6f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         private val paintCell = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -675,6 +980,18 @@ object MonthlyReportPdfGenerator {
             textSize = 7.8f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
+        private val paintMono = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 7.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            textAlign = Paint.Align.RIGHT
+        }
+        private val paintMonoBold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 7.7f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
         private val paintFooter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#64748B")
             textSize = 7.2f
@@ -684,47 +1001,44 @@ object MonthlyReportPdfGenerator {
         fun startFirstPage(title: String, periodTitle: String, generatedAtStr: String) {
             beginNewRawPage()
 
-            // Crisp top accent bar
-            paintBg.color = Color.parseColor("#047857")
-            canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + 4f, paintBg)
-            cursorY += 14f
+            // Crisp top accounting accent bar
+            paintBg.color = Color.parseColor("#0F172A")
+            canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + 3.5f, paintBg)
+            cursorY += 12f
 
-            // Title & Period letterhead
-            canvas.drawText(title, MARGIN_X, cursorY + 13f, paintTitle)
+            canvas.drawText(title, MARGIN_X, cursorY + 12f, paintTitle)
             val periodPaint = Paint(paintSectionTitle).apply {
                 color = Color.parseColor("#047857")
-                textSize = 10.5f
+                textSize = 10.2f
                 textAlign = Paint.Align.RIGHT
             }
-            canvas.drawText(periodTitle, MARGIN_X + CONTENT_WIDTH, cursorY + 12f, periodPaint)
+            canvas.drawText(periodTitle, MARGIN_X + CONTENT_WIDTH, cursorY + 11f, periodPaint)
             val rightMeta = Paint(paintSubtitle).apply { textAlign = Paint.Align.RIGHT }
-            canvas.drawText(generatedAtStr, MARGIN_X + CONTENT_WIDTH, cursorY + 23f, rightMeta)
+            canvas.drawText("Cifras en MXN • $generatedAtStr", MARGIN_X + CONTENT_WIDTH, cursorY + 22f, rightMeta)
 
-            cursorY += 28f
-
-            // Hairline divider
+            cursorY += 27f
             paintStroke.color = Color.parseColor("#CBD5E1")
             canvas.drawLine(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY, paintStroke)
-            cursorY += 10f
+            cursorY += 9f
         }
 
         fun drawKpiGrid(items: List<KpiBox>) {
-            val boxHeight = 52f
+            val boxHeight = 48f
             ensureSpace(boxHeight + 10f, repeatHeader = false)
-            val gap = 8f
+            val gap = 7f
             val boxWidth = (CONTENT_WIDTH - gap * (items.size - 1)) / items.size
 
             val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 7.0f
+                textSize = 6.8f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 11.5f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textSize = 11.0f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             }
             val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#475569")
-                textSize = 6.7f
+                textSize = 6.5f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
 
@@ -732,31 +1046,307 @@ object MonthlyReportPdfGenerator {
                 val left = MARGIN_X + idx * (boxWidth + gap)
                 val rect = RectF(left, cursorY, left + boxWidth, cursorY + boxHeight)
                 paintBg.color = kpi.bgColor
-                canvas.drawRoundRect(rect, 6f, 6f, paintBg)
-                paintStroke.color = Color.parseColor("#CBD5E1")
-                canvas.drawRoundRect(rect, 6f, 6f, paintStroke)
+                canvas.drawRoundRect(rect, 5f, 5f, paintBg)
 
-                // Left accent stripe
+                paintStroke.color = Color.parseColor("#E2E8F0")
+                canvas.drawRoundRect(rect, 5f, 5f, paintStroke)
+
                 paintBg.color = kpi.accentColor
-                canvas.drawRoundRect(RectF(left, cursorY, left + 3.5f, cursorY + boxHeight), 2f, 2f, paintBg)
+                canvas.drawRoundRect(RectF(left, cursorY, left + 3.2f, cursorY + boxHeight), 2f, 2f, paintBg)
 
-                val padX = left + 9f
-                val maxW = boxWidth - 13f
+                val padX = left + 8f
+                val maxW = boxWidth - 11f
                 labelPaint.color = kpi.accentColor
-                canvas.drawText(ellipsize(kpi.label, labelPaint, maxW), padX, cursorY + 13f, labelPaint)
+                canvas.drawText(ellipsize(kpi.label, labelPaint, maxW), padX, cursorY + 12f, labelPaint)
 
                 valPaint.color = Color.parseColor("#0F172A")
-                canvas.drawText(ellipsize(kpi.value, valPaint, maxW), padX, cursorY + 30f, valPaint)
+                canvas.drawText(ellipsize(kpi.value, valPaint, maxW), padX, cursorY + 28f, valPaint)
 
-                canvas.drawText(ellipsize(kpi.subtext, subPaint, maxW), padX, cursorY + 44f, subPaint)
+                canvas.drawText(ellipsize(kpi.subtext, subPaint, maxW), padX, cursorY + 41f, subPaint)
             }
-            cursorY += boxHeight + 12f
+            cursorY += boxHeight + 10f
+        }
+
+        fun drawIncomeStatementTable(lines: List<StatementLine>) {
+            val colConceptW = CONTENT_WIDTH - 160f
+            val colAmountRight = MARGIN_X + colConceptW + 100f
+            val colPctRight = MARGIN_X + CONTENT_WIDTH - 5f
+
+            // Header bar
+            val headerH = 15.5f
+            ensureSpace(headerH + 44f, repeatHeader = false)
+            paintBg.color = Color.parseColor("#E2E8F0")
+            canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + headerH, paintBg)
+            canvas.drawText("Cuenta / Concepto", MARGIN_X + 6f, cursorY + 10.5f, paintTableHeader)
+            val hdrRight = Paint(paintTableHeader).apply { textAlign = Paint.Align.RIGHT }
+            canvas.drawText("Importe (MXN)", colAmountRight, cursorY + 10.5f, hdrRight)
+            canvas.drawText("% Ing.", colPctRight, cursorY + 10.5f, hdrRight)
+            cursorY += headerH
+
+            lines.forEach { line ->
+                val rowH = when {
+                    line.isGrandTotal -> 20f
+                    line.isSubtotal -> 16.5f
+                    line.isSectionHeader -> 14.5f
+                    else -> 13.5f
+                }
+                ensureSpace(rowH + 6f, repeatHeader = false)
+
+                when {
+                    line.isGrandTotal -> {
+                        paintBg.color = Color.parseColor("#F1F5F9")
+                        canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + rowH, paintBg)
+                        paintStroke.color = Color.parseColor("#334155")
+                        canvas.drawLine(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY, paintStroke)
+
+                        val lblP = Paint(paintCellBold).apply {
+                            textSize = 8.4f
+                            color = line.amountColor ?: Color.parseColor("#0F172A")
+                        }
+                        val amtP = Paint(paintMonoBold).apply {
+                            textSize = 8.8f
+                            color = line.amountColor ?: Color.parseColor("#0F172A")
+                        }
+                        val pctP = Paint(paintMonoBold).apply {
+                            textSize = 7.8f
+                            color = line.amountColor ?: Color.parseColor("#0F172A")
+                        }
+                        canvas.drawText(line.label, MARGIN_X + 6f, cursorY + 13f, lblP)
+                        line.amount?.let {
+                            canvas.drawText(formatSignedMoney(it), colAmountRight, cursorY + 13f, amtP)
+                        }
+                        if (line.percentText.isNotBlank()) {
+                            canvas.drawText(line.percentText, colPctRight, cursorY + 13f, pctP)
+                        }
+                        // Classic accounting double underline
+                        canvas.drawLine(MARGIN_X, cursorY + rowH - 2.2f, MARGIN_X + CONTENT_WIDTH, cursorY + rowH - 2.2f, paintDoubleRule)
+                        canvas.drawLine(MARGIN_X, cursorY + rowH, MARGIN_X + CONTENT_WIDTH, cursorY + rowH, paintDoubleRule)
+                    }
+                    line.isSubtotal -> {
+                        paintBg.color = Color.parseColor("#F8FAFC")
+                        canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + rowH, paintBg)
+                        paintStroke.color = Color.parseColor("#CBD5E1")
+                        canvas.drawLine(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY, paintStroke)
+
+                        val lblP = Paint(paintCellBold).apply { color = Color.parseColor("#0F172A") }
+                        val amtP = Paint(paintMonoBold).apply { color = line.amountColor ?: Color.parseColor("#0F172A") }
+                        val pctP = Paint(paintMonoBold).apply { color = Color.parseColor("#475569") }
+                        canvas.drawText(ellipsize(line.label, lblP, colConceptW - 12f), MARGIN_X + 6f, cursorY + 11.2f, lblP)
+                        line.amount?.let {
+                            canvas.drawText(formatAccountingAmount(it), colAmountRight, cursorY + 11.2f, amtP)
+                        }
+                        if (line.percentText.isNotBlank()) {
+                            canvas.drawText(line.percentText, colPctRight, cursorY + 11.2f, pctP)
+                        }
+                        canvas.drawLine(MARGIN_X, cursorY + rowH, MARGIN_X + CONTENT_WIDTH, cursorY + rowH, paintStroke)
+                    }
+                    line.isSectionHeader -> {
+                        val secP = Paint(paintCellBold).apply {
+                            textSize = 7.3f
+                            color = Color.parseColor("#334155")
+                        }
+                        canvas.drawText(line.label, MARGIN_X + 6f, cursorY + 10.5f, secP)
+                    }
+                    else -> {
+                        val xStart = MARGIN_X + if (line.isIndented) 16f else 6f
+                        val amtP = Paint(paintMono).apply { color = line.amountColor ?: Color.parseColor("#0F172A") }
+                        val pctP = Paint(paintMono).apply { color = Color.parseColor("#64748B") }
+                        canvas.drawText(ellipsize(line.label, paintCell, colConceptW - 22f), xStart, cursorY + 9.8f, paintCell)
+                        line.amount?.let {
+                            canvas.drawText(formatAccountingAmount(it), colAmountRight, cursorY + 9.8f, amtP)
+                        }
+                        if (line.percentText.isNotBlank()) {
+                            canvas.drawText(line.percentText, colPctRight, cursorY + 9.8f, pctP)
+                        }
+                        paintStroke.color = Color.parseColor("#F1F5F9")
+                        canvas.drawLine(MARGIN_X, cursorY + rowH, MARGIN_X + CONTENT_WIDTH, cursorY + rowH, paintStroke)
+                    }
+                }
+                cursorY += rowH
+            }
+            cursorY += 10f
+        }
+
+        fun drawBalanceSheetTwoColumn(
+            leftTitle: String,
+            leftLines: List<BalanceLine>,
+            leftTotalLabel: String,
+            leftTotalValue: Double,
+            rightTitle: String,
+            rightLines: List<BalanceLine>,
+            rightTotalLabel: String,
+            rightTotalValue: Double
+        ) {
+            val colGap = 10f
+            val colW = (CONTENT_WIDTH - colGap) / 2f
+            val leftX = MARGIN_X
+            val rightX = MARGIN_X + colW + colGap
+
+            val rowH = 13.8f
+            val maxRows = maxOf(leftLines.size, rightLines.size)
+            val headerH = 16f
+            val totalH = 19f
+            val blockHeight = headerH + (maxRows * rowH) + totalH + 6f
+            ensureSpace(blockHeight + 8f, repeatHeader = false)
+
+            val topY = cursorY
+
+            // Column headers
+            paintBg.color = Color.parseColor("#E2E8F0")
+            canvas.drawRect(leftX, topY, leftX + colW, topY + headerH, paintBg)
+            canvas.drawRect(rightX, topY, rightX + colW, topY + headerH, paintBg)
+            canvas.drawText(leftTitle, leftX + 6f, topY + 11f, paintTableHeader)
+            canvas.drawText(rightTitle, rightX + 6f, topY + 11f, paintTableHeader)
+
+            fun drawColumnBody(startX: Float, lines: List<BalanceLine>) {
+                var y = topY + headerH
+                lines.forEach { line ->
+                    val amountRightX = startX + colW - 5f
+                    when {
+                        line.isHeader -> {
+                            val hdrP = Paint(paintCellBold).apply {
+                                textSize = 7.2f
+                                color = Color.parseColor("#1D4ED8")
+                            }
+                            canvas.drawText(line.label, startX + 6f, y + 10f, hdrP)
+                        }
+                        line.isSubtotal -> {
+                            paintBg.color = Color.parseColor("#F8FAFC")
+                            canvas.drawRect(startX, y, startX + colW, y + rowH, paintBg)
+                            paintStroke.color = Color.parseColor("#CBD5E1")
+                            canvas.drawLine(startX, y, startX + colW, y, paintStroke)
+                            val amtP = Paint(paintMonoBold).apply { color = line.amountColor ?: Color.parseColor("#0F172A") }
+                            canvas.drawText(ellipsize(line.label, paintCellBold, colW - 88f), startX + 6f, y + 10f, paintCellBold)
+                            line.amount?.let {
+                                canvas.drawText(formatAccountingAmount(it), amountRightX, y + 10f, amtP)
+                            }
+                            canvas.drawLine(startX, y + rowH, startX + colW, y + rowH, paintStroke)
+                        }
+                        else -> {
+                            val indent = if (line.isIndented) 13f else 6f
+                            val amtP = Paint(paintMono).apply { color = line.amountColor ?: Color.parseColor("#0F172A") }
+                            canvas.drawText(ellipsize(line.label, paintCell, colW - 92f), startX + indent, y + 9.8f, paintCell)
+                            line.amount?.let {
+                                canvas.drawText(formatAccountingAmount(it), amountRightX, y + 9.8f, amtP)
+                            }
+                            paintStroke.color = Color.parseColor("#F1F5F9")
+                            canvas.drawLine(startX, y + rowH, startX + colW, y + rowH, paintStroke)
+                        }
+                    }
+                    y += rowH
+                }
+            }
+
+            drawColumnBody(leftX, leftLines)
+            drawColumnBody(rightX, rightLines)
+
+            // Outer borders for both balance sheet columns
+            val bodyBottomY = topY + headerH + (maxRows * rowH)
+            paintStroke.color = Color.parseColor("#CBD5E1")
+            canvas.drawRect(leftX, topY, leftX + colW, bodyBottomY + totalH, paintStroke)
+            canvas.drawRect(rightX, topY, rightX + colW, bodyBottomY + totalH, paintStroke)
+
+            // Grand total rows (aligned side by side with double underline)
+            fun drawBalanceGrandTotal(startX: Float, label: String, value: Double) {
+                paintBg.color = Color.parseColor("#F1F5F9")
+                canvas.drawRect(startX, bodyBottomY, startX + colW, bodyBottomY + totalH, paintBg)
+                paintStroke.color = Color.parseColor("#334155")
+                canvas.drawLine(startX, bodyBottomY, startX + colW, bodyBottomY, paintStroke)
+
+                val lblP = Paint(paintCellBold).apply { textSize = 7.9f; color = Color.parseColor("#0F172A") }
+                val amtP = Paint(paintMonoBold).apply { textSize = 8.2f; color = Color.parseColor("#0F172A") }
+                canvas.drawText(ellipsize(label, lblP, colW - 86f), startX + 6f, bodyBottomY + 12.2f, lblP)
+                canvas.drawText(formatAccountingAmount(value), startX + colW - 5f, bodyBottomY + 12.2f, amtP)
+
+                canvas.drawLine(startX, bodyBottomY + totalH - 2.2f, startX + colW, bodyBottomY + totalH - 2.2f, paintDoubleRule)
+                canvas.drawLine(startX, bodyBottomY + totalH, startX + colW, bodyBottomY + totalH, paintDoubleRule)
+            }
+
+            drawBalanceGrandTotal(leftX, leftTotalLabel, leftTotalValue)
+            drawBalanceGrandTotal(rightX, rightTotalLabel, rightTotalValue)
+
+            cursorY = bodyBottomY + totalH + 10f
+        }
+
+        fun drawCashFlowAndRatiosPanel(
+            cashFlowLines: List<BalanceLine>,
+            netCashFlow: Double,
+            ratios: List<RatioItem>
+        ) {
+            val colGap = 10f
+            val colW = (CONTENT_WIDTH - colGap) / 2f
+            val leftX = MARGIN_X
+            val rightX = MARGIN_X + colW + colGap
+
+            val headerH = 15.5f
+            val rowH = 14f
+            val totalH = 18.5f
+            val leftRowsHeight = cashFlowLines.size * rowH + totalH
+            val rightRowsHeight = ratios.size * rowH
+            val contentH = maxOf(leftRowsHeight, rightRowsHeight)
+            val blockH = headerH + contentH
+            ensureSpace(blockH + 10f, repeatHeader = false)
+
+            val topY = cursorY
+
+            // Left: Flujo de Efectivo
+            paintBg.color = Color.parseColor("#E2E8F0")
+            canvas.drawRect(leftX, topY, leftX + colW, topY + headerH, paintBg)
+            canvas.drawText("FLUJO DE EFECTIVO DEL PERIODO", leftX + 6f, topY + 10.6f, paintTableHeader)
+
+            var ly = topY + headerH
+            cashFlowLines.forEach { line ->
+                val amtP = Paint(paintMono).apply { color = line.amountColor ?: Color.parseColor("#0F172A") }
+                canvas.drawText(ellipsize(line.label, paintCell, colW - 88f), leftX + 6f, ly + 10f, paintCell)
+                line.amount?.let {
+                    canvas.drawText(formatAccountingAmount(it), leftX + colW - 5f, ly + 10f, amtP)
+                }
+                paintStroke.color = Color.parseColor("#F1F5F9")
+                canvas.drawLine(leftX, ly + rowH, leftX + colW, ly + rowH, paintStroke)
+                ly += rowH
+            }
+
+            val totalY = topY + blockH - totalH
+            paintBg.color = Color.parseColor("#F1F5F9")
+            canvas.drawRect(leftX, totalY, leftX + colW, topY + blockH, paintBg)
+            paintStroke.color = Color.parseColor("#334155")
+            canvas.drawLine(leftX, totalY, leftX + colW, totalY, paintStroke)
+            val cfColor = if (netCashFlow >= 0) Color.parseColor("#047857") else Color.parseColor("#B91C1C")
+            canvas.drawText("FLUJO NETO DE EFECTIVO", leftX + 6f, totalY + 12f, Paint(paintCellBold).apply { color = cfColor })
+            canvas.drawText(formatSignedMoney(netCashFlow), leftX + colW - 5f, totalY + 12f, Paint(paintMonoBold).apply { color = cfColor })
+            canvas.drawLine(leftX, topY + blockH - 2.2f, leftX + colW, topY + blockH - 2.2f, paintDoubleRule)
+            canvas.drawLine(leftX, topY + blockH, leftX + colW, topY + blockH, paintDoubleRule)
+
+            // Right: Razones Financieras
+            paintBg.color = Color.parseColor("#E2E8F0")
+            canvas.drawRect(rightX, topY, rightX + colW, topY + headerH, paintBg)
+            canvas.drawText("RAZONES E INDICADORES CLAVE", rightX + 6f, topY + 10.6f, paintTableHeader)
+
+            var ry = topY + headerH
+            ratios.forEachIndexed { idx, ratio ->
+                if (idx % 2 == 1) {
+                    paintBg.color = Color.parseColor("#F8FAFC")
+                    canvas.drawRect(rightX, ry, rightX + colW, ry + rowH, paintBg)
+                }
+                canvas.drawText(ellipsize(ratio.label, paintCell, colW - 76f), rightX + 6f, ry + 10f, paintCell)
+                val valP = Paint(paintMonoBold).apply { color = ratio.accentColor }
+                canvas.drawText(ratio.value, rightX + colW - 5f, ry + 10f, valP)
+                paintStroke.color = Color.parseColor("#F1F5F9")
+                canvas.drawLine(rightX, ry + rowH, rightX + colW, ry + rowH, paintStroke)
+                ry += rowH
+            }
+
+            // Outer frames
+            paintStroke.color = Color.parseColor("#CBD5E1")
+            canvas.drawRect(leftX, topY, leftX + colW, topY + blockH, paintStroke)
+            canvas.drawRect(rightX, topY, rightX + colW, topY + blockH, paintStroke)
+
+            cursorY = topY + blockH + 12f
         }
 
         fun drawSectionHeader(title: String, subtitle: String = "", accentColor: Int, bgColor: Int) {
             val hasSubtitle = subtitle.isNotBlank()
-            val headerHeight = if (hasSubtitle) 26f else 19f
-            // Reserve enough space for section header + table header + at least 1 row
+            val headerHeight = if (hasSubtitle) 25f else 18.5f
             ensureSpace(headerHeight + 38f, repeatHeader = false)
             val rect = RectF(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + headerHeight)
             paintBg.color = bgColor
@@ -767,18 +1357,18 @@ object MonthlyReportPdfGenerator {
 
             paintSectionTitle.color = accentColor
             if (hasSubtitle) {
-                canvas.drawText(title, MARGIN_X + 9f, cursorY + 11.5f, paintSectionTitle)
-                canvas.drawText(ellipsize(subtitle, paintSectionSub, CONTENT_WIDTH - 16f), MARGIN_X + 9f, cursorY + 21.5f, paintSectionSub)
+                canvas.drawText(title, MARGIN_X + 9f, cursorY + 11f, paintSectionTitle)
+                canvas.drawText(ellipsize(subtitle, paintSectionSub, CONTENT_WIDTH - 16f), MARGIN_X + 9f, cursorY + 20.8f, paintSectionSub)
             } else {
-                canvas.drawText(title, MARGIN_X + 9f, cursorY + 12.8f, paintSectionTitle)
+                canvas.drawText(title, MARGIN_X + 9f, cursorY + 12.5f, paintSectionTitle)
             }
             cursorY += headerHeight + 4f
         }
 
         fun drawEmptyNotice(text: String) {
-            ensureSpace(20f, repeatHeader = false)
-            canvas.drawText(text, MARGIN_X + 6f, cursorY + 11f, paintSubtitle)
-            cursorY += 20f
+            ensureSpace(18f, repeatHeader = false)
+            canvas.drawText(text, MARGIN_X + 6f, cursorY + 10f, paintSubtitle)
+            cursorY += 18f
         }
 
         fun beginTable(columns: List<ColumnSpec>) {
@@ -792,7 +1382,7 @@ object MonthlyReportPdfGenerator {
         }
 
         private fun drawColumnHeaderRow(columns: List<ColumnSpec>) {
-            val h = 17f
+            val h = 16.5f
             ensureSpace(h + 16f, repeatHeader = false)
             paintBg.color = Color.parseColor("#E2E8F0")
             canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + h, paintBg)
@@ -805,29 +1395,33 @@ object MonthlyReportPdfGenerator {
                     Paint.Align.CENTER -> colX + col.width / 2f
                     else -> colX + 4f
                 }
-                canvas.drawText(ellipsize(col.title, p, col.width - 8f), drawX, cursorY + 11.5f, p)
+                canvas.drawText(ellipsize(col.title, p, col.width - 8f), drawX, cursorY + 11.2f, p)
                 colX += col.width
             }
+            paintStroke.color = Color.parseColor("#94A3B8")
+            canvas.drawLine(MARGIN_X, cursorY + h, MARGIN_X + CONTENT_WIDTH, cursorY + h, paintStroke)
             cursorY += h
         }
 
         fun drawTableRow(
             cells: List<String>,
             isZebra: Boolean,
-            amountColor: Int = Color.parseColor("#0F172A")
+            amountColor: Int? = null
         ) {
             val cols = activeColumns ?: return
-            val wrappedCells = cols.mapIndexed { idx, col ->
-                val raw = cells.getOrElse(idx) { "" }
-                val isLastCol = idx == cols.lastIndex
-                val p = if (isLastCol) paintCellBold else paintCell
-                wrapText(raw, p, col.width - 8f, maxLines = 2)
+            val wrappedCells = cols.mapIndexed { i, col ->
+                val raw = cells.getOrNull(i).orEmpty()
+                if (col.align == Paint.Align.LEFT && col.width >= 110f) {
+                    wrapText(raw, paintCell, col.width - 8f, maxLines = 2)
+                } else {
+                    listOf(ellipsize(raw, paintCell, col.width - 8f))
+                }
             }
-            val maxLines = (wrappedCells.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
-            val lineHeight = 9.8f
-            val rowHeight = 6f + maxLines * lineHeight
+            val maxLines = wrappedCells.maxOfOrNull { it.size } ?: 1
+            val lineHeight = 9.5f
+            val rowHeight = (maxLines * lineHeight) + 6f
 
-            ensureSpace(rowHeight, repeatHeader = true)
+            ensureSpace(rowHeight + 2f, repeatHeader = true)
 
             if (isZebra) {
                 paintBg.color = Color.parseColor("#F8FAFC")
@@ -835,54 +1429,51 @@ object MonthlyReportPdfGenerator {
             }
 
             var colX = MARGIN_X
-            cols.forEachIndexed { idx, col ->
-                val isLastCol = idx == cols.lastIndex
-                val p = Paint(if (isLastCol) paintCellBold else paintCell).apply {
+            cols.forEachIndexed { i, col ->
+                val isLastCol = i == cols.lastIndex
+                val basePaint = if (isLastCol) paintCellBold else paintCell
+                val p = Paint(basePaint).apply {
                     textAlign = col.align
-                    if (isLastCol) color = amountColor
+                    color = if (isLastCol && amountColor != null) amountColor else Color.parseColor("#0F172A")
                 }
                 val drawX = when (col.align) {
                     Paint.Align.RIGHT -> colX + col.width - 4f
                     Paint.Align.CENTER -> colX + col.width / 2f
                     else -> colX + 4f
                 }
-                val lines = wrappedCells[idx]
+                val lines = wrappedCells[i]
                 lines.forEachIndexed { lineIdx, lineText ->
-                    val baselineY = cursorY + 10.5f + lineIdx * lineHeight
+                    val baselineY = cursorY + 10f + (lineIdx * lineHeight)
                     canvas.drawText(lineText, drawX, baselineY, p)
                 }
                 colX += col.width
             }
 
-            // Bottom subtle row border
             paintStroke.color = Color.parseColor("#E2E8F0")
             canvas.drawLine(MARGIN_X, cursorY + rowHeight, MARGIN_X + CONTENT_WIDTH, cursorY + rowHeight, paintStroke)
             cursorY += rowHeight
         }
 
         fun drawTableTotalRow(leftLabel: String, rightValue: String, accentColor: Int) {
-            val h = 19f
-            ensureSpace(h, repeatHeader = true)
+            val h = 18.5f
+            ensureSpace(h + 4f, repeatHeader = true)
             paintBg.color = Color.parseColor("#F1F5F9")
             canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + h, paintBg)
 
-            paintStroke.color = accentColor
-            canvas.drawLine(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY, paintStroke)
-
             val leftP = Paint(paintCellBold).apply {
                 color = Color.parseColor("#0F172A")
-                textSize = 7.8f
+                textSize = 7.7f
             }
-            val rightP = Paint(paintCellBold).apply {
+            val rightP = Paint(paintMonoBold).apply {
                 color = accentColor
-                textSize = 8.4f
+                textSize = 8.2f
                 textAlign = Paint.Align.RIGHT
             }
-            canvas.drawText(ellipsize(leftLabel, leftP, CONTENT_WIDTH - 105f), MARGIN_X + 5f, cursorY + 12.5f, leftP)
-            canvas.drawText(rightValue, MARGIN_X + CONTENT_WIDTH - 4f, cursorY + 12.5f, rightP)
+            canvas.drawText(ellipsize(leftLabel, leftP, CONTENT_WIDTH - 108f), MARGIN_X + 5f, cursorY + 12.2f, leftP)
+            canvas.drawText(rightValue, MARGIN_X + CONTENT_WIDTH - 4f, cursorY + 12.2f, rightP)
 
-            paintStroke.color = Color.parseColor("#CBD5E1")
-            canvas.drawLine(MARGIN_X, cursorY + h, MARGIN_X + CONTENT_WIDTH, cursorY + h, paintStroke)
+            canvas.drawLine(MARGIN_X, cursorY + h - 2.0f, MARGIN_X + CONTENT_WIDTH, cursorY + h - 2.0f, paintDoubleRule)
+            canvas.drawLine(MARGIN_X, cursorY + h, MARGIN_X + CONTENT_WIDTH, cursorY + h, paintDoubleRule)
             cursorY += h
         }
 
@@ -916,18 +1507,18 @@ object MonthlyReportPdfGenerator {
         }
 
         private fun drawContinuationHeader() {
-            paintBg.color = Color.parseColor("#047857")
-            canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + 2.5f, paintBg)
+            paintBg.color = Color.parseColor("#0F172A")
+            canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + 2.2f, paintBg)
             cursorY += 10f
             val pLeft = Paint(paintSectionTitle).apply {
                 color = Color.parseColor("#0F172A")
-                textSize = 8.5f
+                textSize = 8.4f
             }
             val pRight = Paint(paintSubtitle).apply {
                 textAlign = Paint.Align.RIGHT
-                textSize = 7.8f
+                textSize = 7.6f
             }
-            canvas.drawText(periodTitle, MARGIN_X, cursorY + 4f, pLeft)
+            canvas.drawText("ESTADOS FINANCIEROS — $periodTitle", MARGIN_X, cursorY + 4f, pLeft)
             canvas.drawText("Página $totalPages", MARGIN_X + CONTENT_WIDTH, cursorY + 4f, pRight)
             cursorY += 9f
             paintStroke.color = Color.parseColor("#CBD5E1")
@@ -936,16 +1527,16 @@ object MonthlyReportPdfGenerator {
         }
 
         private fun drawPageFooter() {
-            val footerY = PAGE_HEIGHT - 22f
+            val footerY = PAGE_HEIGHT - 20f
             paintStroke.color = Color.parseColor("#CBD5E1")
-            canvas.drawLine(MARGIN_X, footerY - 10f, MARGIN_X + CONTENT_WIDTH, footerY - 10f, paintStroke)
+            canvas.drawLine(MARGIN_X, footerY - 9f, MARGIN_X + CONTENT_WIDTH, footerY - 9f, paintStroke)
 
             val pLeft = Paint(paintFooter).apply { textAlign = Paint.Align.LEFT }
             val pRight = Paint(paintFooter).apply {
                 textAlign = Paint.Align.RIGHT
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            canvas.drawText(periodTitle, MARGIN_X, footerY, pLeft)
+            canvas.drawText("$periodTitle • $generatedAtStr", MARGIN_X, footerY, pLeft)
             canvas.drawText("Página $totalPages", MARGIN_X + CONTENT_WIDTH, footerY, pRight)
         }
 
@@ -973,21 +1564,20 @@ object MonthlyReportPdfGenerator {
 
             for (i in words.indices) {
                 val word = words[i]
-                val candidate = if (current.isEmpty()) word else "${current} $word"
+                val candidate = if (current.isEmpty()) word else "$current $word"
                 if (paint.measureText(candidate) <= maxWidth) {
                     current.clear()
                     current.append(candidate)
                 } else {
                     if (lines.size == maxLines - 1) {
-                        val remaining = (if (current.isEmpty()) "" else "${current} ") +
+                        val remaining = (if (current.isEmpty()) "" else "$current ") +
                             words.subList(i, words.size).joinToString(" ")
                         lines.add(ellipsize(remaining, paint, maxWidth))
                         return lines
                     }
                     if (current.isNotEmpty()) {
                         lines.add(current.toString())
-                        current.clear()
-                        current.append(word)
+                        current = StringBuilder(word)
                     } else {
                         lines.add(ellipsize(word, paint, maxWidth))
                     }
@@ -1000,11 +1590,29 @@ object MonthlyReportPdfGenerator {
         }
     }
 
-    private fun formatMoney(amount: Double): String = "$${LedgerViewModel.formatAmount(amount)}"
+    private fun formatMoney(amount: Double): String {
+        return "$${LedgerViewModel.formatAmount(amount)}"
+    }
+
+    private fun formatSignedMoney(amount: Double): String {
+        return when {
+            amount > 0.004 -> "+$${LedgerViewModel.formatAmount(amount)}"
+            amount < -0.004 -> "-$${LedgerViewModel.formatAmount(abs(amount))}"
+            else -> "$0.00"
+        }
+    }
+
+    private fun formatAccountingAmount(amount: Double): String {
+        return if (amount < -0.004) {
+            "($${LedgerViewModel.formatAmount(abs(amount))})"
+        } else {
+            "$${LedgerViewModel.formatAmount(abs(amount))}"
+        }
+    }
 
     private fun formatDays(days: Double): String {
         return if (days % 1.0 == 0.0) {
-            days.toInt().toString()
+            days.toLong().toString()
         } else {
             String.format(Locale.US, "%.1f", days)
         }

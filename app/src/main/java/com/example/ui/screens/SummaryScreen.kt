@@ -228,9 +228,12 @@ fun SummaryScreen(
             selectedMonth,
             periodIncomes,
             periodExpenses,
+            data.incomeTransactions,
+            data.expenseTransactions,
             data.paymentPlans,
             data.completedPaymentPlans,
             data.cashAccountsSummary.accounts,
+            data.cashAccountsSummary.totalLoanedMoney,
             payrollRecords
         ) {
             MonthlyReportPdfGenerator.PdfReportPayload(
@@ -241,7 +244,10 @@ fun SummaryScreen(
                 expenses = periodExpenses,
                 allPaymentPlans = (data.paymentPlans + data.completedPaymentPlans).distinctBy { it.plan.id },
                 accounts = data.cashAccountsSummary.accounts,
-                payrollRecords = payrollRecords
+                payrollRecords = payrollRecords,
+                allExpenseTransactions = data.expenseTransactions,
+                allIncomeTransactions = data.incomeTransactions,
+                totalLoanedMoney = data.cashAccountsSummary.totalLoanedMoney
             )
         }
         MonthlyReportPdfDialog(
