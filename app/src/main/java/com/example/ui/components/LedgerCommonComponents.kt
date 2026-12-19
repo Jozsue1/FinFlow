@@ -856,8 +856,7 @@ fun ExpandableWeekLedgerCard(
     modifier: Modifier = Modifier,
     isSelectionMode: Boolean = false,
     selectedTransactionIds: Set<String> = emptySet(),
-    onLongPressTransaction: ((LedgerTransaction) -> Unit)? = null,
-    onSendPosReceipt: ((LedgerTransaction) -> Unit)? = null
+    onLongPressTransaction: ((LedgerTransaction) -> Unit)? = null
 ) {
     val isIncome = mode == TransactionType.INCOME
     val accentColor = if (isIncome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
@@ -1101,8 +1100,7 @@ fun ExpandableWeekLedgerCard(
                                                 onSelect = onSelectTransaction,
                                                 isSelectionMode = isSelectionMode,
                                                 isSelected = isSelectionMode && tx.id in selectedTransactionIds,
-                                                onLongClick = onLongPressTransaction,
-                                                onSendPosReceipt = onSendPosReceipt
+                                                onLongClick = onLongPressTransaction
                                             )
                                             if (index < dayGroup.transactions.lastIndex) {
                                                 HorizontalDivider(
@@ -1180,8 +1178,7 @@ fun TransactionCard(
     onSelect: ((LedgerTransaction) -> Unit)? = null,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
-    onLongClick: ((LedgerTransaction) -> Unit)? = null,
-    onSendPosReceipt: ((LedgerTransaction) -> Unit)? = null
+    onLongClick: ((LedgerTransaction) -> Unit)? = null
 ) {
     val isIncome = transaction.type == TransactionType.INCOME.name
     val isPending = transaction.paymentStatus == PaymentStatus.PENDING.name
@@ -1253,8 +1250,6 @@ fun TransactionCard(
         isSelected -> selectionAccent.copy(alpha = if (isDarkThemeActive) 0.20f else 0.12f)
         else -> Color.Transparent
     }
-
-    val showPosReceiptAction = isIncome && isPos && !isSelectionMode && onSendPosReceipt != null
 
     Column(
         modifier = modifier
@@ -1457,48 +1452,6 @@ fun TransactionCard(
                 )
             }
         }
-        }
-
-        if (showPosReceiptAction && onSendPosReceipt != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 42.dp, top = 2.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = { onSendPosReceipt(transaction) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isDarkThemeActive) Color(0xFF143524) else Color(0xFFECFDF5),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isDarkThemeActive) Color(0xFF22C55E).copy(alpha = 0.45f) else Color(0xFF16A34A).copy(alpha = 0.35f)
-                    ),
-                    modifier = Modifier.testTag("send_pos_receipt_button_${transaction.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_whatsapp),
-                            contentDescription = "Enviar comprobante de $primaryLabel",
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "Enviar comprobante",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDarkThemeActive) Color(0xFF4ADE80) else Color(0xFF15803D),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -2551,7 +2504,8 @@ fun TransactionDetailEditDialog(
     pointsOfSale: List<PointOfSale> = emptyList(),
     taxiFare: Double = AppOperationalPreferences.currentTaxiFare(),
     existingDayTaxiProvider: ((Long) -> Pair<Int, Double>)? = null,
-    onRecordPosTaxi: ((updatedIncomeDraft: LedgerTransaction, taxiAmount: Double) -> Unit)? = null
+    onRecordPosTaxi: ((updatedIncomeDraft: LedgerTransaction, taxiAmount: Double) -> Unit)? = null,
+    onSendPosReceipt: ((LedgerTransaction) -> Unit)? = null
 ) {
     val isIncome = transaction.type.equals(TransactionType.INCOME.name, ignoreCase = true)
     val matchedPos = remember(transaction.id, pointsOfSale) { transaction.findMatchingPos(pointsOfSale) }
@@ -3166,6 +3120,39 @@ fun TransactionDetailEditDialog(
                             .testTag("edit_details_input")
                     )
 
+                    if (onSendPosReceipt != null) {
+                        val isDarkDetail = isDarkThemeActive
+                        OutlinedButton(
+                            onClick = { onSendPosReceipt(buildFastPosDraft()) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isDarkDetail) Color(0xFF143524) else Color(0xFFECFDF5),
+                                contentColor = if (isDarkDetail) Color(0xFF4ADE80) else Color(0xFF15803D)
+                            ),
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (isDarkDetail) Color(0xFF22C55E).copy(alpha = 0.55f) else Color(0xFF16A34A).copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("detail_send_pos_receipt_button")
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_whatsapp),
+                                contentDescription = "Enviar comprobante",
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Enviar comprobante",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
                     // 7. Delete / Save Actions
                     if (showDeleteConfirm) {
                         Surface(
@@ -3475,6 +3462,39 @@ fun TransactionDetailEditDialog(
                                     value = details
                                 )
                             }
+                        }
+                    }
+
+                    if (isFastPosMode && onSendPosReceipt != null) {
+                        val isDarkDetail = isDarkThemeActive
+                        OutlinedButton(
+                            onClick = { onSendPosReceipt(transaction) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isDarkDetail) Color(0xFF143524) else Color(0xFFECFDF5),
+                                contentColor = if (isDarkDetail) Color(0xFF4ADE80) else Color(0xFF15803D)
+                            ),
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (isDarkDetail) Color(0xFF22C55E).copy(alpha = 0.55f) else Color(0xFF16A34A).copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("detail_send_pos_receipt_button")
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_whatsapp),
+                                contentDescription = "Enviar comprobante",
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Enviar comprobante",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
                     }
 

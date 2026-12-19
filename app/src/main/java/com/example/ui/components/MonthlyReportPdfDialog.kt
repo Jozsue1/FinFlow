@@ -180,8 +180,8 @@ fun MonthlyReportPdfDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val pageSubtitle = previewState.pdfResult?.let {
-                                "${payload.monthName} ${payload.year} • ${it.pageCount} ${if (it.pageCount == 1) "página" else "páginas"} (Carta)"
-                            } ?: "${payload.monthName} ${payload.year} • Preparando documento..."
+                                "${payload.monthName} ${payload.year} • ${it.pageCount} ${if (it.pageCount == 1) "página" else "páginas"}"
+                            } ?: "${payload.monthName} ${payload.year}"
                             Text(
                                 text = pageSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
@@ -223,7 +223,7 @@ fun MonthlyReportPdfDialog(
                                 ) {
                                     CircularProgressIndicator()
                                     Text(
-                                        text = "Generando PDF detallado para impresión...",
+                                        text = "Generando PDF...",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -394,8 +394,8 @@ private fun sharePdfFile(context: Context, pdfFile: File, monthName: String, yea
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Reporte Financiero PDF — $monthName $year")
-            putExtra(Intent.EXTRA_TEXT, "Reporte mensual detallado en PDF ($monthName $year).")
+            putExtra(Intent.EXTRA_SUBJECT, "Reporte $monthName $year")
+            putExtra(Intent.EXTRA_TEXT, "Reporte $monthName $year")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Compartir reporte PDF"))

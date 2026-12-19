@@ -177,6 +177,7 @@ import com.example.ui.components.ProductionFireTimerPillOverlay
 import com.example.ui.components.ProductionTimerCircularSelectorModal
 import com.example.ui.components.QuickCommandFloatingPlaneOverlay
 import com.example.ui.components.QuickExpenseDialog
+import com.example.ui.components.PosSalesReceiptDialog
 import com.example.ui.components.ReceiptConfirmationDialog
 import com.example.ui.components.TransactionDetailEditDialog
 import com.example.ui.components.encodeReceiptUriToBase64
@@ -601,6 +602,7 @@ fun AuthenticatedLedgerShell(
 
     // Interactive Transaction Edit / Delete Modal State
     var selectedTransactionForEdit by remember { mutableStateOf<LedgerTransaction?>(null) }
+    var posReceiptTransaction by remember { mutableStateOf<LedgerTransaction?>(null) }
 
     // Mandatory Delete Confirmation State for any Transaction Delete Action
     var transactionPendingDelete by remember { mutableStateOf<LedgerTransaction?>(null) }
@@ -917,6 +919,9 @@ fun AuthenticatedLedgerShell(
             onRecordPosTaxi = { draftTx, taxiAmount ->
                 viewModel.recordPosTaxiExpense(draftTx, taxiAmount)
             },
+            onSendPosReceipt = { receiptTx ->
+                posReceiptTransaction = receiptTx
+            },
             onDismiss = { selectedTransactionForEdit = null },
             onSave = { updatedTx ->
                 viewModel.updateTransaction(updatedTx)
@@ -926,6 +931,16 @@ fun AuthenticatedLedgerShell(
                 viewModel.deleteTransaction(toDeleteTx)
                 selectedTransactionForEdit = null
             }
+        )
+    }
+
+    posReceiptTransaction?.let { receiptTx ->
+        PosSalesReceiptDialog(
+            transaction = receiptTx,
+            pointsOfSale = activeData.pointsOfSale,
+            expenseTransactions = activeData.expenseTransactions,
+            employees = employees,
+            onDismiss = { posReceiptTransaction = null }
         )
     }
 
@@ -2011,8 +2026,7 @@ fun AuthenticatedLedgerShell(
                                         onOpenProduction = {
                                             selectedPaymentPlanId = null
                                             currentTab = LedgerTab.PRODUCTION
-                                        },
-                                        employees = employees
+                                        }
                                     )
                                 }
                                 LedgerTab.EXPENSES -> {

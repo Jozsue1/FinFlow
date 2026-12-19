@@ -215,49 +215,41 @@ fun buildPosReceiptPayload(
 }
 
 /**
- * Generates an Ultra HD (1600px wide) ticket-style receipt Bitmap for a POS income record.
- * Every typographic element, border, and ledger row is drawn with full vector precision
- * so the recipient can zoom in seamlessly on WhatsApp with razor-sharp legibility.
+ * Generates a clean, mobile-first high-DPI (1080px wide) ticket-style receipt Bitmap
+ * with large, effortlessly readable typography and only essential POS data:
+ * Punto de Venta, Fecha, Surtidas, Quedaron, Almuerzo, deducted expenses (if any), and Total.
  */
 fun generatePosSalesReceiptBitmap(payload: PosReceiptPayload): Bitmap {
-    val canvasWidth = 1600
-    val outerMarginX = 64f
-    val outerMarginY = 64f
+    val canvasWidth = 1080
+    val outerMarginX = 48f
+    val outerMarginY = 52f
     val ticketLeft = outerMarginX
     val ticketRight = canvasWidth - outerMarginX
     val ticketWidth = ticketRight - ticketLeft
-    val contentLeft = ticketLeft + 76f
-    val contentRight = ticketRight - 76f
+    val padX = 64f
+    val contentLeft = ticketLeft + padX
+    val contentRight = ticketRight - padX
     val contentWidth = (contentRight - contentLeft).toInt()
 
     val localeEs = Locale("es", "MX")
-    val formattedDate = SimpleDateFormat("EEEE d 'de' MMMM, yyyy", localeEs)
+    val formattedDate = SimpleDateFormat("d MMM yyyy", localeEs)
         .format(Date(payload.dateMillis))
+        .replace(".", "")
         .replaceFirstChar { if (it.isLowerCase()) it.titlecase(localeEs) else it.toString() }
-    val generatedTimestamp = SimpleDateFormat("dd/MM/yyyy • HH:mm", localeEs)
-        .format(Date(System.currentTimeMillis()))
 
-    // Colors — crisp editorial receipt palette
+    // Clean, high-contrast mobile ticket palette
     val bgBackdrop = 0xFFE2E8F0.toInt()
     val paperWhite = 0xFFFFFFFF.toInt()
     val inkPrimary = 0xFF0F172A.toInt()
     val inkSecondary = 0xFF475569.toInt()
-    val inkMuted = 0xFF64748B.toInt()
-    val dividerLight = 0xFFCBD5E1.toInt()
-    val dividerSubtle = 0xFFE2E8F0.toInt()
-    val cardFill = 0xFFF8FAFC.toInt()
+    val dividerLight = 0xFFE2E8F0.toInt()
+    val dividerDashed = 0xFFCBD5E1.toInt()
     val emeraldDeep = 0xFF064E3B.toInt()
     val emeraldMid = 0xFF047857.toInt()
-    val emeraldAccent = 0xFF059669.toInt()
     val emeraldSoftBg = 0xFFECFDF5.toInt()
     val emeraldSoftBorder = 0xFF6EE7B7.toInt()
-    val amberDark = 0xFFB45309.toInt()
-    val amberSoftBg = 0xFFFEF3C7.toInt()
     val redExpense = 0xFFDC2626.toInt()
-    val redSoftBg = 0xFFFEF2F2.toInt()
-    val redSoftBorder = 0xFFFECACA.toInt()
 
-    // Reusable high-DPI anti-aliased paints
     fun makePaint(
         sizePx: Float,
         color: Int,
@@ -276,39 +268,21 @@ fun generatePosSalesReceiptBitmap(payload: PosReceiptPayload): Bitmap {
         }
     }
 
-    val pBrandKicker = makePaint(26f, 0xFFA7F3D0.toInt(), bold = true)
-    val pHeaderTitle = makePaint(50f, paperWhite, bold = true)
-    val pHeaderSub = makePaint(30f, 0xFFD1FAE5.toInt(), bold = false)
-    val pBadgeText = makePaint(24f, emeraldDeep, bold = true, mono = true, align = Paint.Align.CENTER)
-    val pMetaLabel = makePaint(24f, inkMuted, bold = true)
-    val pMetaValue = makePaint(34f, inkPrimary, bold = true)
-    val pSectionTitle = makePaint(28f, emeraldDeep, bold = true)
-    val pRowLabel = makePaint(33f, inkPrimary, bold = false)
-    val pRowLabelSub = makePaint(25f, inkMuted, bold = false)
-    val pRowLabelBold = makePaint(35f, inkPrimary, bold = true)
-    val pRowValue = makePaint(35f, inkPrimary, bold = true, mono = true, align = Paint.Align.RIGHT)
-    val pRowValueAmber = makePaint(35f, amberDark, bold = true, mono = true, align = Paint.Align.RIGHT)
-    val pRowValueRed = makePaint(35f, redExpense, bold = true, mono = true, align = Paint.Align.RIGHT)
-    val pRowValueEmerald = makePaint(38f, emeraldMid, bold = true, mono = true, align = Paint.Align.RIGHT)
-    val pTotalLabel = makePaint(30f, emeraldDeep, bold = true)
-    val pTotalSub = makePaint(26f, inkSecondary, bold = false)
-    val pTotalHeroAmount = makePaint(74f, emeraldDeep, bold = true, mono = true, align = Paint.Align.RIGHT)
-    val pTotalFormula = makePaint(26f, emeraldMid, bold = true, mono = true)
-    val pNoteText = makePaint(28f, inkSecondary, bold = false)
-    val pFooter = makePaint(24f, inkMuted, bold = false, align = Paint.Align.CENTER)
-    val pFooterBold = makePaint(25f, inkSecondary, bold = true, align = Paint.Align.CENTER)
+    val pPosTitle = makePaint(58f, paperWhite, bold = true)
+    val pHeaderDate = makePaint(34f, 0xFFD1FAE5.toInt(), bold = false)
+    val pRowLabel = makePaint(46f, inkSecondary, bold = false)
+    val pRowValue = makePaint(54f, inkPrimary, bold = true, mono = true, align = Paint.Align.RIGHT)
+    val pExpenseLabel = makePaint(40f, redExpense, bold = false)
+    val pExpenseValue = makePaint(44f, redExpense, bold = true, mono = true, align = Paint.Align.RIGHT)
+    val pTotalLabel = makePaint(42f, emeraldDeep, bold = true)
 
     val pSolidDivider = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = dividerSubtle
+        color = dividerLight
         strokeWidth = 3f
     }
-    val pStrongDivider = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = dividerLight
-        strokeWidth = 4f
-    }
     val pDashedDivider = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = dividerLight
-        strokeWidth = 3.5f
+        color = dividerDashed
+        strokeWidth = 4f
         style = Paint.Style.STROKE
         pathEffect = DashPathEffect(floatArrayOf(18f, 14f), 0f)
     }
@@ -321,70 +295,63 @@ fun generatePosSalesReceiptBitmap(payload: PosReceiptPayload): Bitmap {
             .build()
     }
 
-    // Pre-measure dynamic wrapped blocks so ticket height fits with zero clipping
-    val expenseLayouts = payload.relatedExpenses.map { exp ->
-        val label = if (exp.isDeductedFromDelivery) exp.concept else "${exp.concept} (informativo)"
-        exp to buildStaticLayout(label, pRowLabel, (contentWidth * 0.66f).toInt())
-    }
-    val notesLayout = if (payload.notes.isNotBlank()) {
-        buildStaticLayout(payload.notes, pNoteText, contentWidth - 48)
-    } else {
-        null
-    }
+    // Wrap POS name cleanly if long
+    val posTitleLayout = buildStaticLayout(payload.posName, pPosTitle, contentWidth)
 
-    // Calculate exact vertical height
-    val toothHeight = 22f
-    val headerHeight = 278f
-    val metaBoxHeight = 276f
-    val breakdownSectionHeight = 64f + (4 * 78f) + 34f + 98f // header + 4 piece rows + divider + gross sales row
-    val expensesSectionHeight = if (expenseLayouts.isNotEmpty()) {
-        val rowsH = expenseLayouts.sumOf { (_, layout) ->
-            maxOf(layout.height + 34, 74)
-        }.toFloat()
-        86f + rowsH + 34f
+    // Only include expenses actually deducted from delivery so the math stays crystal clear and uncluttered
+    val deductedExpenses = payload.relatedExpenses.filter { it.isDeductedFromDelivery && it.amount > 0.0 }
+
+    // Dynamic vertical metrics
+    val toothHeight = 18f
+    val headerPadTop = 44f
+    val headerPadBottom = 42f
+    val headerHeight = headerPadTop + posTitleLayout.height + 18f + 42f + headerPadBottom
+    val rowHeight = 114f
+    val bodyTopPad = 36f
+    val coreRowsHeight = rowHeight * 3f // Surtidas, Quedaron, Almuerzo
+    val expenseRowHeight = 84f
+    val expensesBlockHeight = if (deductedExpenses.isNotEmpty()) {
+        32f + (deductedExpenses.size * expenseRowHeight)
     } else {
         0f
     }
-    val totalBoxHeight = if (payload.deductedExpenseTotal > 0.0) 258f else 212f
-    val notesBoxHeight = if (notesLayout != null) (notesLayout.height + 92f) else 0f
-    val footerHeight = 216f
+    val totalDividerSpace = 44f
+    val totalBoxHeight = 156f
+    val bottomPaperPad = 56f
 
     val ticketContentHeight = toothHeight +
         headerHeight +
-        44f + metaBoxHeight +
-        48f + breakdownSectionHeight +
-        (if (expensesSectionHeight > 0f) 36f + expensesSectionHeight else 0f) +
-        44f + totalBoxHeight +
-        (if (notesBoxHeight > 0f) 36f + notesBoxHeight else 0f) +
-        44f + footerHeight +
+        bodyTopPad +
+        coreRowsHeight +
+        expensesBlockHeight +
+        totalDividerSpace +
+        totalBoxHeight +
+        bottomPaperPad +
         toothHeight
 
-    val canvasHeight = (outerMarginY * 2f + ticketContentHeight).roundToInt().coerceAtLeast(1600)
+    val canvasHeight = (outerMarginY * 2f + ticketContentHeight).roundToInt()
     val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    // 1. Soft slate outer backdrop
+    // 1. Clean light backdrop
     canvas.drawColor(bgBackdrop)
 
     val ticketTop = outerMarginY
     val ticketBottom = outerMarginY + ticketContentHeight
 
-    // 2. Build serrated ticket silhouette path
+    // 2. Serrated ticket silhouette
     val ticketPath = Path().apply {
-        val toothWidth = 36f
+        val toothWidth = 34f
         val teethCount = (ticketWidth / toothWidth).toInt().coerceAtLeast(10)
         val actualToothW = ticketWidth / teethCount
 
-        // Top serrated edge
         moveTo(ticketLeft, ticketTop + toothHeight)
         for (i in 0 until teethCount) {
             val xStart = ticketLeft + i * actualToothW
             lineTo(xStart + actualToothW / 2f, ticketTop)
             lineTo(xStart + actualToothW, ticketTop + toothHeight)
         }
-        // Right edge
         lineTo(ticketRight, ticketBottom - toothHeight)
-        // Bottom serrated edge (right to left)
         for (i in teethCount - 1 downTo 0) {
             val xStart = ticketLeft + i * actualToothW
             lineTo(xStart + actualToothW / 2f, ticketBottom)
@@ -393,32 +360,28 @@ fun generatePosSalesReceiptBitmap(payload: PosReceiptPayload): Bitmap {
         close()
     }
 
-    // Drop shadow behind paper
+    // Subtle soft drop shadow
     val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x1E0F172A
+        color = 0x1A0F172A
         style = Paint.Style.FILL
     }
     canvas.save()
-    canvas.translate(0f, 14f)
+    canvas.translate(0f, 12f)
     canvas.drawPath(ticketPath, shadowPaint)
     canvas.restore()
 
-    // White receipt paper
-    val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // White ticket paper + crisp border
+    canvas.drawPath(ticketPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = paperWhite
         style = Paint.Style.FILL
-    }
-    canvas.drawPath(ticketPath, paperPaint)
-
-    // Paper subtle border
-    val paperStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    })
+    canvas.drawPath(ticketPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFCBD5E1.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
-    }
-    canvas.drawPath(ticketPath, paperStroke)
+    })
 
-    // 3. Header Banner inside the receipt
+    // 3. Minimal Emerald Header (POS Name + Date only)
     var cursorY = ticketTop + toothHeight
     val headerRect = RectF(ticketLeft + 2f, cursorY, ticketRight - 2f, cursorY + headerHeight)
     val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -434,263 +397,61 @@ fun generatePosSalesReceiptBitmap(payload: PosReceiptPayload): Bitmap {
     }
     canvas.drawRect(headerRect, headerPaint)
 
-    // Subtle decorative accent strip at bottom of header
-    val accentStripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF34D399.toInt()
-    }
-    canvas.drawRect(
-        RectF(ticketLeft + 2f, headerRect.bottom - 10f, ticketRight - 2f, headerRect.bottom),
-        accentStripPaint
-    )
+    canvas.save()
+    canvas.translate(contentLeft, cursorY + headerPadTop)
+    posTitleLayout.draw(canvas)
+    canvas.restore()
 
-    // Header text left
-    canvas.drawText("COMPROBANTE DE OPERACIÓN", contentLeft, cursorY + 74f, pBrandKicker)
-    canvas.drawText("INGRESO POR VENTA", contentLeft, cursorY + 144f, pHeaderTitle)
-    canvas.drawText("Liquidación diaria de Punto de Venta", contentLeft, cursorY + 198f, pHeaderSub)
+    val dateBaselineY = cursorY + headerPadTop + posTitleLayout.height + 18f + 32f
+    canvas.drawText(formattedDate, contentLeft, dateBaselineY, pHeaderDate)
 
-    // Right badges: Folio + Status
-    val folioText = "FOLIO #${payload.folio}"
-    val folioBadgeW = 280f
-    val folioBadgeH = 54f
-    val folioRect = RectF(contentRight - folioBadgeW, cursorY + 52f, contentRight, cursorY + 52f + folioBadgeH)
-    val folioFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFECFDF5.toInt() }
-    canvas.drawRoundRect(folioRect, 14f, 14f, folioFill)
-    canvas.drawText(folioText, folioRect.centerX(), folioRect.centerY() + 9f, pBadgeText)
+    cursorY = headerRect.bottom + bodyTopPad
 
-    val statusLabel = if (payload.isPending) "POR CONFIRMAR" else "CONFIRMADO"
-    val statusRect = RectF(contentRight - folioBadgeW, cursorY + 124f, contentRight, cursorY + 124f + 50f)
-    val statusFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (payload.isPending) amberSoftBg else 0xFFD1FAE5.toInt()
-    }
-    val pStatusText = makePaint(
-        22f,
-        if (payload.isPending) amberDark else emeraldDeep,
-        bold = true,
-        align = Paint.Align.CENTER
-    )
-    canvas.drawRoundRect(statusRect, 14f, 14f, statusFill)
-    canvas.drawText(statusLabel, statusRect.centerX(), statusRect.centerY() + 8f, pStatusText)
-
-    cursorY = headerRect.bottom + 44f
-
-    // 4. Operation Metadata Card (Punto de Venta, Encargado, Fecha, Precio)
-    val metaRect = RectF(contentLeft, cursorY, contentRight, cursorY + metaBoxHeight)
-    val metaFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardFill }
-    val metaBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = dividerSubtle
-        style = Paint.Style.STROKE
-        strokeWidth = 3f
-    }
-    canvas.drawRoundRect(metaRect, 22f, 22f, metaFillPaint)
-    canvas.drawRoundRect(metaRect, 22f, 22f, metaBorderPaint)
-
-    val colMidX = contentLeft + (contentWidth * 0.54f)
-    val metaPadX = 34f
-    val row1LabelY = metaRect.top + 52f
-    val row1ValY = metaRect.top + 98f
-    val row2LabelY = metaRect.top + 178f
-    val row2ValY = metaRect.top + 224f
-
-    // Horizontal inner rule
-    canvas.drawLine(
-        metaRect.left + metaPadX,
-        metaRect.top + 136f,
-        metaRect.right - metaPadX,
-        metaRect.top + 136f,
-        pSolidDivider
-    )
-
-    // Top-left: Punto de Venta
-    canvas.drawText("PUNTO DE VENTA", metaRect.left + metaPadX, row1LabelY, pMetaLabel)
-    canvas.drawText(
-        ellipsizeText(payload.posName, pMetaValue, (colMidX - metaRect.left - metaPadX * 1.5f)),
-        metaRect.left + metaPadX,
-        row1ValY,
-        pMetaValue
-    )
-
-    // Top-right: Encargado
-    canvas.drawText("ENCARGADO DEL PUNTO", colMidX, row1LabelY, pMetaLabel)
-    val managerDisplay = payload.managerName.ifBlank { "No asignado" }
-    canvas.drawText(
-        ellipsizeText(managerDisplay, pMetaValue, (metaRect.right - colMidX - metaPadX)),
-        colMidX,
-        row1ValY,
-        pMetaValue
-    )
-
-    // Bottom-left: Fecha
-    canvas.drawText("FECHA DE OPERACIÓN", metaRect.left + metaPadX, row2LabelY, pMetaLabel)
-    canvas.drawText(
-        ellipsizeText(formattedDate, pMetaValue, (colMidX - metaRect.left - metaPadX * 1.5f)),
-        metaRect.left + metaPadX,
-        row2ValY,
-        pMetaValue
-    )
-
-    // Bottom-right: Precio unitario
-    canvas.drawText("PRECIO POR GORDITA", colMidX, row2LabelY, pMetaLabel)
-    val priceDisplay = if (payload.unitPrice > 0.0) {
-        "$${LedgerViewModel.formatAmount(payload.unitPrice)} MXN"
-    } else {
-        "N/A"
-    }
-    canvas.drawText(priceDisplay, colMidX, row2ValY, makePaint(34f, emeraldMid, bold = true, mono = true))
-
-    cursorY = metaRect.bottom + 48f
-
-    // 5. Section: Desglose de Gorditas & Venta Bruta
-    canvas.drawText("DESGLOSE DE GORDITAS Y VENTA", contentLeft, cursorY + 26f, pSectionTitle)
-    cursorY += 46f
-    canvas.drawLine(contentLeft, cursorY, contentRight, cursorY, pStrongDivider)
-    cursorY += 18f
-
-    fun drawLedgerRow(
-        label: String,
-        subLabel: String? = null,
-        valueText: String,
-        valuePaint: TextPaint = pRowValue,
-        boldLabel: Boolean = false
-    ) {
-        val rowCenterY = cursorY + 44f
-        if (subLabel.isNullOrBlank()) {
-            canvas.drawText(label, contentLeft, rowCenterY, if (boldLabel) pRowLabelBold else pRowLabel)
-        } else {
-            canvas.drawText(label, contentLeft, cursorY + 34f, if (boldLabel) pRowLabelBold else pRowLabel)
-            canvas.drawText(subLabel, contentLeft, cursorY + 66f, pRowLabelSub)
+    // 4. Core Simple Rows: Surtidas, Quedaron, Almuerzo
+    fun drawSimpleRow(label: String, value: String, drawBottomDivider: Boolean) {
+        val textBaselineY = cursorY + (rowHeight / 2f) + 16f
+        canvas.drawText(label, contentLeft, textBaselineY, pRowLabel)
+        canvas.drawText(value, contentRight, textBaselineY, pRowValue)
+        cursorY += rowHeight
+        if (drawBottomDivider) {
+            canvas.drawLine(contentLeft, cursorY, contentRight, cursorY, pSolidDivider)
         }
-        canvas.drawText(valueText, contentRight, rowCenterY, valuePaint)
-        cursorY += 78f
-        canvas.drawLine(contentLeft, cursorY - 6f, contentRight, cursorY - 6f, pSolidDivider)
     }
 
-    drawLedgerRow(
-        label = "Gorditas entregadas",
-        subLabel = "Total despachado al punto",
-        valueText = "${payload.deliveredPieces} pz",
-        valuePaint = pRowValue
-    )
-    drawLedgerRow(
-        label = "(-) Resta de almuerzo",
-        subLabel = if (payload.lunchPieces > 0L) "Consumo descontado de entrega" else "Sin descuento de almuerzo",
-        valueText = if (payload.lunchPieces > 0L) "-${payload.lunchPieces} pz" else "0 pz",
-        valuePaint = if (payload.lunchPieces > 0L) pRowValueAmber else makePaint(34f, inkMuted, bold = true, mono = true, align = Paint.Align.RIGHT)
-    )
-    drawLedgerRow(
-        label = "(-) Quedaron (sobrantes)",
-        subLabel = "Piezas devueltas al cierre",
-        valueText = if (payload.leftoverPieces > 0L) "-${payload.leftoverPieces} pz" else "0 pz",
-        valuePaint = if (payload.leftoverPieces > 0L) pRowValueAmber else makePaint(34f, inkMuted, bold = true, mono = true, align = Paint.Align.RIGHT)
-    )
-    drawLedgerRow(
-        label = "Gorditas vendidas",
-        subLabel = "Entregadas − almuerzo − quedaron",
-        valueText = "${payload.soldPieces} pz",
-        valuePaint = pRowValueEmerald,
-        boldLabel = true
-    )
+    drawSimpleRow("Surtidas", payload.deliveredPieces.toString(), drawBottomDivider = true)
+    drawSimpleRow("Quedaron", payload.leftoverPieces.toString(), drawBottomDivider = true)
+    drawSimpleRow("Almuerzo", payload.lunchPieces.toString(), drawBottomDivider = deductedExpenses.isNotEmpty())
 
-    // Dashed rule before Gross Income
-    cursorY += 16f
-    val dashPath1 = Path().apply {
-        moveTo(contentLeft, cursorY)
-        lineTo(contentRight, cursorY)
-    }
-    canvas.drawPath(dashPath1, pDashedDivider)
-    cursorY += 18f
-
-    val grossSub = if (payload.unitPrice > 0.0 && payload.soldPieces > 0L) {
-        "${payload.soldPieces} pz × $${LedgerViewModel.formatAmount(payload.unitPrice)}"
-    } else {
-        "Subtotal antes de gastos del punto"
-    }
-    canvas.drawText("Ingreso por venta (Bruto)", contentLeft, cursorY + 38f, pRowLabelBold)
-    canvas.drawText(grossSub, contentLeft, cursorY + 72f, pRowLabelSub)
-    canvas.drawText(
-        "$${LedgerViewModel.formatAmount(payload.grossSalesAmount)}",
-        contentRight,
-        cursorY + 52f,
-        makePaint(42f, inkPrimary, bold = true, mono = true, align = Paint.Align.RIGHT)
-    )
-    cursorY += 98f
-
-    // 6. Section: Gastos Relacionados al Punto (only if present)
-    if (expenseLayouts.isNotEmpty()) {
-        cursorY += 36f
-        val expCardTop = cursorY
-        val expRowsH = expenseLayouts.sumOf { (_, layout) ->
-            maxOf(layout.height + 34, 74)
-        }.toFloat()
-        val expCardBottom = expCardTop + 86f + expRowsH + 26f
-
-        val expCardRect = RectF(contentLeft, expCardTop, contentRight, expCardBottom)
-        canvas.drawRoundRect(
-            expCardRect,
-            20f,
-            20f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = redSoftBg }
-        )
-        canvas.drawRoundRect(
-            expCardRect,
-            20f,
-            20f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = redSoftBorder
-                style = Paint.Style.STROKE
-                strokeWidth = 3f
-            }
-        )
-
-        val expPadX = 32f
-        canvas.drawText(
-            "GASTOS RELACIONADOS AL PUNTO",
-            expCardRect.left + expPadX,
-            expCardTop + 52f,
-            makePaint(27f, redExpense, bold = true)
-        )
-        canvas.drawLine(
-            expCardRect.left + expPadX,
-            expCardTop + 72f,
-            expCardRect.right - expPadX,
-            expCardTop + 72f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = redSoftBorder; strokeWidth = 2.5f }
-        )
-
-        var expY = expCardTop + 90f
-        expenseLayouts.forEachIndexed { idx, (exp, layout) ->
-            val rowH = maxOf(layout.height + 34, 74).toFloat()
-            canvas.save()
-            canvas.translate(expCardRect.left + expPadX, expY + (rowH - layout.height) / 2f - 8f)
-            layout.draw(canvas)
-            canvas.restore()
-
-            val amtText = if (exp.isDeductedFromDelivery) {
-                "-$${LedgerViewModel.formatAmount(exp.amount)}"
-            } else {
-                "$${LedgerViewModel.formatAmount(exp.amount)}"
-            }
-            val amtPaint = if (exp.isDeductedFromDelivery) {
-                pRowValueRed
-            } else {
-                makePaint(33f, inkSecondary, bold = true, mono = true, align = Paint.Align.RIGHT)
-            }
-            canvas.drawText(amtText, expCardRect.right - expPadX, expY + rowH / 2f + 4f, amtPaint)
-            expY += rowH
-            if (idx < expenseLayouts.lastIndex) {
-                canvas.drawLine(
-                    expCardRect.left + expPadX,
-                    expY - 8f,
-                    expCardRect.right - expPadX,
-                    expY - 8f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = redSoftBorder; strokeWidth = 2f }
-                )
-            }
+    // 5. Deducted Expenses (only when present, minimal single-line rows)
+    if (deductedExpenses.isNotEmpty()) {
+        cursorY += 16f
+        deductedExpenses.forEach { exp ->
+            val baselineY = cursorY + (expenseRowHeight / 2f) + 14f
+            val amtText = "-$${LedgerViewModel.formatAmount(exp.amount)}"
+            val amtWidth = pExpenseValue.measureText(amtText)
+            val maxLabelWidth = (contentWidth - amtWidth - 36f).coerceAtLeast(180f)
+            canvas.drawText(
+                ellipsizeText(exp.concept, pExpenseLabel, maxLabelWidth),
+                contentLeft,
+                baselineY,
+                pExpenseLabel
+            )
+            canvas.drawText(amtText, contentRight, baselineY, pExpenseValue)
+            cursorY += expenseRowHeight
         }
-        cursorY = expCardBottom
+        cursorY += 16f
     }
 
-    // 7. TOTAL A ENTREGAR Hero Box
-    cursorY += 44f
+    // 6. Perforated dashed line before TOTAL
+    val dashY = cursorY + 12f
+    val dashPath = Path().apply {
+        moveTo(contentLeft, dashY)
+        lineTo(contentRight, dashY)
+    }
+    canvas.drawPath(dashPath, pDashedDivider)
+    cursorY += totalDividerSpace
+
+    // 7. High-Contrast TOTAL Pill Box
     val totalRect = RectF(contentLeft, cursorY, contentRight, cursorY + totalBoxHeight)
     canvas.drawRoundRect(
         totalRect,
@@ -708,111 +469,24 @@ fun generatePosSalesReceiptBitmap(payload: PosReceiptPayload): Bitmap {
             strokeWidth = 4f
         }
     )
-    // Left vertical emerald bar
-    canvas.drawRoundRect(
-        RectF(totalRect.left, totalRect.top, totalRect.left + 18f, totalRect.bottom),
-        12f,
-        12f,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldAccent }
-    )
 
-    val totalTextLeft = totalRect.left + 48f
-    val totalTextRight = totalRect.right - 40f
-    canvas.drawText("TOTAL A ENTREGAR", totalTextLeft, totalRect.top + 68f, pTotalLabel)
-    val deliverySub = if (payload.managerName.isNotBlank()) {
-        "Encargado: ${payload.managerName}"
-    } else {
-        "Efectivo neto a entregar por el punto"
-    }
-    canvas.drawText(
-        ellipsizeText(deliverySub, pTotalSub, (contentWidth * 0.48f)),
-        totalTextLeft,
-        totalRect.top + 112f,
-        pTotalSub
-    )
-    canvas.drawText(
-        "$${LedgerViewModel.formatAmount(payload.netAmountToDeliver)}",
-        totalTextRight,
-        totalRect.top + 132f,
-        pTotalHeroAmount
-    )
+    val totalAmountStr = "$${LedgerViewModel.formatAmount(payload.netAmountToDeliver)}"
+    val totalInnerLeft = totalRect.left + 40f
+    val totalInnerRight = totalRect.right - 40f
+    val totalLabelWidth = pTotalLabel.measureText("TOTAL")
+    val maxAmountWidth = (totalInnerRight - totalInnerLeft - totalLabelWidth - 32f).coerceAtLeast(240f)
 
-    if (payload.deductedExpenseTotal > 0.0) {
-        canvas.drawLine(
-            totalTextLeft,
-            totalRect.top + 178f,
-            totalTextRight,
-            totalRect.top + 178f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldSoftBorder; strokeWidth = 2.5f }
-        )
-        val formulaText =
-            "Venta $${LedgerViewModel.formatAmount(payload.grossSalesAmount)}  −  Gastos $${LedgerViewModel.formatAmount(payload.deductedExpenseTotal)}  =  $${LedgerViewModel.formatAmount(payload.netAmountToDeliver)}"
-        canvas.drawText(
-            ellipsizeText(formulaText, pTotalFormula, totalTextRight - totalTextLeft),
-            totalTextLeft,
-            totalRect.top + 224f,
-            pTotalFormula
-        )
-    } else {
-        canvas.drawText(
-            "Sin gastos descontados • 100% de la venta",
-            totalTextLeft,
-            totalRect.top + 168f,
-            makePaint(25f, emeraldMid, bold = true)
-        )
+    // Auto-scale total font size so large numbers stay crisp and never collide with "TOTAL"
+    var amountTextSize = 78f
+    val pTotalAmount = makePaint(amountTextSize, emeraldDeep, bold = true, mono = true, align = Paint.Align.RIGHT)
+    while (amountTextSize > 48f && pTotalAmount.measureText(totalAmountStr) > maxAmountWidth) {
+        amountTextSize -= 4f
+        pTotalAmount.textSize = amountTextSize
     }
 
-    cursorY = totalRect.bottom
-
-    // 8. Notes Box (if any user observations exist)
-    if (notesLayout != null) {
-        cursorY += 36f
-        val notesRect = RectF(contentLeft, cursorY, contentRight, cursorY + notesBoxHeight)
-        canvas.drawRoundRect(notesRect, 18f, 18f, metaFillPaint)
-        canvas.drawRoundRect(notesRect, 18f, 18f, metaBorderPaint)
-        canvas.drawText("OBSERVACIONES", notesRect.left + 24f, notesRect.top + 42f, pMetaLabel)
-        canvas.save()
-        canvas.translate(notesRect.left + 24f, notesRect.top + 60f)
-        notesLayout.draw(canvas)
-        canvas.restore()
-        cursorY = notesRect.bottom
-    }
-
-    // 9. Perforated Footer + Crisp Ticket Barcode Strip
-    cursorY += 44f
-    val footerDash = Path().apply {
-        moveTo(contentLeft, cursorY)
-        lineTo(contentRight, cursorY)
-    }
-    canvas.drawPath(footerDash, pDashedDivider)
-
-    // Decorative high-contrast ticket barcode pattern centered above timestamp
-    val barTop = cursorY + 34f
-    val barBottom = barTop + 56f
-    val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF334155.toInt() }
-    val pattern = intArrayOf(6, 3, 2, 5, 2, 8, 3, 4, 2, 6, 3, 2, 7, 3, 2, 4, 6, 2, 3, 5, 2, 8, 3, 2, 5, 4, 2, 6)
-    val totalBarUnits = pattern.sum() + pattern.size * 3
-    val unitW = 4.6f
-    val barTotalW = totalBarUnits * unitW
-    var bx = (canvasWidth - barTotalW) / 2f
-    pattern.forEach { units ->
-        val w = units * unitW
-        canvas.drawRect(bx, barTop, bx + w, barBottom, barPaint)
-        bx += w + 3 * unitW
-    }
-
-    canvas.drawText(
-        "Comprobante digital de ingreso por venta • ${payload.posName}",
-        canvasWidth / 2f,
-        barBottom + 46f,
-        pFooterBold
-    )
-    canvas.drawText(
-        "Folio #${payload.folio}  •  Generado el $generatedTimestamp",
-        canvasWidth / 2f,
-        barBottom + 86f,
-        pFooter
-    )
+    val totalCenterY = totalRect.centerY()
+    canvas.drawText("TOTAL", totalInnerLeft, totalCenterY + 15f, pTotalLabel)
+    canvas.drawText(totalAmountStr, totalInnerRight, totalCenterY + (amountTextSize * 0.35f), pTotalAmount)
 
     return bitmap
 }

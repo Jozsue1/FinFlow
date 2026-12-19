@@ -215,7 +215,7 @@ object MonthlyReportPdfGenerator {
             if (incomeByCat.isNotEmpty() || expenseByCat.isNotEmpty()) {
                 writer.drawSectionHeader(
                     title = "RESUMEN POR CATEGORÍA",
-                    subtitle = "Distribución acumulada del periodo",
+                    subtitle = "",
                     accentColor = Color.parseColor("#0F172A"),
                     bgColor = Color.parseColor("#F1F5F9")
                 )
@@ -252,7 +252,7 @@ object MonthlyReportPdfGenerator {
             if (payload.accounts.isNotEmpty()) {
                 writer.drawSectionHeader(
                     title = "SALDOS EN CUENTAS Y CAJAS",
-                    subtitle = "Estado actual de cuentas registradas",
+                    subtitle = "",
                     accentColor = Color.parseColor("#0369A1"),
                     bgColor = Color.parseColor("#F0F9FF")
                 )
@@ -593,11 +593,6 @@ object MonthlyReportPdfGenerator {
                 writer.endTable()
             }
 
-            // -----------------------------------------------------------------
-            // ARCHIVE SIGNATURE BLOCK
-            // -----------------------------------------------------------------
-            writer.drawArchiveSignatureBlock(generatedAtStr)
-
             writer.finishLastPage()
 
             val dir = File(context.cacheDir, "shared_reports").apply { mkdirs() }
@@ -695,24 +690,17 @@ object MonthlyReportPdfGenerator {
             cursorY += 14f
 
             // Title & Period letterhead
-            canvas.drawText(title, MARGIN_X, cursorY + 11f, paintTitle)
-            val rightMeta = Paint(paintSubtitle).apply { textAlign = Paint.Align.RIGHT }
-            canvas.drawText("Generado: $generatedAtStr", MARGIN_X + CONTENT_WIDTH, cursorY + 4f, rightMeta)
+            canvas.drawText(title, MARGIN_X, cursorY + 13f, paintTitle)
             val periodPaint = Paint(paintSectionTitle).apply {
                 color = Color.parseColor("#047857")
                 textSize = 10.5f
                 textAlign = Paint.Align.RIGHT
             }
-            canvas.drawText("PERIODO: $periodTitle", MARGIN_X + CONTENT_WIDTH, cursorY + 17f, periodPaint)
+            canvas.drawText(periodTitle, MARGIN_X + CONTENT_WIDTH, cursorY + 12f, periodPaint)
+            val rightMeta = Paint(paintSubtitle).apply { textAlign = Paint.Align.RIGHT }
+            canvas.drawText(generatedAtStr, MARGIN_X + CONTENT_WIDTH, cursorY + 23f, rightMeta)
 
-            cursorY += 16f
-            canvas.drawText(
-                "Estado Financiero Detallado para Impresión y Resguardo Físico",
-                MARGIN_X,
-                cursorY + 8f,
-                paintSubtitle
-            )
-            cursorY += 16f
+            cursorY += 28f
 
             // Hairline divider
             paintStroke.color = Color.parseColor("#CBD5E1")
@@ -765,8 +753,9 @@ object MonthlyReportPdfGenerator {
             cursorY += boxHeight + 12f
         }
 
-        fun drawSectionHeader(title: String, subtitle: String, accentColor: Int, bgColor: Int) {
-            val headerHeight = 26f
+        fun drawSectionHeader(title: String, subtitle: String = "", accentColor: Int, bgColor: Int) {
+            val hasSubtitle = subtitle.isNotBlank()
+            val headerHeight = if (hasSubtitle) 26f else 19f
             // Reserve enough space for section header + table header + at least 1 row
             ensureSpace(headerHeight + 38f, repeatHeader = false)
             val rect = RectF(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY + headerHeight)
@@ -777,8 +766,12 @@ object MonthlyReportPdfGenerator {
             canvas.drawRect(MARGIN_X, cursorY, MARGIN_X + 3.5f, cursorY + headerHeight, paintBg)
 
             paintSectionTitle.color = accentColor
-            canvas.drawText(title, MARGIN_X + 9f, cursorY + 11.5f, paintSectionTitle)
-            canvas.drawText(ellipsize(subtitle, paintSectionSub, CONTENT_WIDTH - 16f), MARGIN_X + 9f, cursorY + 21.5f, paintSectionSub)
+            if (hasSubtitle) {
+                canvas.drawText(title, MARGIN_X + 9f, cursorY + 11.5f, paintSectionTitle)
+                canvas.drawText(ellipsize(subtitle, paintSectionSub, CONTENT_WIDTH - 16f), MARGIN_X + 9f, cursorY + 21.5f, paintSectionSub)
+            } else {
+                canvas.drawText(title, MARGIN_X + 9f, cursorY + 12.8f, paintSectionTitle)
+            }
             cursorY += headerHeight + 4f
         }
 
@@ -893,25 +886,6 @@ object MonthlyReportPdfGenerator {
             cursorY += h
         }
 
-        fun drawArchiveSignatureBlock(generatedAtStr: String) {
-            ensureSpace(56f, repeatHeader = false)
-            cursorY += 10f
-            paintStroke.color = Color.parseColor("#CBD5E1")
-            canvas.drawLine(MARGIN_X, cursorY, MARGIN_X + CONTENT_WIDTH, cursorY, paintStroke)
-            cursorY += 16f
-
-            val labelP = Paint(paintSubtitle).apply { textSize = 7.8f }
-            canvas.drawText("Revisado / Resguardado por: _____________________________________", MARGIN_X, cursorY + 10f, labelP)
-            canvas.drawText("Fecha de archivo: ______ / ______ / ________", MARGIN_X + 335f, cursorY + 10f, labelP)
-            cursorY += 22f
-            canvas.drawText(
-                "Documento generado automáticamente el $generatedAtStr para control contable y archivo físico.",
-                MARGIN_X,
-                cursorY + 6f,
-                paintFooter
-            )
-        }
-
         fun finishLastPage() {
             currentPage?.let { page ->
                 drawPageFooter()
@@ -953,7 +927,7 @@ object MonthlyReportPdfGenerator {
                 textAlign = Paint.Align.RIGHT
                 textSize = 7.8f
             }
-            canvas.drawText("REPORTE FINANCIERO — $periodTitle (Continuación)", MARGIN_X, cursorY + 4f, pLeft)
+            canvas.drawText(periodTitle, MARGIN_X, cursorY + 4f, pLeft)
             canvas.drawText("Página $totalPages", MARGIN_X + CONTENT_WIDTH, cursorY + 4f, pRight)
             cursorY += 9f
             paintStroke.color = Color.parseColor("#CBD5E1")
@@ -967,13 +941,11 @@ object MonthlyReportPdfGenerator {
             canvas.drawLine(MARGIN_X, footerY - 10f, MARGIN_X + CONTENT_WIDTH, footerY - 10f, paintStroke)
 
             val pLeft = Paint(paintFooter).apply { textAlign = Paint.Align.LEFT }
-            val pCenter = Paint(paintFooter).apply { textAlign = Paint.Align.CENTER }
             val pRight = Paint(paintFooter).apply {
                 textAlign = Paint.Align.RIGHT
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            canvas.drawText("Reporte Financiero • $periodTitle", MARGIN_X, footerY, pLeft)
-            canvas.drawText("Generado: $generatedAtStr", PAGE_WIDTH / 2f, footerY, pCenter)
+            canvas.drawText(periodTitle, MARGIN_X, footerY, pLeft)
             canvas.drawText("Página $totalPages", MARGIN_X + CONTENT_WIDTH, footerY, pRight)
         }
 

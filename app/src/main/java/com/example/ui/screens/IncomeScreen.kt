@@ -54,13 +54,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.model.EmployeeRecord
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.PaymentPlan
 import com.example.data.model.TransactionType
 import com.example.ui.components.ExpandableWeekLedgerCard
 import com.example.ui.components.MonthlyIncomeChart
-import com.example.ui.components.PosSalesReceiptDialog
 import com.example.ui.components.groupTransactionsByDayOfWeek
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
@@ -76,7 +74,6 @@ fun IncomeScreen(
     onDeleteTransaction: (LedgerTransaction) -> Unit,
     onSelectTransaction: (LedgerTransaction) -> Unit = {},
     onOpenProduction: () -> Unit = {},
-    employees: List<EmployeeRecord> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     // Track manual expand/collapse overrides per week key; current week is expanded by default, past weeks collapsed
@@ -85,7 +82,6 @@ fun IncomeScreen(
     val dayExpandedOverrides = remember { mutableStateMapOf<Long, Boolean>() }
     // Charts are toggleable via a control; default state is hidden (false)
     var showChart by rememberSaveable { mutableStateOf(false) }
-    var receiptTransaction by remember { mutableStateOf<LedgerTransaction?>(null) }
     val todayStartMillis = remember { PaymentPlan.startOfDayMillis(System.currentTimeMillis()) }
 
     LazyColumn(
@@ -236,22 +232,11 @@ fun IncomeScreen(
                         },
                         onMarkAsPaid = onMarkAsPaid,
                         onDeleteTransaction = onDeleteTransaction,
-                        onSelectTransaction = onSelectTransaction,
-                        onSendPosReceipt = { tx -> receiptTransaction = tx }
+                        onSelectTransaction = onSelectTransaction
                     )
                 }
             }
         }
-    }
-
-    receiptTransaction?.let { targetTx ->
-        PosSalesReceiptDialog(
-            transaction = targetTx,
-            pointsOfSale = data.pointsOfSale,
-            expenseTransactions = data.expenseTransactions,
-            employees = employees,
-            onDismiss = { receiptTransaction = null }
-        )
     }
 }
 

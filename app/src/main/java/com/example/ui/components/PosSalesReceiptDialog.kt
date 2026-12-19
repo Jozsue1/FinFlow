@@ -179,7 +179,7 @@ fun PosSalesReceiptDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${payload.posName} • Ticket Ultra HD (1600px)",
+                            text = payload.posName,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -354,7 +354,7 @@ fun PosSalesReceiptDialog(
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(32.dp))
                                     Text(
-                                        text = "Generando ticket Ultra HD...",
+                                        text = "Generando comprobante...",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFF334155)
                                     )
