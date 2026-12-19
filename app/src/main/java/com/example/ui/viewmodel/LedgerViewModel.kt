@@ -2881,6 +2881,19 @@ class LedgerViewModel(
     ) {
         val (year, week) = LedgerTransaction.computeYearAndWeek(dateMillis)
         val txId = UUID.randomUUID().toString()
+        val trimmedCategory = category.trim()
+        val trimmedReason = reason.trim()
+        val trimmedDetails = details.trim()
+        val effectiveCategory = if (
+            type == TransactionType.EXPENSE &&
+            (trimmedCategory.isBlank() ||
+                normalizePatternText(trimmedCategory) in GENERIC_EXPENSE_CATEGORIES) &&
+            isPayrollText("$trimmedCategory $trimmedReason $trimmedDetails")
+        ) {
+            "Nómina"
+        } else {
+            trimmedCategory
+        }
         val tx = LedgerTransaction(
             id = txId,
             userId = currentUserId,
@@ -2888,13 +2901,13 @@ class LedgerViewModel(
             dateMillis = dateMillis,
             year = year,
             weekOfYear = week,
-            category = category.trim(),
+            category = effectiveCategory,
             categoryType = CategoryType.CUSTOM.name,
             amount = amount.coerceAtLeast(0.0),
             grossAmount = amount.coerceAtLeast(0.0),
             paymentStatus = paymentStatus.name,
-            reason = reason.trim(),
-            details = details.trim()
+            reason = trimmedReason,
+            details = trimmedDetails
         )
         _optimisticallyUpsertedTxs.update { it + (txId to tx) }
         refreshDashboardStateImmediate(deferPatternsToBackground = true)
@@ -4130,8 +4143,16 @@ class LedgerViewModel(
             targetAccountName = resolvedAccountName
         )
         val updatedPlan = planUi.plan.copy(paidAmount = newTotalPaid, status = nextStatus)
+        val payrollExpenseTx = buildDirectPaidPayrollExpenseIfNeeded(
+            plan = planUi.plan,
+            contribution = optContrib,
+            status = effectiveStatus
+        )
         _optimisticallyUpsertedContributions.update { it + (contribId to optContrib) }
         _optimisticallyUpsertedPlans.update { it + (planUi.plan.id to updatedPlan) }
+        if (payrollExpenseTx != null) {
+            _optimisticallyUpsertedTxs.update { it + (payrollExpenseTx.id to payrollExpenseTx) }
+        }
         refreshDashboardStateImmediate()
         postBanner(
             if (effectiveStatus == ContributionStatus.EN_CAJA) {
@@ -4156,13 +4177,60 @@ class LedgerViewModel(
             if (result.isSuccess) {
                 commitAndReleaseTempContributions(upserted = mapOf(contribId to optContrib))
                 commitAndReleaseTempPlans(upserted = mapOf(planUi.plan.id to updatedPlan))
+                if (payrollExpenseTx != null) {
+                    val txRes = repository.addTransactionWithSync(payrollExpenseTx)
+                    if (txRes.isSuccess) {
+                        commitAndReleaseTempTransactions(upserted = mapOf(payrollExpenseTx.id to payrollExpenseTx))
+                    } else {
+                        _optimisticallyUpsertedTxs.update { it - payrollExpenseTx.id }
+                        refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                    }
+                }
             } else {
                 _optimisticallyUpsertedContributions.update { it - contribId }
                 _optimisticallyUpsertedPlans.update { it - planUi.plan.id }
+                if (payrollExpenseTx != null) {
+                    _optimisticallyUpsertedTxs.update { it - payrollExpenseTx.id }
+                }
                 refreshDashboardStateImmediate()
                 postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al aplicar el aporte")
             }
         }
+    }
+
+    private fun buildDirectPaidPayrollExpenseIfNeeded(
+        plan: PaymentPlan,
+        contribution: PaymentContribution,
+        status: ContributionStatus
+    ): LedgerTransaction? {
+        if (status != ContributionStatus.PAGADO) return null
+        if (contribution.id.isBlank() || contribution.amount <= 0.009) return null
+        if (!PaymentPlan.isDirectPayPlanName("${plan.name} ${plan.displayLabel}")) return null
+        val syncedTxId = "tx_pay_${contribution.id}"
+        val currentData = (_dashboardState.value as? UiState.Success)?.data
+            ?: cachedDashboardByUser[currentUserId]
+        val alreadyExists = currentData?.allTransactions?.any { it.id == syncedTxId } == true ||
+            _optimisticallyUpsertedTxs.value.containsKey(syncedTxId)
+        if (alreadyExists) return null
+        val (txY, txW) = LedgerTransaction.computeYearAndWeek(contribution.dateMillis)
+        val cleanConcept = PaymentContribution.cleanStatusMarkers(contribution.note)
+            .ifBlank { "Pago de ${plan.displayLabel.ifBlank { plan.name }}" }
+        return LedgerTransaction(
+            id = syncedTxId,
+            userId = currentUserId,
+            type = TransactionType.EXPENSE.name,
+            dateMillis = contribution.dateMillis,
+            year = txY,
+            weekOfYear = txW,
+            category = "Nómina",
+            categoryType = CategoryType.CUSTOM.name,
+            amount = contribution.amount.coerceAtLeast(0.0),
+            grossAmount = contribution.amount.coerceAtLeast(0.0),
+            linkedExpenseReason = plan.id,
+            paymentStatus = PaymentStatus.PAID.name,
+            reason = cleanConcept.take(200),
+            details = plan.displayLabel.ifBlank { plan.name }.take(500)
+        )
     }
 
     fun deliverEnCajaContributions(planUi: PaymentPlanUiModel) {
@@ -4177,8 +4245,18 @@ class LedgerViewModel(
         }
         val totalDelivered = enCajaContribs.sumOf { it.amount }
         val optimisticMap = updatedContribs.associateBy { it.id }
+        val payrollExpensesToSync = updatedContribs.mapNotNull { contrib ->
+            buildDirectPaidPayrollExpenseIfNeeded(
+                plan = planUi.plan,
+                contribution = contrib,
+                status = ContributionStatus.PAGADO
+            )
+        }
 
         _optimisticallyUpsertedContributions.update { it + optimisticMap }
+        if (payrollExpensesToSync.isNotEmpty()) {
+            _optimisticallyUpsertedTxs.update { it + payrollExpensesToSync.associateBy { tx -> tx.id } }
+        }
         refreshDashboardStateImmediate()
         postBanner(
             "¡Pago entregado! $${formatAmount(totalDelivered)} marcado como pagado en ${planUi.plan.displayLabel}"
@@ -4188,8 +4266,20 @@ class LedgerViewModel(
             val result = repository.markContributionsAsPaidBatch(updatedContribs)
             if (result.isSuccess) {
                 commitAndReleaseTempContributions(upserted = optimisticMap)
+                payrollExpensesToSync.forEach { tx ->
+                    val txRes = repository.addTransactionWithSync(tx)
+                    if (txRes.isSuccess) {
+                        commitAndReleaseTempTransactions(upserted = mapOf(tx.id to tx))
+                    } else {
+                        _optimisticallyUpsertedTxs.update { it - tx.id }
+                        refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                    }
+                }
             } else {
                 _optimisticallyUpsertedContributions.update { it - optimisticMap.keys }
+                if (payrollExpensesToSync.isNotEmpty()) {
+                    _optimisticallyUpsertedTxs.update { it - payrollExpensesToSync.map { tx -> tx.id }.toSet() }
+                }
                 refreshDashboardStateImmediate()
                 postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al entregar el pago")
             }
@@ -4269,8 +4359,18 @@ class LedgerViewModel(
         }
 
         val totalApplied = syncSpecs.sumOf { it.contribution.amount }
+        val batchPayrollTxs = syncSpecs.mapNotNull { spec ->
+            buildDirectPaidPayrollExpenseIfNeeded(
+                plan = spec.originalPlan,
+                contribution = spec.contribution,
+                status = spec.effectiveStatus
+            )?.let { spec.contribution.id to it }
+        }.toMap()
         _optimisticallyUpsertedContributions.update { it + batchContribs }
         _optimisticallyUpsertedPlans.update { it + batchPlans }
+        if (batchPayrollTxs.isNotEmpty()) {
+            _optimisticallyUpsertedTxs.update { it + batchPayrollTxs.values.associateBy { tx -> tx.id } }
+        }
         refreshDashboardStateImmediate()
         postBanner(
             "¡Aportes guardados en ${syncSpecs.size} tarjeta${if (syncSpecs.size == 1) "" else "s"} por $${formatAmount(totalApplied)}!"
@@ -4289,12 +4389,25 @@ class LedgerViewModel(
                     contributionId = spec.contribution.id,
                     contributionStatus = spec.effectiveStatus
                 )
+                val syncedPayrollTx = batchPayrollTxs[spec.contribution.id]
                 if (result.isSuccess) {
                     commitAndReleaseTempContributions(upserted = mapOf(spec.contribution.id to spec.contribution))
                     commitAndReleaseTempPlans(upserted = mapOf(spec.updatedPlan.id to spec.updatedPlan))
+                    if (syncedPayrollTx != null) {
+                        val txRes = repository.addTransactionWithSync(syncedPayrollTx)
+                        if (txRes.isSuccess) {
+                            commitAndReleaseTempTransactions(upserted = mapOf(syncedPayrollTx.id to syncedPayrollTx))
+                        } else {
+                            _optimisticallyUpsertedTxs.update { it - syncedPayrollTx.id }
+                            refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                        }
+                    }
                 } else {
                     _optimisticallyUpsertedContributions.update { it - spec.contribution.id }
                     _optimisticallyUpsertedPlans.update { it - spec.updatedPlan.id }
+                    if (syncedPayrollTx != null) {
+                        _optimisticallyUpsertedTxs.update { it - syncedPayrollTx.id }
+                    }
                     refreshDashboardStateImmediate()
                     postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al guardar uno de los aportes")
                 }
@@ -4343,8 +4456,16 @@ class LedgerViewModel(
             targetAccountName = resolvedAccountName
         )
         val updatedPlan = planUi.plan.copy(paidAmount = newTotalPaid, status = nextStatus)
+        val payrollExpenseTx = buildDirectPaidPayrollExpenseIfNeeded(
+            plan = planUi.plan,
+            contribution = optContrib,
+            status = effectiveStatus
+        )
         _optimisticallyUpsertedContributions.update { it + (contribId to optContrib) }
         _optimisticallyUpsertedPlans.update { it + (planUi.plan.id to updatedPlan) }
+        if (payrollExpenseTx != null) {
+            _optimisticallyUpsertedTxs.update { it + (payrollExpenseTx.id to payrollExpenseTx) }
+        }
         refreshDashboardStateImmediate()
         val destinationSuffix = if (effectiveStatus == ContributionStatus.EN_CAJA) {
             "En caja • $resolvedAccountName"
@@ -4368,9 +4489,21 @@ class LedgerViewModel(
             if (result.isSuccess) {
                 commitAndReleaseTempContributions(upserted = mapOf(contribId to optContrib))
                 commitAndReleaseTempPlans(upserted = mapOf(planUi.plan.id to updatedPlan))
+                if (payrollExpenseTx != null) {
+                    val txRes = repository.addTransactionWithSync(payrollExpenseTx)
+                    if (txRes.isSuccess) {
+                        commitAndReleaseTempTransactions(upserted = mapOf(payrollExpenseTx.id to payrollExpenseTx))
+                    } else {
+                        _optimisticallyUpsertedTxs.update { it - payrollExpenseTx.id }
+                        refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                    }
+                }
             } else {
                 _optimisticallyUpsertedContributions.update { it - contribId }
                 _optimisticallyUpsertedPlans.update { it - planUi.plan.id }
+                if (payrollExpenseTx != null) {
+                    _optimisticallyUpsertedTxs.update { it - payrollExpenseTx.id }
+                }
                 refreshDashboardStateImmediate()
                 postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al guardar el aporte")
             }
@@ -6336,6 +6469,86 @@ class LedgerViewModel(
                 NORMALIZE_PATTERN_CACHE[input] = computed
             }
             return computed
+        }
+
+        private val GENERIC_EXPENSE_CATEGORIES = setOf(
+            "general", "gasto", "gastos", "gastos generales", "operacion", "otros", "otros gastos", "inversion", "investment"
+        )
+
+        private val PAYROLL_STRONG_KEYWORDS = listOf(
+            "nomina",
+            "nominas",
+            "pago nomina",
+            "pago de nomina",
+            "adelanto de nomina",
+            "adelanto nomina",
+            "liquidacion de nomina",
+            "liquidacion nomina",
+            "sueldo",
+            "sueldos",
+            "salario",
+            "salarios",
+            "raya",
+            "rayas",
+            "quincena",
+            "aguinaldo",
+            "finiquito",
+            "jornal",
+            "pago empleado",
+            "pago a empleado",
+            "pago trabajador",
+            "pago a trabajador",
+            "pago personal"
+        )
+
+        private val PAYROLL_PREFIX_KEYWORDS = listOf(
+            "adelanto:",
+            "adelanto ",
+            "liquidacion:",
+            "liquidacion ",
+            "pago nomina:",
+            "pago de nomina:"
+        )
+
+        fun isPayrollText(rawText: String): Boolean {
+            if (rawText.isBlank()) return false
+            val norm = normalizePatternText(rawText)
+            if (norm.isBlank()) return false
+            if (PAYROLL_PREFIX_KEYWORDS.any { norm.startsWith(it) }) return true
+            val words = SEARCH_WORD_REGEX.findAll(norm).map { it.value }.toSet()
+            return PAYROLL_STRONG_KEYWORDS.any { kw ->
+                if (' ' in kw) {
+                    norm.contains(kw)
+                } else {
+                    kw in words
+                }
+            }
+        }
+
+        fun isPayrollTransaction(
+            tx: LedgerTransaction,
+            payrollPlanIds: Set<String> = emptySet()
+        ): Boolean {
+            if (tx.id.startsWith("tx_pay_", ignoreCase = true)) return true
+            if (tx.linkedExpenseReason.startsWith("auto_payroll_", ignoreCase = true)) return true
+            if (tx.linkedExpenseReason.isNotBlank() && tx.linkedExpenseReason in payrollPlanIds) return true
+            return isPayrollText(tx.category) ||
+                isPayrollText(tx.reason) ||
+                isPayrollText(tx.productName) ||
+                isPayrollText(tx.details)
+        }
+
+        fun resolveDisplayExpenseCategory(
+            tx: LedgerTransaction,
+            payrollPlanIds: Set<String> = emptySet()
+        ): String {
+            return when {
+                isPayrollTransaction(tx, payrollPlanIds) -> "Nómina"
+                tx.categoryType == CategoryType.INVESTMENT.name ||
+                    tx.category.equals("Inversión", ignoreCase = true) ||
+                    tx.category.equals("Inversion", ignoreCase = true) -> "Inversión"
+                else -> tx.category.trim().ifBlank { "Otros Gastos" }
+            }
         }
 
         /**

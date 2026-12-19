@@ -11,6 +11,7 @@ import com.example.data.model.CategoryType
 import com.example.data.model.ContributionStatus
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.PaymentContribution
+import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PayrollRecord
 import com.example.ui.viewmodel.FinancialAccountUiModel
@@ -66,6 +67,28 @@ object MonthlyReportPdfGenerator {
         val planLabel: String,
         val contribution: PaymentContribution,
         val status: ContributionStatus
+    )
+
+    private data class UnifiedExpenseRow(
+        val id: String,
+        val dateMillis: Long,
+        val category: String,
+        val concept: String,
+        val isPending: Boolean,
+        val amount: Double,
+        val isPayroll: Boolean,
+        val isCostOfGoods: Boolean,
+        val sourceLabel: String,
+        val linkedReceiptId: String? = null
+    )
+
+    private data class UnifiedPayrollEntry(
+        val dateMillis: Long,
+        val dateWeek: String,
+        val employeeOrConcept: String,
+        val daysOrOrigin: String,
+        val extraInfo: String,
+        val amount: Double
     )
 
     private data class ColumnSpec(
@@ -184,41 +207,206 @@ object MonthlyReportPdfGenerator {
         val totalIncomes = sortedIncomes.sumOf { it.amount }
         val totalGorditasSold = sortedIncomes.sumOf { it.gorditasSold }
 
-        fun isCostOfGoodsExpense(tx: LedgerTransaction): Boolean {
+        val payrollPlanIds = payload.allPaymentPlans
+            .filter { PaymentPlan.isDirectPayPlanName("${it.plan.name} ${it.plan.displayLabel}") }
+            .mapTo(HashSet()) { it.plan.id }
+
+        fun isCostOfGoodsExpense(tx: LedgerTransaction, isPayroll: Boolean): Boolean {
+            if (isPayroll) return false
             return tx.categoryType == CategoryType.INVESTMENT.name ||
                 tx.category.equals("Inversión", ignoreCase = true) ||
+                tx.category.equals("Inversion", ignoreCase = true) ||
                 tx.category.equals("Investment", ignoreCase = true) ||
                 tx.productName.isNotBlank()
         }
 
-        val costOfGoodsExpenses = sortedExpenses.filter { isCostOfGoodsExpense(it) }
-        val operatingExpenses = sortedExpenses.filterNot { isCostOfGoodsExpense(it) }
+        fun buildExpenseConcept(tx: LedgerTransaction): String {
+            return buildList {
+                if (tx.productName.isNotBlank()) {
+                    val qtyStr = if (tx.productQuantity > 0.0) {
+                        val unitEs = translateUnitToSpanish(tx.productUnit)
+                        val qtyFmt = if (tx.productQuantity % 1.0 == 0.0) {
+                            tx.productQuantity.toLong().toString()
+                        } else {
+                            String.format(Locale.US, "%.2f", tx.productQuantity)
+                        }
+                        "${tx.productName} ($qtyFmt $unitEs)"
+                    } else {
+                        tx.productName
+                    }
+                    add(qtyStr)
+                }
+                if (tx.reason.isNotBlank()) add(cleanWhatsAppMarker(tx.reason).trim())
+                if (tx.details.isNotBlank()) add(translateUnitsInText(cleanWhatsAppMarker(tx.details).trim()))
+            }.filter { it.isNotBlank() }.distinct().joinToString(" | ").ifBlank { tx.category.ifBlank { "Gasto" } }
+        }
+
+        val ledgerExpenseRows = sortedExpenses.map { tx ->
+            val isPayroll = LedgerViewModel.isPayrollTransaction(tx, payrollPlanIds)
+            val isCog = isCostOfGoodsExpense(tx, isPayroll)
+            val canonicalCategory = LedgerViewModel.resolveDisplayExpenseCategory(tx, payrollPlanIds)
+            val matchedReceiptId = if (tx.id.startsWith("tx_pay_liq_")) {
+                tx.id.removePrefix("tx_pay_liq_")
+            } else {
+                null
+            }
+            UnifiedExpenseRow(
+                id = tx.id,
+                dateMillis = tx.dateMillis,
+                category = canonicalCategory,
+                concept = buildExpenseConcept(tx),
+                isPending = tx.paymentStatus == PaymentStatus.PENDING.name,
+                amount = tx.amount,
+                isPayroll = isPayroll,
+                isCostOfGoods = isCog,
+                sourceLabel = if (isPayroll) "Gastos (Nómina)" else "Gastos",
+                linkedReceiptId = matchedReceiptId
+            )
+        }
+
+        val payrollLedgerRows = ledgerExpenseRows.filter { it.isPayroll }
+
+        // Formal Payroll Receipts not already mirrored as a LedgerTransaction in Gastos
+        val unloggedPayrollReceiptRows = periodPayrolls.mapNotNull { rec ->
+            if (rec.netPay <= 0.009) return@mapNotNull null
+            val recTs = rec.paidAtMillis.takeIf { it > 0L } ?: rec.periodEndMillis
+            val alreadyInLedger = payrollLedgerRows.any { row ->
+                row.id == "tx_pay_liq_${rec.id}" ||
+                    row.linkedReceiptId == rec.id ||
+                    (PaymentPlan.isSameCalendarDay(row.dateMillis, recTs) &&
+                        abs(row.amount - rec.netPay) <= 0.50 &&
+                        (rec.employeeName.isBlank() || row.concept.contains(rec.employeeName, ignoreCase = true)))
+            }
+            if (alreadyInLedger) return@mapNotNull null
+            val roleSuffix = if (rec.employeeRole.isNotBlank()) " (${rec.employeeRole})" else ""
+            val weekSuffix = if (rec.weekOfYear in 1L..53L) " • Sem ${rec.weekOfYear}" else ""
+            UnifiedExpenseRow(
+                id = "receipt_${rec.id}",
+                dateMillis = recTs,
+                category = "Nómina",
+                concept = "Pago nómina: ${rec.employeeName.ifBlank { "Empleado" }}$roleSuffix$weekSuffix",
+                isPending = false,
+                amount = rec.netPay,
+                isPayroll = true,
+                isCostOfGoods = false,
+                sourceLabel = "Recibo Nómina",
+                linkedReceiptId = rec.id
+            )
+        }
+
+        // Paid contributions on Payroll Plans not already mirrored in Gastos or Payroll Receipts
+        val unloggedPayrollContribRows = periodContributions.mapNotNull { row ->
+            val c = row.contribution
+            if (row.status != ContributionStatus.PAGADO || c.amount <= 0.009) return@mapNotNull null
+            val isPayrollPlan = c.planId in payrollPlanIds || PaymentPlan.isDirectPayPlanName(row.planLabel)
+            if (!isPayrollPlan) return@mapNotNull null
+            if (c.id.startsWith("liq_")) return@mapNotNull null
+            val cleanNote = PaymentContribution.cleanStatusMarkers(c.note)
+                .ifBlank { "Pago de ${row.planLabel}" }
+            val alreadyInLedger = payrollLedgerRows.any { exp ->
+                exp.id == "tx_pay_${c.id}" ||
+                    (PaymentPlan.isSameCalendarDay(exp.dateMillis, c.dateMillis) &&
+                        abs(exp.amount - c.amount) <= 0.50)
+            }
+            if (alreadyInLedger) return@mapNotNull null
+            val alreadyInReceipts = periodPayrolls.any { rec ->
+                val recTs = rec.paidAtMillis.takeIf { it > 0L } ?: rec.periodEndMillis
+                PaymentPlan.isSameCalendarDay(recTs, c.dateMillis) &&
+                    abs(rec.netPay - c.amount) <= 0.50 &&
+                    (rec.employeeName.isBlank() || cleanNote.contains(rec.employeeName, ignoreCase = true))
+            }
+            if (alreadyInReceipts) return@mapNotNull null
+            UnifiedExpenseRow(
+                id = "plan_payroll_${c.id}",
+                dateMillis = c.dateMillis,
+                category = "Nómina",
+                concept = "$cleanNote | ${row.planLabel}",
+                isPending = false,
+                amount = c.amount,
+                isPayroll = true,
+                isCostOfGoods = false,
+                sourceLabel = "Plan de Nómina"
+            )
+        }
+
+        val unifiedExpenses = (ledgerExpenseRows + unloggedPayrollReceiptRows + unloggedPayrollContribRows)
+            .sortedBy { it.dateMillis }
+
+        val costOfGoodsExpenses = unifiedExpenses.filter { it.isCostOfGoods }
+        val operatingExpenses = unifiedExpenses.filterNot { it.isCostOfGoods }
 
         val costOfGoodsTotal = costOfGoodsExpenses.sumOf { it.amount }
         val grossProfit = totalIncomes - costOfGoodsTotal
         val grossMarginPct = if (totalIncomes > 0.0) (grossProfit / totalIncomes) * 100.0 else 0.0
 
         val operatingByCat = operatingExpenses
-            .groupBy { it.category.ifBlank { "Gastos Generales" } }
+            .groupBy { it.category }
             .entries
-            .map { (cat, list) -> cat to list.sumOf { it.amount } }
-            .sortedByDescending { it.second }
+            .map { (cat, list) -> Triple(cat, list.size, list.sumOf { it.amount }) }
+            .sortedByDescending { it.third }
 
-        val totalPayrollPaid = periodPayrolls.sumOf { it.netPay }
-        val payrollAlreadyInExpenses = operatingByCat.any { (cat, _) ->
-            cat.contains("nómina", ignoreCase = true) ||
-                cat.contains("nomina", ignoreCase = true) ||
-                cat.contains("sueldo", ignoreCase = true)
-        }
-        val additionalPayrollInPnl = if (totalPayrollPaid > 0.009 && !payrollAlreadyInExpenses) totalPayrollPaid else 0.0
-        val totalOperatingExpenses = operatingExpenses.sumOf { it.amount } + additionalPayrollInPnl
-
-        val totalExpenses = sortedExpenses.sumOf { it.amount }
-        val totalExpensesPaid = sortedExpenses.filter { it.paymentStatus == PaymentStatus.PAID.name }.sumOf { it.amount }
-        val totalExpensesPending = sortedExpenses.filter { it.paymentStatus == PaymentStatus.PENDING.name }.sumOf { it.amount }
+        val totalOperatingExpenses = operatingExpenses.sumOf { it.amount }
+        val totalExpenses = unifiedExpenses.sumOf { it.amount }
+        val totalExpensesPaid = unifiedExpenses.filterNot { it.isPending }.sumOf { it.amount }
+        val totalExpensesPending = unifiedExpenses.filter { it.isPending }.sumOf { it.amount }
+        val totalPayrollPaidAll = unifiedExpenses.filter { it.isPayroll && !it.isPending }.sumOf { it.amount }
+        val totalNonPayrollExpensesPaid = unifiedExpenses.filter { !it.isPayroll && !it.isPending }.sumOf { it.amount }
         val totalEgressPnl = costOfGoodsTotal + totalOperatingExpenses
         val netIncome = totalIncomes - totalEgressPnl
         val netMarginPct = if (totalIncomes > 0.0) (netIncome / totalIncomes) * 100.0 else 0.0
+
+        // Unified Payroll Annex entries (Formal Receipts + Direct/Plan Payroll Payments not duplicated by receipts)
+        val unifiedPayrollEntries = buildList {
+            periodPayrolls.forEach { rec ->
+                val ts = rec.paidAtMillis.takeIf { it > 0L } ?: rec.periodEndMillis
+                val dateWeek = buildString {
+                    if (ts > 0L) append(dateShortFmt.format(Date(ts)))
+                    if (rec.weekOfYear in 1L..53L) {
+                        if (isNotEmpty()) append(" • ")
+                        append("S${rec.weekOfYear}")
+                    }
+                }.ifBlank { "—" }
+                val empLabel = buildString {
+                    append(rec.employeeName.ifBlank { "Empleado" })
+                    if (rec.employeeRole.isNotBlank()) append(" (${rec.employeeRole})")
+                }
+                val daysBase = "${formatDays(rec.daysWorked)}d • ${formatMoney(rec.basePay)}"
+                val bonusDed = "+${formatMoney(rec.bonuses)} / -${formatMoney(rec.deductions)}"
+                add(
+                    UnifiedPayrollEntry(
+                        dateMillis = ts,
+                        dateWeek = dateWeek,
+                        employeeOrConcept = empLabel,
+                        daysOrOrigin = daysBase,
+                        extraInfo = bonusDed,
+                        amount = rec.netPay
+                    )
+                )
+            }
+            (payrollLedgerRows + unloggedPayrollContribRows).forEach { row ->
+                val matchesFormalReceipt = periodPayrolls.any { rec ->
+                    val recTs = rec.paidAtMillis.takeIf { it > 0L } ?: rec.periodEndMillis
+                    row.id == "tx_pay_liq_${rec.id}" ||
+                        row.linkedReceiptId == rec.id ||
+                        (PaymentPlan.isSameCalendarDay(row.dateMillis, recTs) &&
+                            abs(row.amount - rec.netPay) <= 0.50 &&
+                            (rec.employeeName.isBlank() || row.concept.contains(rec.employeeName, ignoreCase = true)))
+                }
+                if (!matchesFormalReceipt) {
+                    add(
+                        UnifiedPayrollEntry(
+                            dateMillis = row.dateMillis,
+                            dateWeek = if (row.dateMillis > 0L) dateShortFmt.format(Date(row.dateMillis)) else "—",
+                            employeeOrConcept = row.concept,
+                            daysOrOrigin = row.sourceLabel,
+                            extraInfo = if (row.isPending) "Pendiente" else "Pagado",
+                            amount = row.amount
+                        )
+                    )
+                }
+            }
+        }.sortedBy { it.dateMillis }
+        val totalPayrollUnified = unifiedPayrollEntries.sumOf { it.amount }
 
         // =====================================================================
         // ACCOUNTING CALCULATIONS — BALANCE GENERAL (SITUACIÓN FINANCIERA)
@@ -249,11 +437,14 @@ object MonthlyReportPdfGenerator {
             .filter { it.paymentStatus != PaymentStatus.PENDING.name }
             .sumOf { it.amount }
         val totalPaidPlansAmount = paidPlansInPeriod.sumOf { maxOf(it.paidAmount, it.plan.totalAmount) }
+        val nonPayrollPaidPlansAmount = paidPlansInPeriod
+            .filter { it.plan.id !in payrollPlanIds }
+            .sumOf { maxOf(it.paidAmount, it.plan.totalAmount) }
         val totalContribsAmount = periodContributions.sumOf { it.contribution.amount }
         val totalContribsEnCaja = periodContributions.filter { it.status == ContributionStatus.EN_CAJA }.sumOf { it.contribution.amount }
         val totalContribsPagado = periodContributions.filter { it.status == ContributionStatus.PAGADO }.sumOf { it.contribution.amount }
 
-        val cashOutflowsPeriod = totalExpensesPaid + totalPaidPlansAmount + additionalPayrollInPnl
+        val cashOutflowsPeriod = totalNonPayrollExpensesPaid + totalPayrollPaidAll + nonPayrollPaidPlansAmount
         val netCashFlowPeriod = cashInflowsPeriod - cashOutflowsPeriod
 
         val liquidityRatioText = when {
@@ -371,14 +562,13 @@ object MonthlyReportPdfGenerator {
                 )
 
                 add(StatementLine("GASTOS DE OPERACIÓN", isSectionHeader = true))
-                if (operatingByCat.isEmpty() && additionalPayrollInPnl <= 0.009) {
+                if (operatingByCat.isEmpty()) {
                     add(StatementLine("Sin gastos operativos en el periodo", 0.0, "0.0%", isIndented = true))
                 } else {
-                    operatingByCat.forEach { (cat, sum) ->
-                        add(StatementLine(cat, -sum, pctOfIncome(-sum), isIndented = true, amountColor = crimson))
-                    }
-                    if (additionalPayrollInPnl > 0.009) {
-                        add(StatementLine("Nómina y Sueldos (${periodPayrolls.size} recibos)", -additionalPayrollInPnl, pctOfIncome(-additionalPayrollInPnl), isIndented = true, amountColor = amberDeep))
+                    operatingByCat.forEach { (cat, count, sum) ->
+                        val label = if (cat == "Nómina") "$cat ($count mov.)" else cat
+                        val rowColor = if (cat == "Nómina") amberDeep else crimson
+                        add(StatementLine(label, -sum, pctOfIncome(-sum), isIndented = true, amountColor = rowColor))
                     }
                 }
                 add(StatementLine("Total Gastos de Operación", -totalOperatingExpenses, pctOfIncome(-totalOperatingExpenses), isSubtotal = true, amountColor = crimson))
@@ -470,12 +660,12 @@ object MonthlyReportPdfGenerator {
 
             val cashFlowLines = buildList {
                 add(BalanceLine("(+) Cobros por Ingresos", cashInflowsPeriod, isIndented = true, amountColor = emerald))
-                add(BalanceLine("(-) Pagos de Insumos y Gastos", -totalExpensesPaid, isIndented = true, amountColor = crimson))
-                if (totalPaidPlansAmount > 0.009) {
-                    add(BalanceLine("(-) Liquidación de Planes / Cuentas", -totalPaidPlansAmount, isIndented = true, amountColor = crimson))
+                add(BalanceLine("(-) Pagos de Insumos y Gastos", -totalNonPayrollExpensesPaid, isIndented = true, amountColor = crimson))
+                if (totalPayrollPaidAll > 0.009) {
+                    add(BalanceLine("(-) Nómina Pagada", -totalPayrollPaidAll, isIndented = true, amountColor = amberDeep))
                 }
-                if (additionalPayrollInPnl > 0.009) {
-                    add(BalanceLine("(-) Nómina Pagada", -additionalPayrollInPnl, isIndented = true, amountColor = amberDeep))
+                if (nonPayrollPaidPlansAmount > 0.009) {
+                    add(BalanceLine("(-) Liquidación de Planes / Cuentas", -nonPayrollPaidPlansAmount, isIndented = true, amountColor = crimson))
                 }
             }
 
@@ -507,8 +697,8 @@ object MonthlyReportPdfGenerator {
                 .entries
                 .map { (cat, list) -> Triple(cat, list.size, list.sumOf { it.amount }) }
                 .sortedByDescending { it.third }
-            val expenseByCat = sortedExpenses
-                .groupBy { it.category.ifBlank { "Otros Gastos" } }
+            val expenseByCat = unifiedExpenses
+                .groupBy { it.category }
                 .entries
                 .map { (cat, list) -> Triple(cat, list.size, list.sumOf { it.amount }) }
                 .sortedByDescending { it.third }
@@ -660,11 +850,11 @@ object MonthlyReportPdfGenerator {
             // -----------------------------------------------------------------
             writer.drawSectionHeader(
                 title = "ANEXO 4. AUXILIAR DE GASTOS Y EGRESOS",
-                subtitle = "${sortedExpenses.size} registros • Pagado: ${formatMoney(totalExpensesPaid)} • Pendiente: ${formatMoney(totalExpensesPending)}",
+                subtitle = "${unifiedExpenses.size} registros • Pagado: ${formatMoney(totalExpensesPaid)} • Pendiente: ${formatMoney(totalExpensesPending)}",
                 accentColor = crimson,
                 bgColor = Color.parseColor("#FEF2F2")
             )
-            if (sortedExpenses.isEmpty()) {
+            if (unifiedExpenses.isEmpty()) {
                 writer.drawEmptyNotice("Sin gastos registrados en este periodo.")
             } else {
                 val expenseCols = listOf(
@@ -675,43 +865,22 @@ object MonthlyReportPdfGenerator {
                     ColumnSpec("Monto", 88f, Paint.Align.RIGHT)
                 )
                 writer.beginTable(expenseCols)
-                sortedExpenses.forEachIndexed { idx, tx ->
-                    val conceptParts = buildList {
-                        if (tx.productName.isNotBlank()) {
-                            val qtyStr = if (tx.productQuantity > 0.0) {
-                                val unitEs = translateUnitToSpanish(tx.productUnit)
-                                val qtyFmt = if (tx.productQuantity % 1.0 == 0.0) {
-                                    tx.productQuantity.toLong().toString()
-                                } else {
-                                    String.format(Locale.US, "%.2f", tx.productQuantity)
-                                }
-                                "${tx.productName} ($qtyFmt $unitEs)"
-                            } else {
-                                tx.productName
-                            }
-                            add(qtyStr)
-                        }
-                        if (tx.reason.isNotBlank()) add(cleanWhatsAppMarker(tx.reason).trim())
-                        if (tx.details.isNotBlank()) add(translateUnitsInText(cleanWhatsAppMarker(tx.details).trim()))
-                    }.filter { it.isNotBlank() }.distinct().joinToString(" | ").ifBlank { tx.category.ifBlank { "Gasto" } }
-
-                    val isPending = tx.paymentStatus == PaymentStatus.PENDING.name
-                    val statusLabel = if (isPending) "Pendiente" else "Pagado"
-
+                unifiedExpenses.forEachIndexed { idx, row ->
+                    val statusLabel = if (row.isPending) "Pendiente" else "Pagado"
                     writer.drawTableRow(
                         cells = listOf(
-                            dateShortFmt.format(Date(tx.dateMillis)),
-                            tx.category.ifBlank { "General" },
-                            conceptParts,
+                            if (row.dateMillis > 0L) dateShortFmt.format(Date(row.dateMillis)) else "—",
+                            row.category,
+                            row.concept,
                             statusLabel,
-                            formatMoney(tx.amount)
+                            formatMoney(row.amount)
                         ),
                         isZebra = idx % 2 == 1,
-                        amountColor = if (isPending) amberDeep else crimson
+                        amountColor = if (row.isPending) amberDeep else crimson
                     )
                 }
                 writer.drawTableTotalRow(
-                    leftLabel = "TOTAL EGRESOS (${sortedExpenses.size} reg. • Pagado: ${formatMoney(totalExpensesPaid)} • Pend: ${formatMoney(totalExpensesPending)})",
+                    leftLabel = "TOTAL EGRESOS (${unifiedExpenses.size} reg. • Pagado: ${formatMoney(totalExpensesPaid)} • Pend: ${formatMoney(totalExpensesPending)})",
                     rightValue = formatMoney(totalExpenses),
                     accentColor = crimson
                 )
@@ -837,57 +1006,41 @@ object MonthlyReportPdfGenerator {
             }
 
             // -----------------------------------------------------------------
-            // ANEXO 7: NÓMINA Y RECIBOS DE EMPLEADOS
+            // ANEXO 7: NÓMINA Y PAGOS A EMPLEADOS
             // -----------------------------------------------------------------
             writer.drawSectionHeader(
-                title = "ANEXO 7. NÓMINA Y RECIBOS DE EMPLEADOS",
-                subtitle = "${periodPayrolls.size} recibos • Total pagado: ${formatMoney(totalPayrollPaid)}",
+                title = "ANEXO 7. NÓMINA Y PAGOS A EMPLEADOS",
+                subtitle = "${unifiedPayrollEntries.size} movimientos • Total nómina: ${formatMoney(totalPayrollUnified)}",
                 accentColor = amberDeep,
                 bgColor = Color.parseColor("#FFFBEB")
             )
-            if (periodPayrolls.isEmpty()) {
-                writer.drawEmptyNotice("Sin recibos de nómina en este periodo.")
+            if (unifiedPayrollEntries.isEmpty()) {
+                writer.drawEmptyNotice("Sin pagos de nómina registrados en este periodo.")
             } else {
                 val payrollCols = listOf(
                     ColumnSpec("Fecha / Sem.", 78f),
-                    ColumnSpec("Empleado (Puesto)", 152f),
-                    ColumnSpec("Días / Base", 104f, Paint.Align.RIGHT),
-                    ColumnSpec("Bonos / Desc.", 130f, Paint.Align.RIGHT),
-                    ColumnSpec("Neto Pagado", 88f, Paint.Align.RIGHT)
+                    ColumnSpec("Empleado / Concepto", 172f),
+                    ColumnSpec("Detalle / Origen", 114f, Paint.Align.RIGHT),
+                    ColumnSpec("Bonos / Estatus", 100f, Paint.Align.RIGHT),
+                    ColumnSpec("Monto", 88f, Paint.Align.RIGHT)
                 )
                 writer.beginTable(payrollCols)
-                periodPayrolls.forEachIndexed { idx, rec ->
-                    val ts = rec.paidAtMillis.takeIf { it > 0L } ?: rec.periodEndMillis
-                    val dateWeek = buildString {
-                        if (ts > 0L) append(dateShortFmt.format(Date(ts)))
-                        if (rec.weekOfYear in 1L..53L) {
-                            if (isNotEmpty()) append(" • ")
-                            append("S${rec.weekOfYear}")
-                        }
-                    }.ifBlank { "—" }
-
-                    val empLabel = buildString {
-                        append(rec.employeeName.ifBlank { "Empleado" })
-                        if (rec.employeeRole.isNotBlank()) append(" (${rec.employeeRole})")
-                    }
-                    val daysBase = "${formatDays(rec.daysWorked)}d • ${formatMoney(rec.basePay)}"
-                    val bonusDed = "+${formatMoney(rec.bonuses)} / -${formatMoney(rec.deductions)}"
-
+                unifiedPayrollEntries.forEachIndexed { idx, entry ->
                     writer.drawTableRow(
                         cells = listOf(
-                            dateWeek,
-                            empLabel,
-                            daysBase,
-                            bonusDed,
-                            formatMoney(rec.netPay)
+                            entry.dateWeek,
+                            entry.employeeOrConcept,
+                            entry.daysOrOrigin,
+                            entry.extraInfo,
+                            formatMoney(entry.amount)
                         ),
                         isZebra = idx % 2 == 1,
                         amountColor = amberDeep
                     )
                 }
                 writer.drawTableTotalRow(
-                    leftLabel = "TOTAL NÓMINA PAGADA (${periodPayrolls.size} recibos)",
-                    rightValue = formatMoney(totalPayrollPaid),
+                    leftLabel = "TOTAL NÓMINA (${unifiedPayrollEntries.size} mov.)",
+                    rightValue = formatMoney(totalPayrollUnified),
                     accentColor = amberDeep
                 )
                 writer.endTable()

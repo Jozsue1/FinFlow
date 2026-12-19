@@ -876,8 +876,13 @@ class WhatsAppCommandProcessor(
     ): Result<String> {
         val (year, week) = LedgerTransaction.computeYearAndWeek(dateMillis)
         val matchedProduct = dashboardData?.let { findInvestmentProduct(concept, it.investmentProducts) }
+        val inferredSmart = inferSmartExpenseCategory(concept, fallbackCategory = null)
         val resolvedCategory = matchedProduct?.category?.trim()?.takeIf { it.isNotBlank() }
-            ?: category.trim().ifBlank { "Inversión" }
+            ?: category.trim().takeIf {
+                it.isNotBlank() && !(inferredSmart == "Nómina" && it.equals("Inversión", ignoreCase = true))
+            }
+            ?: inferredSmart.takeIf { it == "Nómina" }
+            ?: "Inversión"
         val isInvCat = resolvedCategory.equals("Inversión", ignoreCase = true) ||
             resolvedCategory.equals("Investment", ignoreCase = true)
         val prodName = matchedProduct?.name?.takeIf { it.isNotBlank() } ?: concept
@@ -5511,7 +5516,10 @@ class WhatsAppCommandProcessor(
             }
 
             val payrollWords = setOf(
-                "sueldo", "raya", "nomina", "ayudante", "trabajador", "propina", "bono"
+                "sueldo", "sueldos", "salario", "salarios", "raya", "rayas",
+                "nomina", "nominas", "adelanto", "liquidacion", "quincena",
+                "aguinaldo", "finiquito", "jornal", "empleado", "empleados",
+                "ayudante", "trabajador", "trabajadores", "propina", "bono"
             )
             if (tokens.any { it in payrollWords }) {
                 return "Nómina"

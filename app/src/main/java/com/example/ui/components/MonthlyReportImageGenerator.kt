@@ -62,6 +62,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import com.example.data.model.CategoryType
 import com.example.data.model.LedgerTransaction
+import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.ui.theme.FinFlowThemePreset
 import com.example.ui.theme.LocalFinFlowThemePreset
@@ -378,23 +379,16 @@ object MonthlyReportImageGenerator {
             .sortedByDescending { it.totalAmount }
             .take(6)
 
-        // Top Expense Categories (consolidating payroll into "Nómina", up to 6 rows)
+        // Top Expense Categories (consolidating all payroll movements into "Nómina", up to 6 rows)
+        val payrollPlanIds = allPlans
+            .filter { PaymentPlan.isDirectPayPlanName("${it.plan.name} ${it.plan.displayLabel}") }
+            .mapTo(HashSet()) { it.plan.id }
         val topExpenseCategories = payload.expenses
             .groupBy { tx ->
-                val catNorm = LedgerViewModel.normalizePatternText(tx.category)
-                val prodNorm = LedgerViewModel.normalizePatternText(tx.productName)
-                val reasonNorm = LedgerViewModel.normalizePatternText(tx.reason)
-                val isPayroll = listOf(
-                    "nomina", "nominas", "pago nomina", "pago de nomina",
-                    "adelanto de nomina", "adelanto nomina", "sueldo", "sueldos"
-                ).any { kw ->
-                    catNorm == kw || catNorm.startsWith("$kw ") ||
-                        prodNorm == kw || prodNorm.startsWith("$kw ") || prodNorm.startsWith("$kw:") ||
-                        reasonNorm == kw || reasonNorm.startsWith("$kw ") || reasonNorm.startsWith("$kw:") || reasonNorm.startsWith("$kw -")
-                }
-                val isInv = tx.categoryType == CategoryType.INVESTMENT.name ||
+                val isPayroll = LedgerViewModel.isPayrollTransaction(tx, payrollPlanIds)
+                val isInv = !isPayroll && (tx.categoryType == CategoryType.INVESTMENT.name ||
                     tx.category.equals("Inversión", ignoreCase = true) ||
-                    tx.category.equals("Inversion", ignoreCase = true)
+                    tx.category.equals("Inversion", ignoreCase = true))
                 when {
                     isPayroll -> "Nómina"
                     isInv -> "Inversión / Insumos"

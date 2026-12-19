@@ -203,15 +203,20 @@ jobs:
             exit 0
           fi
 
-          BUILD_DATE="$(TZ='America/Mexico_City' date '+%d/%m/%Y %H:%M')"
-          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          escape_html() {
+            printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+          }
+
+          BUILD_DATE="$(TZ='America/Mexico_City' date '+%d/%m/%Y · %H:%M')"
+          RAW_COMMIT_MSG="$(git log -1 --pretty=%s)"
+          SAFE_COMMIT_MSG="$(escape_html "$RAW_COMMIT_MSG")"
           SHORT_SHA="${GITHUB_SHA::7}"
           APK_BYTES="$(stat -c%s FinFlow-latest.apk)"
           APK_MB="$(awk "BEGIN {printf \"%.1f\", ${APK_BYTES}/1048576}")"
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/latest/FinFlow-latest.apk"
 
-          CAPTION="$(printf 'FinFlow actualizado (#%s)\nFecha: %s\nCambio: %s\nCommit: %s | Tamaño: %s MB' \
-            "${GITHUB_RUN_NUMBER}" "${BUILD_DATE}" "${COMMIT_MSG}" "${SHORT_SHA}" "${APK_MB}")"
+          CAPTION="$(printf '<b>FinFlow · Nueva versión disponible</b>\n━━━━━━━━━━━━━━━━━━\n<b>Compilación:</b> #%s\n<b>Fecha:</b> %s\n<b>Cambios:</b> %s\n<b>Archivo:</b> <code>FinFlow-latest.apk</code> (%s MB)\n<b>Versión:</b> <code>%s</code>\n━━━━━━━━━━━━━━━━━━\n<i>Toca el archivo adjunto para actualizar tu aplicación.</i>' \
+            "${GITHUB_RUN_NUMBER}" "${BUILD_DATE}" "${SAFE_COMMIT_MSG}" "${APK_MB}" "${SHORT_SHA}")"
 
           # Límite de la API estándar de Bots de Telegram: 50 MB
           if [ "$APK_BYTES" -le 50000000 ]; then
@@ -220,6 +225,7 @@ jobs:
               "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
               -F "chat_id=${TELEGRAM_CHAT_ID}" \
               -F "document=@FinFlow-latest.apk" \
+              -F "parse_mode=HTML" \
               -F "caption=${CAPTION}"; then
               echo ""
               echo "APK enviado correctamente por Telegram."
@@ -232,11 +238,14 @@ jobs:
             echo "El APK pesa ${APK_MB} MB (> 50 MB); enviando enlace directo del Release por Telegram..."
           fi
 
-          FALLBACK_MSG="$(printf '%s\n\nDescarga directa del APK:\n%s' "${CAPTION}" "${DOWNLOAD_URL}")"
+          FALLBACK_MSG="$(printf '<b>FinFlow · Nueva versión disponible</b>\n━━━━━━━━━━━━━━━━━━\n<b>Compilación:</b> #%s\n<b>Fecha:</b> %s\n<b>Cambios:</b> %s\n<b>Tamaño:</b> %s MB · <b>Versión:</b> <code>%s</code>\n━━━━━━━━━━━━━━━━━━\n<a href="%s">Descargar FinFlow-latest.apk</a>' \
+            "${GITHUB_RUN_NUMBER}" "${BUILD_DATE}" "${SAFE_COMMIT_MSG}" "${APK_MB}" "${SHORT_SHA}" "${DOWNLOAD_URL}")"
 
           curl -sS --fail-with-body -X POST \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "parse_mode=HTML" \
+            --data-urlencode "disable_web_page_preview=true" \
             --data-urlencode "text=${FALLBACK_MSG}"
           echo ""
           echo "Notificación con enlace enviada correctamente por Telegram."

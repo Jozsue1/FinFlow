@@ -900,30 +900,7 @@ private fun SourcesOfIncomeCard(
 }
 
 private fun isPayrollTransaction(tx: LedgerTransaction): Boolean {
-    val catNorm = LedgerViewModel.normalizePatternText(tx.category)
-    val prodNorm = LedgerViewModel.normalizePatternText(tx.productName)
-    val reasonNorm = LedgerViewModel.normalizePatternText(tx.reason)
-    val payrollKeywords = listOf(
-        "nomina",
-        "nominas",
-        "pago nomina",
-        "pago de nomina",
-        "adelanto de nomina",
-        "adelanto nomina",
-        "sueldo",
-        "sueldos"
-    )
-    return payrollKeywords.any { kw ->
-        catNorm == kw ||
-            catNorm.startsWith("$kw ") ||
-            prodNorm == kw ||
-            prodNorm.startsWith("$kw ") ||
-            prodNorm.startsWith("$kw:") ||
-            reasonNorm == kw ||
-            reasonNorm.startsWith("$kw ") ||
-            reasonNorm.startsWith("$kw:") ||
-            reasonNorm.startsWith("$kw -")
-    }
+    return LedgerViewModel.isPayrollTransaction(tx)
 }
 
 @Composable
