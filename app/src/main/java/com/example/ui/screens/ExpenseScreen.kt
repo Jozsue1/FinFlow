@@ -870,6 +870,8 @@ fun ExpenseScreen(
 
     if (showWhatsAppCustomizeDialog && whatsAppDialogExpensesSnapshot.isNotEmpty()) {
         val defaultIncludePriorDebt by AppOperationalPreferences.expenseWhatsAppIncludePriorDebtFlow.collectAsState()
+        val defaultSurplusMemoryEnabled by AppOperationalPreferences.expenseWhatsAppSurplusMemoryEnabledFlow.collectAsState()
+        val savedSurplusAmount by AppOperationalPreferences.expenseWhatsAppSavedSurplusFlow.collectAsState()
         val configuredPhone by AppOperationalPreferences.expenseWhatsAppPhoneFlow.collectAsState()
         val effectiveAllExpenses = remember(data.expenseTransactions, whatsAppDialogPaidIdsSnapshot) {
             if (whatsAppDialogPaidIdsSnapshot.isEmpty()) {
@@ -891,13 +893,21 @@ fun ExpenseScreen(
                 todayIncomeTransactions = data.incomeTransactions,
                 pointsOfSale = data.pointsOfSale,
                 defaultIncludePriorDebt = defaultIncludePriorDebt,
+                defaultApplyPriorSurplus = defaultSurplusMemoryEnabled,
+                savedSurplusAmount = savedSurplusAmount,
                 targetPhone = configuredPhone.ifBlank { AppOperationalPreferences.DEFAULT_EXPENSE_WHATSAPP_PHONE },
+                onClearSavedSurplus = {
+                    AppOperationalPreferences.clearExpenseWhatsAppSavedSurplus(context)
+                },
                 onDismiss = {
                     showWhatsAppCustomizeDialog = false
                     whatsAppDialogExpensesSnapshot = emptyList()
                     whatsAppDialogPaidIdsSnapshot = emptySet()
                 },
-                onSend = { finalMessage, targetPhone ->
+                onSend = { finalMessage, targetPhone, updatedSurplusToSave ->
+                    if (updatedSurplusToSave != null) {
+                        AppOperationalPreferences.setExpenseWhatsAppSavedSurplus(context, updatedSurplusToSave)
+                    }
                     showWhatsAppCustomizeDialog = false
                     whatsAppDialogExpensesSnapshot = emptyList()
                     whatsAppDialogPaidIdsSnapshot = emptySet()
@@ -1332,6 +1342,7 @@ fun buildExpenseSummaryWhatsAppMessage(
     includePriorDebt: Boolean = true,
     saleDeductionAmount: Double = 500.0,
     saleDeductionLabel: String = "venta",
+    priorSurplusAmount: Double = 0.0,
     deductFromPaidOnlyWhenMixed: Boolean = true,
     nowMillis: Long = System.currentTimeMillis()
 ): String {
@@ -1364,18 +1375,41 @@ fun buildExpenseSummaryWhatsAppMessage(
 
     val totalAll = sortedSelected.sumOf { it.amount }
     val safeSaleDeduction = saleDeductionAmount.coerceAtLeast(0.0)
+    val safePriorSurplus = priorSurplusAmount.coerceAtLeast(0.0)
+    val totalCredits = safeSaleDeduction + safePriorSurplus
     val cleanLegend = saleDeductionLabel.trim().ifBlank { "venta" }
 
     fun appendTotalsAndOperation(sb: StringBuilder, baseAmount: Double) {
         sb.appendLine("*Total:* $${formatCompact(baseAmount)}")
         if (safeSaleDeduction > 0.0) {
             sb.appendLine("*Descuento ($cleanLegend):* -$${formatCompact(safeSaleDeduction)}")
-            if (baseAmount >= safeSaleDeduction) {
-                val cashRemainder = baseAmount - safeSaleDeduction
-                sb.appendLine("*Operación:* $${formatCompact(baseAmount)} - $${formatCompact(safeSaleDeduction)} = *$${formatCompact(cashRemainder)}*")
+        }
+        if (safePriorSurplus > 0.0) {
+            sb.appendLine("*Sobrante anterior:* -$${formatCompact(safePriorSurplus)}")
+        }
+        if (totalCredits > 0.0) {
+            if (baseAmount >= totalCredits) {
+                val cashRemainder = baseAmount - totalCredits
+                val expr = when {
+                    safeSaleDeduction > 0.0 && safePriorSurplus > 0.0 ->
+                        "$${formatCompact(baseAmount)} - $${formatCompact(safeSaleDeduction)} - $${formatCompact(safePriorSurplus)}"
+                    safeSaleDeduction > 0.0 ->
+                        "$${formatCompact(baseAmount)} - $${formatCompact(safeSaleDeduction)}"
+                    else ->
+                        "$${formatCompact(baseAmount)} - $${formatCompact(safePriorSurplus)}"
+                }
+                sb.appendLine("*Operación:* $expr = *$${formatCompact(cashRemainder)}*")
             } else {
-                val surplus = safeSaleDeduction - baseAmount
-                sb.appendLine("*Operación:* $${formatCompact(safeSaleDeduction)} - $${formatCompact(baseAmount)} = *$${formatCompact(surplus)}* (sobrante)")
+                val newSurplus = totalCredits - baseAmount
+                val creditExpr = when {
+                    safeSaleDeduction > 0.0 && safePriorSurplus > 0.0 ->
+                        "($${formatCompact(safeSaleDeduction)} + $${formatCompact(safePriorSurplus)})"
+                    safeSaleDeduction > 0.0 ->
+                        "$${formatCompact(safeSaleDeduction)}"
+                    else ->
+                        "$${formatCompact(safePriorSurplus)}"
+                }
+                sb.appendLine("*Operación:* $creditExpr - $${formatCompact(baseAmount)} = *$${formatCompact(newSurplus)}* (sobrante)")
             }
         }
     }
@@ -1418,9 +1452,12 @@ private fun ExpenseWhatsAppCustomizeDialog(
     todayIncomeTransactions: List<LedgerTransaction>,
     pointsOfSale: List<com.example.data.model.PointOfSale>,
     defaultIncludePriorDebt: Boolean,
+    defaultApplyPriorSurplus: Boolean,
+    savedSurplusAmount: Double,
     targetPhone: String,
+    onClearSavedSurplus: () -> Unit,
     onDismiss: () -> Unit,
-    onSend: (message: String, phone: String) -> Unit
+    onSend: (message: String, phone: String, updatedSurplusToSave: Double?) -> Unit
 ) {
     val todayStartMillis = remember { PaymentPlan.startOfDayMillis(System.currentTimeMillis()) }
 
@@ -1466,6 +1503,9 @@ private fun ExpenseWhatsAppCustomizeDialog(
     var includePriorDebt by rememberSaveable(defaultIncludePriorDebt) {
         mutableStateOf(defaultIncludePriorDebt)
     }
+    var applyPriorSurplus by rememberSaveable(defaultApplyPriorSurplus) {
+        mutableStateOf(defaultApplyPriorSurplus)
+    }
     var isManualEditMode by rememberSaveable { mutableStateOf(false) }
     var manualMessageText by remember { mutableStateOf("") }
 
@@ -1495,12 +1535,18 @@ private fun ExpenseWhatsAppCustomizeDialog(
     }
 
     val parsedSaleAmount = saleAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val effectivePriorSurplus = if (applyPriorSurplus) savedSurplusAmount.coerceAtLeast(0.0) else 0.0
+    val scopedTotalAll = remember(scopedExpenses) { scopedExpenses.sumOf { it.amount } }
+    val resultingNextSurplus = ((parsedSaleAmount + effectivePriorSurplus) - scopedTotalAll)
+        .coerceAtLeast(0.0)
+
     val generatedMessage = remember(
         scopedExpenses,
         allExpenseTransactions,
         includePriorDebt,
         parsedSaleAmount,
         saleLegendText,
+        effectivePriorSurplus,
         deductFromPaidOnlyWhenMixed
     ) {
         buildExpenseSummaryWhatsAppMessage(
@@ -1509,6 +1555,7 @@ private fun ExpenseWhatsAppCustomizeDialog(
             includePriorDebt = includePriorDebt,
             saleDeductionAmount = parsedSaleAmount,
             saleDeductionLabel = saleLegendText,
+            priorSurplusAmount = effectivePriorSurplus,
             deductFromPaidOnlyWhenMixed = deductFromPaidOnlyWhenMixed
         )
     }
@@ -1772,6 +1819,115 @@ private fun ExpenseWhatsAppCustomizeDialog(
                     }
                 }
 
+                // Prior Surplus Memory Toggle
+                val hasSavedSurplus = savedSurplusAmount > 0.009
+                val hasResultingSurplus = applyPriorSurplus && resultingNextSurplus > 0.009
+                val surplusHighlightActive = applyPriorSurplus && (hasSavedSurplus || hasResultingSurplus)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (surplusHighlightActive) {
+                        whatsAppGreen.copy(alpha = 0.09f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (surplusHighlightActive) {
+                            whatsAppGreen.copy(alpha = 0.4f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            applyPriorSurplus = !applyPriorSurplus
+                            isManualEditMode = false
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (hasSavedSurplus) {
+                                        "Descontar sobrante anterior"
+                                    } else {
+                                        "Recordar sobrante"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val surplusSubtitle = when {
+                                    hasSavedSurplus && hasResultingSurplus ->
+                                        "Guardado: $${WhatsAppCommandProcessor.formatAmountCompact(savedSurplusAmount)} • Quedará: $${WhatsAppCommandProcessor.formatAmountCompact(resultingNextSurplus)}"
+                                    hasSavedSurplus && applyPriorSurplus ->
+                                        "Guardado: $${WhatsAppCommandProcessor.formatAmountCompact(savedSurplusAmount)} (se descontará al enviar)"
+                                    hasSavedSurplus ->
+                                        "Guardado: $${WhatsAppCommandProcessor.formatAmountCompact(savedSurplusAmount)} (sin aplicar ahora)"
+                                    hasResultingSurplus ->
+                                        "Se guardará sobrante de $${WhatsAppCommandProcessor.formatAmountCompact(resultingNextSurplus)}"
+                                    applyPriorSurplus ->
+                                        "Sin sobrante guardado (recordará si sobra)"
+                                    else ->
+                                        "Sin recordar sobrante en este pago"
+                                }
+                                Text(
+                                    text = surplusSubtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (surplusHighlightActive) {
+                                        whatsAppGreen
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = applyPriorSurplus,
+                                onCheckedChange = {
+                                    applyPriorSurplus = it
+                                    isManualEditMode = false
+                                },
+                                modifier = Modifier.testTag("expense_wa_surplus_memory_switch")
+                            )
+                        }
+
+                        if (hasSavedSurplus) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        onClearSavedSurplus()
+                                        isManualEditMode = false
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("expense_wa_clear_surplus_btn")
+                                ) {
+                                    Text(
+                                        text = "Borrar sobrante guardado",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Preview / Direct Edit Box
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -1864,7 +2020,8 @@ private fun ExpenseWhatsAppCustomizeDialog(
                     Button(
                         onClick = {
                             if (finalMessageToSend.isNotBlank()) {
-                                onSend(finalMessageToSend, targetPhone)
+                                val nextSurplusToSave = if (applyPriorSurplus) resultingNextSurplus else null
+                                onSend(finalMessageToSend, targetPhone, nextSurplusToSave)
                             }
                         },
                         enabled = finalMessageToSend.isNotBlank(),

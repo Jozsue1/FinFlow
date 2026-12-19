@@ -166,6 +166,8 @@ object AppOperationalPreferences {
     private const val KEY_DISMISSED_AUTO_PAYROLL_PLANS = "dismissed_auto_payroll_plan_ids_v1"
     private const val KEY_EXPENSE_WHATSAPP_PHONE = "expense_share_whatsapp_phone_v1"
     private const val KEY_EXPENSE_WHATSAPP_INCLUDE_PRIOR_DEBT = "expense_share_wa_include_prior_debt_v1"
+    private const val KEY_EXPENSE_WHATSAPP_SURPLUS_MEMORY_ENABLED = "expense_share_wa_surplus_memory_enabled_v1"
+    private const val KEY_EXPENSE_WHATSAPP_SAVED_SURPLUS = "expense_share_wa_saved_surplus_v1"
     private const val KEY_VOICE_AUTO_SAVE_ENABLED = "voice_expense_auto_save_enabled_v1"
     private const val KEY_VOICE_TTS_FEEDBACK_ENABLED = "voice_expense_tts_feedback_enabled_v1"
     private const val KEY_VOICE_CAR_MODE_ON_LAUNCH = "voice_expense_car_mode_on_launch_v1"
@@ -189,6 +191,12 @@ object AppOperationalPreferences {
 
     private val _expenseWhatsAppIncludePriorDebtFlow = MutableStateFlow(true)
     val expenseWhatsAppIncludePriorDebtFlow: StateFlow<Boolean> = _expenseWhatsAppIncludePriorDebtFlow.asStateFlow()
+
+    private val _expenseWhatsAppSurplusMemoryEnabledFlow = MutableStateFlow(true)
+    val expenseWhatsAppSurplusMemoryEnabledFlow: StateFlow<Boolean> = _expenseWhatsAppSurplusMemoryEnabledFlow.asStateFlow()
+
+    private val _expenseWhatsAppSavedSurplusFlow = MutableStateFlow(0.0)
+    val expenseWhatsAppSavedSurplusFlow: StateFlow<Double> = _expenseWhatsAppSavedSurplusFlow.asStateFlow()
 
     private val _voiceAutoSaveEnabledFlow = MutableStateFlow(true)
     val voiceAutoSaveEnabledFlow: StateFlow<Boolean> = _voiceAutoSaveEnabledFlow.asStateFlow()
@@ -230,6 +238,22 @@ object AppOperationalPreferences {
 
         _expenseWhatsAppIncludePriorDebtFlow.value =
             prefs.getBoolean(KEY_EXPENSE_WHATSAPP_INCLUDE_PRIOR_DEBT, true)
+
+        _expenseWhatsAppSurplusMemoryEnabledFlow.value =
+            prefs.getBoolean(KEY_EXPENSE_WHATSAPP_SURPLUS_MEMORY_ENABLED, true)
+
+        val rawSavedSurplus = java.lang.Double.longBitsToDouble(
+            prefs.getLong(
+                KEY_EXPENSE_WHATSAPP_SAVED_SURPLUS,
+                java.lang.Double.doubleToRawLongBits(0.0)
+            )
+        )
+        _expenseWhatsAppSavedSurplusFlow.value =
+            if (rawSavedSurplus.isNaN() || rawSavedSurplus.isInfinite() || rawSavedSurplus < 0.01) {
+                0.0
+            } else {
+                kotlin.math.round(rawSavedSurplus * 100.0) / 100.0
+            }
 
         _voiceAutoSaveEnabledFlow.value =
             prefs.getBoolean(KEY_VOICE_AUTO_SAVE_ENABLED, true)
@@ -328,6 +352,49 @@ object AppOperationalPreferences {
         prefs.edit().putBoolean(KEY_EXPENSE_WHATSAPP_INCLUDE_PRIOR_DEBT, enabled).apply()
         _expenseWhatsAppIncludePriorDebtFlow.value = enabled
         loaded = true
+    }
+
+    fun currentExpenseWhatsAppSurplusMemoryEnabled(): Boolean =
+        _expenseWhatsAppSurplusMemoryEnabledFlow.value
+
+    fun isExpenseWhatsAppSurplusMemoryEnabled(context: Context): Boolean {
+        ensureLoaded(context)
+        return _expenseWhatsAppSurplusMemoryEnabledFlow.value
+    }
+
+    fun setExpenseWhatsAppSurplusMemoryEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefsRef = prefs
+        prefs.edit().putBoolean(KEY_EXPENSE_WHATSAPP_SURPLUS_MEMORY_ENABLED, enabled).apply()
+        _expenseWhatsAppSurplusMemoryEnabledFlow.value = enabled
+        loaded = true
+    }
+
+    fun currentExpenseWhatsAppSavedSurplus(): Double =
+        _expenseWhatsAppSavedSurplusFlow.value.takeIf { it >= 0.01 } ?: 0.0
+
+    fun getExpenseWhatsAppSavedSurplus(context: Context): Double {
+        ensureLoaded(context)
+        return currentExpenseWhatsAppSavedSurplus()
+    }
+
+    fun setExpenseWhatsAppSavedSurplus(context: Context, amount: Double) {
+        val clean = if (amount.isNaN() || amount.isInfinite() || amount < 0.01) {
+            0.0
+        } else {
+            kotlin.math.round(amount * 100.0) / 100.0
+        }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefsRef = prefs
+        prefs.edit()
+            .putLong(KEY_EXPENSE_WHATSAPP_SAVED_SURPLUS, java.lang.Double.doubleToRawLongBits(clean))
+            .apply()
+        _expenseWhatsAppSavedSurplusFlow.value = clean
+        loaded = true
+    }
+
+    fun clearExpenseWhatsAppSavedSurplus(context: Context) {
+        setExpenseWhatsAppSavedSurplus(context, 0.0)
     }
 
     fun isAutoPayrollPlanDismissed(planId: String): Boolean {

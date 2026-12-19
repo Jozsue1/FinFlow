@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -171,6 +172,8 @@ fun SettingsScreen(
     val stopwatchConfig by AppOperationalPreferences.stopwatchConfigFlow.collectAsState()
     val expenseWhatsAppPhone by AppOperationalPreferences.expenseWhatsAppPhoneFlow.collectAsState()
     val includePriorDebtInExpenseWhatsApp by AppOperationalPreferences.expenseWhatsAppIncludePriorDebtFlow.collectAsState()
+    val surplusMemoryEnabledInExpenseWhatsApp by AppOperationalPreferences.expenseWhatsAppSurplusMemoryEnabledFlow.collectAsState()
+    val savedSurplusInExpenseWhatsApp by AppOperationalPreferences.expenseWhatsAppSavedSurplusFlow.collectAsState()
     val voiceAutoSaveEnabled by AppOperationalPreferences.voiceAutoSaveEnabledFlow.collectAsState()
     val voiceTtsFeedbackEnabled by AppOperationalPreferences.voiceTtsFeedbackEnabledFlow.collectAsState()
     val voiceCarModeOnLaunchEnabled by AppOperationalPreferences.voiceCarModeOnLaunchFlow.collectAsState()
@@ -399,11 +402,19 @@ fun SettingsScreen(
             ExpenseWhatsAppConfigurationCard(
                 phone = expenseWhatsAppPhone,
                 includePriorDebt = includePriorDebtInExpenseWhatsApp,
+                surplusMemoryEnabled = surplusMemoryEnabledInExpenseWhatsApp,
+                savedSurplusAmount = savedSurplusInExpenseWhatsApp,
                 onSavePhone = { newPhone ->
                     AppOperationalPreferences.setExpenseWhatsAppPhone(context, newPhone)
                 },
                 onToggleIncludePriorDebt = { enabled ->
                     AppOperationalPreferences.setExpenseWhatsAppIncludePriorDebtEnabled(context, enabled)
+                },
+                onToggleSurplusMemory = { enabled ->
+                    AppOperationalPreferences.setExpenseWhatsAppSurplusMemoryEnabled(context, enabled)
+                },
+                onClearSavedSurplus = {
+                    AppOperationalPreferences.clearExpenseWhatsAppSavedSurplus(context)
                 }
             )
         }
@@ -2877,8 +2888,12 @@ private fun StopwatchConfigurationCard(
 private fun ExpenseWhatsAppConfigurationCard(
     phone: String,
     includePriorDebt: Boolean,
+    surplusMemoryEnabled: Boolean,
+    savedSurplusAmount: Double,
     onSavePhone: (String) -> Unit,
-    onToggleIncludePriorDebt: (Boolean) -> Unit
+    onToggleIncludePriorDebt: (Boolean) -> Unit,
+    onToggleSurplusMemory: (Boolean) -> Unit,
+    onClearSavedSurplus: () -> Unit
 ) {
     var isExpanded by remember { mutableStateOf(false) }
     var phoneInput by remember(phone) { mutableStateOf(phone) }
@@ -3079,6 +3094,76 @@ private fun ExpenseWhatsAppConfigurationCard(
                             onCheckedChange = onToggleIncludePriorDebt,
                             modifier = Modifier.testTag("settings_expense_whatsapp_prior_debt_switch")
                         )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onToggleSurplusMemory(!surplusMemoryEnabled) }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Recordar y descontar sobrante",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Guarda el sobrante de un pago para descontarlo en el siguiente",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = surplusMemoryEnabled,
+                            onCheckedChange = onToggleSurplusMemory,
+                            modifier = Modifier.testTag("settings_expense_whatsapp_surplus_memory_switch")
+                        )
+                    }
+
+                    if (savedSurplusAmount > 0.009) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF16A34A).copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, Color(0xFF16A34A).copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Sobrante guardado: $${LedgerViewModel.formatAmount(savedSurplusAmount)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = whatsAppGreen,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onClearSavedSurplus,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_expense_whatsapp_clear_surplus_btn")
+                                ) {
+                                    Text(
+                                        text = "Limpiar",
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
