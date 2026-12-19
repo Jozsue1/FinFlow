@@ -532,18 +532,53 @@ data class PaymentPlan(
             FlexiblePaymentFrequency.NONE
         }
 
+    val flexibleWeekStartDayOfWeek: Int
+        get() = if (isFlexibleMinimumPlan) {
+            decodeFlexibleWeekStartDayOfWeek(
+                rawGroupId = groupId,
+                planName = name,
+                displayLabel = displayLabel
+            )
+        } else {
+            Calendar.MONDAY
+        }
+
     companion object {
         const val FLEX_MIN_GROUP_PREFIX = "flexmin_"
         private val FLEX_MIN_REGEX = Regex("""^flexmin_([0-9]+(?:\.[0-9]+)?)_""", RegexOption.IGNORE_CASE)
         private val FLEX_MIN_FULL_PREFIX_REGEX = Regex(
-            """^flexmin_([0-9]+(?:\.[0-9]+)?)_(?:f(NONE|DAILY|WEEKLY|BIWEEKLY|MONTHLY)_)?""",
+            """^flexmin_([0-9]+(?:\.[0-9]+)?)_(?:f(NONE|DAILY|WEEKLY|BIWEEKLY|MONTHLY)_)?(?:w([1-7])_)?""",
             RegexOption.IGNORE_CASE
         )
+
+        fun isCadenaDeOroPlanName(planName: String, displayLabel: String = ""): Boolean {
+            fun norm(raw: String): String = raw.trim().lowercase(Locale.ROOT)
+                .replace("á", "a")
+                .replace("é", "e")
+                .replace("í", "i")
+                .replace("ó", "o")
+                .replace("ú", "u")
+                .replace(Regex("\\s+"), " ")
+            val combined = "${norm(planName)} ${norm(displayLabel)}"
+            return combined.contains("cadena de oro") || combined.contains("cadena oro")
+        }
+
+        fun shortDayOfWeekLabel(dayOfWeek: Int): String = when (dayOfWeek) {
+            Calendar.SUNDAY -> "Dom"
+            Calendar.MONDAY -> "Lun"
+            Calendar.TUESDAY -> "Mar"
+            Calendar.WEDNESDAY -> "Mié"
+            Calendar.THURSDAY -> "Jue"
+            Calendar.FRIDAY -> "Vie"
+            Calendar.SATURDAY -> "Sáb"
+            else -> "Lun"
+        }
 
         fun encodeFlexibleMinimumGroupId(
             minAmount: Double,
             uniqueId: String,
-            frequency: FlexiblePaymentFrequency = FlexiblePaymentFrequency.NONE
+            frequency: FlexiblePaymentFrequency = FlexiblePaymentFrequency.NONE,
+            weekStartDayOfWeek: Int? = null
         ): String {
             val cleanMin = minAmount.coerceAtLeast(1.0)
             val formattedMin = if (cleanMin % 1.0 == 0.0) {
@@ -553,13 +588,23 @@ data class PaymentPlan(
             }
             val cleanUnique = uniqueId.trim().ifBlank { "plan" }
             val freqSegment = if (frequency == FlexiblePaymentFrequency.NONE) "" else "f${frequency.name}_"
-            return "${FLEX_MIN_GROUP_PREFIX}${formattedMin}_${freqSegment}$cleanUnique".take(128)
+            val weekSegment = if (
+                frequency == FlexiblePaymentFrequency.WEEKLY &&
+                weekStartDayOfWeek != null &&
+                weekStartDayOfWeek in Calendar.SUNDAY..Calendar.SATURDAY
+            ) {
+                "w${weekStartDayOfWeek}_"
+            } else {
+                ""
+            }
+            return "${FLEX_MIN_GROUP_PREFIX}${formattedMin}_${freqSegment}${weekSegment}$cleanUnique".take(128)
         }
 
         fun updateFlexibleMinimumGroupId(
             currentGroupId: String,
             newMinAmount: Double,
-            newFrequency: FlexiblePaymentFrequency? = null
+            newFrequency: FlexiblePaymentFrequency? = null,
+            newWeekStartDayOfWeek: Int? = null
         ): String {
             if (!currentGroupId.startsWith(FLEX_MIN_GROUP_PREFIX, ignoreCase = true)) return currentGroupId
             val trimmed = currentGroupId.trim()
@@ -570,6 +615,8 @@ data class PaymentPlan(
                 decodeFlexibleMinimumAmount(trimmed).coerceAtLeast(1.0)
             }
             val resolvedFrequency = newFrequency ?: decodeFlexiblePaymentFrequency(trimmed)
+            val existingEncodedWeek = match?.groupValues?.getOrNull(3)?.toIntOrNull()
+            val resolvedWeekStart = newWeekStartDayOfWeek ?: existingEncodedWeek
             val uniqueSuffix = if (match != null && match.range.last + 1 < trimmed.length) {
                 trimmed.substring(match.range.last + 1).ifBlank { "plan" }
             } else {
@@ -578,7 +625,8 @@ data class PaymentPlan(
             return encodeFlexibleMinimumGroupId(
                 minAmount = resolvedMin.coerceAtLeast(1.0),
                 uniqueId = uniqueSuffix,
-                frequency = resolvedFrequency
+                frequency = resolvedFrequency,
+                weekStartDayOfWeek = resolvedWeekStart
             )
         }
 
@@ -608,10 +656,49 @@ data class PaymentPlan(
             }
         }
 
+        fun decodeFlexibleWeekStartDayOfWeek(
+            rawGroupId: String,
+            planName: String = "",
+            displayLabel: String = ""
+        ): Int {
+            if (rawGroupId.startsWith(FLEX_MIN_GROUP_PREFIX, ignoreCase = true)) {
+                val match = FLEX_MIN_FULL_PREFIX_REGEX.find(rawGroupId.trim())
+                val encodedDow = match?.groupValues?.getOrNull(3)?.toIntOrNull()
+                if (encodedDow != null && encodedDow in Calendar.SUNDAY..Calendar.SATURDAY) {
+                    return encodedDow
+                }
+            }
+            return if (isCadenaDeOroPlanName(planName, displayLabel)) {
+                Calendar.SATURDAY
+            } else {
+                Calendar.MONDAY
+            }
+        }
+
+        fun startOfCustomWeekMillis(
+            dateMillis: Long,
+            weekStartDayOfWeek: Int = Calendar.MONDAY
+        ): Long {
+            val normalizedStart = startOfDayMillis(dateMillis)
+            val cal = Calendar.getInstance().apply { timeInMillis = normalizedStart }
+            val currentDow = cal.get(Calendar.DAY_OF_WEEK)
+            val targetDow = if (weekStartDayOfWeek in Calendar.SUNDAY..Calendar.SATURDAY) {
+                weekStartDayOfWeek
+            } else {
+                Calendar.MONDAY
+            }
+            val diffDays = (currentDow - targetDow + 7) % 7
+            if (diffDays > 0) {
+                cal.add(Calendar.DAY_OF_YEAR, -diffDays)
+            }
+            return startOfDayMillis(cal.timeInMillis)
+        }
+
         fun isDateInCurrentFlexiblePeriod(
             dateMillis: Long,
             frequency: FlexiblePaymentFrequency,
-            referenceMillis: Long = System.currentTimeMillis()
+            referenceMillis: Long = System.currentTimeMillis(),
+            weekStartDayOfWeek: Int = Calendar.MONDAY
         ): Boolean {
             if (dateMillis <= 0L || frequency == FlexiblePaymentFrequency.NONE) return false
             val normalizedTarget = normalizeCalendarDateMillis(dateMillis)
@@ -622,8 +709,8 @@ data class PaymentPlan(
                     startOfDayMillis(normalizedTarget) == startOfDayMillis(normalizedRef)
                 }
                 FlexiblePaymentFrequency.WEEKLY -> {
-                    LedgerTransaction.computeYearAndWeek(normalizedTarget) ==
-                        LedgerTransaction.computeYearAndWeek(normalizedRef)
+                    startOfCustomWeekMillis(normalizedTarget, weekStartDayOfWeek) ==
+                        startOfCustomWeekMillis(normalizedRef, weekStartDayOfWeek)
                 }
                 FlexiblePaymentFrequency.BIWEEKLY -> {
                     val targetCal = Calendar.getInstance().apply { timeInMillis = normalizedTarget }

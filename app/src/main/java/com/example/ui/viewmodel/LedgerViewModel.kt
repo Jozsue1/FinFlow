@@ -948,7 +948,7 @@ class LedgerViewModel(
                 val activePlansForToday = activeListPlans.filter { !it.isCompleted && it.hasStartedCycle }
                 val todayTotalSuggested = activePlansForToday.sumOf { it.todayPromptAmount }
                 val todayTotalContributed = planUiModels.sumOf { it.todayContributedAmount }
-                val todayPendingCount = activePlansForToday.count { !it.hasContributedToday && it.todayPromptAmount > 0.0 }
+                val todayPendingCount = activePlansForToday.count { it.todayPromptAmount > 0.009 }
                 val todayCompletedCount = activeListPlans.count { it.hasContributedToday }
 
                 CachedPlansAndAccountsSlice(
@@ -3825,7 +3825,8 @@ class LedgerViewModel(
         totalInstallments: Int,
         paymentAmount: Double,
         minimumContributionAmount: Double = 0.0,
-        flexibleFrequency: FlexiblePaymentFrequency = FlexiblePaymentFrequency.NONE
+        flexibleFrequency: FlexiblePaymentFrequency = FlexiblePaymentFrequency.NONE,
+        flexibleWeekStartDayOfWeek: Int? = null
     ) {
         val cleanName = name.trim()
         if (cleanName.isBlank() || paymentAmount <= 0.0) return
@@ -3838,11 +3839,20 @@ class LedgerViewModel(
             isRecurringPlan && frequency != PaymentPlanFrequency.NONE -> frequency
             else -> PaymentPlanFrequency.NONE
         }
+        val resolvedWeekStart = flexibleWeekStartDayOfWeek ?: if (
+            flexibleFrequency == FlexiblePaymentFrequency.WEEKLY &&
+            PaymentPlan.isCadenaDeOroPlanName(cleanName)
+        ) {
+            Calendar.SATURDAY
+        } else {
+            null
+        }
         val groupId = if (isFlexibleMinMode) {
             PaymentPlan.encodeFlexibleMinimumGroupId(
                 minAmount = minimumContributionAmount,
                 uniqueId = UUID.randomUUID().toString(),
-                frequency = flexibleFrequency
+                frequency = flexibleFrequency,
+                weekStartDayOfWeek = resolvedWeekStart
             )
         } else {
             "grp_${UUID.randomUUID()}"
@@ -4017,7 +4027,8 @@ class LedgerViewModel(
         newDueDateMillis: Long,
         newTotalAmount: Double,
         newMinimumContributionAmount: Double = 0.0,
-        newFlexibleFrequency: FlexiblePaymentFrequency? = null
+        newFlexibleFrequency: FlexiblePaymentFrequency? = null,
+        newFlexibleWeekStartDayOfWeek: Int? = null
     ) {
         if (newTotalAmount <= 0.0) return
         val normalizedStart = PaymentPlan.normalizeCalendarDateMillis(newStartDateMillis)
@@ -4028,11 +4039,15 @@ class LedgerViewModel(
             planUi.plan.status == PaymentPlanStatus.PAID.name -> PaymentPlanStatus.PAID.name
             else -> PaymentPlanStatus.COMPLETED.name
         }
-        val updatedGroupId = if (planUi.plan.isFlexibleMinimumPlan && (newMinimumContributionAmount > 0.0 || newFlexibleFrequency != null)) {
+        val updatedGroupId = if (
+            planUi.plan.isFlexibleMinimumPlan &&
+            (newMinimumContributionAmount > 0.0 || newFlexibleFrequency != null || newFlexibleWeekStartDayOfWeek != null)
+        ) {
             PaymentPlan.updateFlexibleMinimumGroupId(
                 currentGroupId = planUi.plan.groupId,
                 newMinAmount = newMinimumContributionAmount,
-                newFrequency = newFlexibleFrequency
+                newFrequency = newFlexibleFrequency,
+                newWeekStartDayOfWeek = newFlexibleWeekStartDayOfWeek
             )
         } else {
             planUi.plan.groupId
@@ -4069,7 +4084,8 @@ class LedgerViewModel(
                 newTotalAmount = newTotalAmount,
                 currentPaidAmount = planUi.paidAmount,
                 newMinimumContributionAmount = newMinimumContributionAmount,
-                newFlexibleFrequency = newFlexibleFrequency
+                newFlexibleFrequency = newFlexibleFrequency,
+                newFlexibleWeekStartDayOfWeek = newFlexibleWeekStartDayOfWeek
             )
             if (result.isSuccess) {
                 if (updatedPlan.id.isNotBlank()) {
@@ -5999,7 +6015,10 @@ class LedgerViewModel(
 
                 // Only include accounts with a fixed daily schedule that have begun their contribution cycle;
                 // flexible minimum-payment plans do not enforce a rigid daily obligation in "Total a aportar hoy".
-                val todayPrompt = if (isCompleted || isFlexMinPlan || hasContributedToday || !hasStartedCycle) {
+                // When an account is due today or overdue and still has unpaid balance, a partial payment today
+                // does NOT fulfill today's liquidation requirement.
+                val todayFulfilledByPartial = hasContributedToday && !isOverdueOrDueToday
+                val todayPrompt = if (isCompleted || isFlexMinPlan || todayFulfilledByPartial || !hasStartedCycle) {
                     0.0
                 } else {
                     rounded10
@@ -6064,12 +6083,14 @@ class LedgerViewModel(
                     FlexiblePaymentFrequency.NONE
                 }
                 val currentPeriodContributedSum = if (isFlexMinPlan && flexFreq != FlexiblePaymentFrequency.NONE) {
+                    val weekStartDow = planWithSyncedPaid.flexibleWeekStartDayOfWeek
                     planContribs
                         .filter {
                             it.amount > 0.0 && PaymentPlan.isDateInCurrentFlexiblePeriod(
                                 dateMillis = it.dateMillis,
                                 frequency = flexFreq,
-                                referenceMillis = todayMillis
+                                referenceMillis = todayMillis,
+                                weekStartDayOfWeek = weekStartDow
                             )
                         }
                         .sumOf { it.amount }
@@ -6437,8 +6458,8 @@ class LedgerViewModel(
                         val isReadyToMarkPaid = planUi.isCompleted || planUi.remainingAmount <= 0.009
                         val todayStartMillis = PaymentPlan.startOfDayMillis(todayMillis)
                         val dueStartMillis = PaymentPlan.startOfDayMillis(planUi.plan.dueDateMillis)
-                        val isOverdue = !planUi.plan.isFlexibleMinimumPlan &&
-                            dueStartMillis < todayStartMillis &&
+                        val isDueTodayOrOverdue = !planUi.plan.isFlexibleMinimumPlan &&
+                            dueStartMillis <= todayStartMillis &&
                             !isReadyToMarkPaid &&
                             !planUi.isMarkedAsPaid
                         val minTarget = planUi.plan.minimumContributionAmount
@@ -6451,7 +6472,7 @@ class LedgerViewModel(
                                 planUi.hasContributedInCurrentPeriod
                             }
                         val isTodayContributionFulfilled = !planUi.plan.isFlexibleMinimumPlan &&
-                            !isOverdue &&
+                            !isDueTodayOrOverdue &&
                             planUi.hasContributedToday &&
                             !isReadyToMarkPaid
                         if (isFlexiblePeriodFulfilled || isTodayContributionFulfilled) 1 else 0

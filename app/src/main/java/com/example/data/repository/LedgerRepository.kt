@@ -1427,7 +1427,8 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         newTotalAmount: Double,
         currentPaidAmount: Double,
         newMinimumContributionAmount: Double = 0.0,
-        newFlexibleFrequency: FlexiblePaymentFrequency? = null
+        newFlexibleFrequency: FlexiblePaymentFrequency? = null,
+        newFlexibleWeekStartDayOfWeek: Int? = null
     ): Result<Unit> {
         val uid = requireUserId()
         require(plan.id.isNotBlank()) { "Plan ID must not be blank" }
@@ -1457,11 +1458,15 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             }
             .replace(" & [", " [")
 
-        val updatedGroupId = if (plan.isFlexibleMinimumPlan && (newMinimumContributionAmount > 0.0 || newFlexibleFrequency != null)) {
+        val updatedGroupId = if (
+            plan.isFlexibleMinimumPlan &&
+            (newMinimumContributionAmount > 0.0 || newFlexibleFrequency != null || newFlexibleWeekStartDayOfWeek != null)
+        ) {
             PaymentPlan.updateFlexibleMinimumGroupId(
                 currentGroupId = plan.groupId,
                 newMinAmount = newMinimumContributionAmount,
-                newFrequency = newFlexibleFrequency
+                newFrequency = newFlexibleFrequency,
+                newWeekStartDayOfWeek = newFlexibleWeekStartDayOfWeek
             )
         } else {
             plan.groupId

@@ -744,7 +744,7 @@ fun AuthenticatedLedgerShell(
     if (showCreatePaymentPlanSheet) {
         CreatePaymentPlanSheet(
             onDismiss = { showCreatePaymentPlanSheet = false },
-            onCreatePlan = { name, startDateMillis, dueDateMillis, isRecurring, frequency, totalInstallments, paymentAmount, minimumContributionAmount, flexibleFrequency ->
+            onCreatePlan = { name, startDateMillis, dueDateMillis, isRecurring, frequency, totalInstallments, paymentAmount, minimumContributionAmount, flexibleFrequency, flexibleWeekStartDayOfWeek ->
                 viewModel.createPaymentPlan(
                     name = name,
                     startDateMillis = startDateMillis,
@@ -754,7 +754,8 @@ fun AuthenticatedLedgerShell(
                     totalInstallments = totalInstallments,
                     paymentAmount = paymentAmount,
                     minimumContributionAmount = minimumContributionAmount,
-                    flexibleFrequency = flexibleFrequency
+                    flexibleFrequency = flexibleFrequency,
+                    flexibleWeekStartDayOfWeek = flexibleWeekStartDayOfWeek
                 )
             }
         )
@@ -2133,14 +2134,15 @@ fun AuthenticatedLedgerShell(
                                                             contribution = contrib
                                                         )
                                                     },
-                                                    onUpdatePlanDetails = { newStartMillis, newDueMillis, newTotalAmount, newMinimumContributionAmount, newFlexibleFrequency ->
+                                                    onUpdatePlanDetails = { newStartMillis, newDueMillis, newTotalAmount, newMinimumContributionAmount, newFlexibleFrequency, newFlexibleWeekStartDayOfWeek ->
                                                         viewModel.updatePaymentPlanDetails(
                                                             planUi = activePlanDetail,
                                                             newStartDateMillis = newStartMillis,
                                                             newDueDateMillis = newDueMillis,
                                                             newTotalAmount = newTotalAmount,
                                                             newMinimumContributionAmount = newMinimumContributionAmount,
-                                                            newFlexibleFrequency = newFlexibleFrequency
+                                                            newFlexibleFrequency = newFlexibleFrequency,
+                                                            newFlexibleWeekStartDayOfWeek = newFlexibleWeekStartDayOfWeek
                                                         )
                                                     },
                                                     onMarkPlanAsPaid = {

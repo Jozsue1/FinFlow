@@ -590,8 +590,8 @@ fun PaymentPlanScreen(
                     !planUi.isMarkedAsPaid
                 val todayStartMillis = PaymentPlan.startOfDayMillis(System.currentTimeMillis())
                 val dueStartMillis = PaymentPlan.startOfDayMillis(planUi.plan.dueDateMillis)
-                val isOverdue = !planUi.plan.isFlexibleMinimumPlan &&
-                    dueStartMillis < todayStartMillis &&
+                val isDueTodayOrOverdue = !planUi.plan.isFlexibleMinimumPlan &&
+                    dueStartMillis <= todayStartMillis &&
                     !isReadyToMarkPaid &&
                     !planUi.isMarkedAsPaid
                 val minTarget = planUi.plan.minimumContributionAmount
@@ -604,7 +604,7 @@ fun PaymentPlanScreen(
                         planUi.hasContributedInCurrentPeriod
                     }
                 val isTodayContributionFulfilled = !planUi.plan.isFlexibleMinimumPlan &&
-                    !isOverdue &&
+                    !isDueTodayOrOverdue &&
                     planUi.hasContributedToday &&
                     !isReadyToMarkPaid
                 if (isFlexiblePeriodFulfilled || isTodayContributionFulfilled) 1 else 0
@@ -3265,7 +3265,15 @@ fun PaymentPlanAccountCard(
                                 Text(
                                     text = if (isFlexMinPlan) {
                                         if (planUi.flexiblePaymentFrequency != FlexiblePaymentFrequency.NONE) {
-                                            "Mín. $${formatAmount(flexMinAmount)} • ${planUi.flexiblePaymentFrequency.shortLabel}"
+                                            val weekStartSuffix = if (
+                                                planUi.flexiblePaymentFrequency == FlexiblePaymentFrequency.WEEKLY &&
+                                                plan.flexibleWeekStartDayOfWeek != Calendar.MONDAY
+                                            ) {
+                                                " (${PaymentPlan.shortDayOfWeekLabel(plan.flexibleWeekStartDayOfWeek)})"
+                                            } else {
+                                                ""
+                                            }
+                                            "Mín. $${formatAmount(flexMinAmount)} • ${planUi.flexiblePaymentFrequency.shortLabel}$weekStartSuffix"
                                         } else {
                                             "Abono mín. $${formatAmount(flexMinAmount)}"
                                         }
@@ -3576,7 +3584,7 @@ fun PaymentPlanAccountCard(
                                     )
                                 }
                             }
-                            planUi.hasContributedToday -> {
+                            planUi.hasContributedToday && !isDueTodayOrOverdue -> {
                                 AnimatedTodayContributedBadge(
                                     amount = planUi.todayContributedAmount,
                                     highlightCheck = showCardCheckAnimation,
@@ -3606,18 +3614,31 @@ fun PaymentPlanAccountCard(
                                     } else {
                                         planUi.recommendedContributionRounded10
                                     }
-                                    LongPressContributionActionButton(
-                                        label = "$promptPrefix $${formatAmount(promptAmount)}",
-                                        onConfirmed = {
-                                            showCardCheckAnimation = true
-                                            onQuickApply()
-                                        },
-                                        isUrgentStyle = isDueTodayOrOverdue,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(38.dp)
-                                            .testTag("quick_apply_contribution_${plan.id}")
-                                    )
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalAlignment = Alignment.End
+                                    ) {
+                                        if (isDueTodayOrOverdue && planUi.hasContributedToday) {
+                                            AnimatedTodayContributedBadge(
+                                                amount = planUi.todayContributedAmount,
+                                                highlightCheck = showCardCheckAnimation,
+                                                modifier = Modifier.testTag("today_partial_badge_${plan.id}")
+                                            )
+                                        }
+                                        LongPressContributionActionButton(
+                                            label = "$promptPrefix $${formatAmount(promptAmount)}",
+                                            onConfirmed = {
+                                                showCardCheckAnimation = true
+                                                onQuickApply()
+                                            },
+                                            isUrgentStyle = isDueTodayOrOverdue,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(38.dp)
+                                                .testTag("quick_apply_contribution_${plan.id}")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -4163,7 +4184,7 @@ fun PaymentPlanDetailScreen(
     onToggleContributionStatus: (contribution: PaymentContribution) -> Unit = {},
     onDeliverEnCajaPayments: () -> Unit = {},
     onDeleteContribution: (contribution: PaymentContribution) -> Unit,
-    onUpdatePlanDetails: (newStartDateMillis: Long, newDueDateMillis: Long, newTotalAmount: Double, newMinimumContributionAmount: Double, newFlexibleFrequency: FlexiblePaymentFrequency) -> Unit = { _, _, _, _, _ -> },
+    onUpdatePlanDetails: (newStartDateMillis: Long, newDueDateMillis: Long, newTotalAmount: Double, newMinimumContributionAmount: Double, newFlexibleFrequency: FlexiblePaymentFrequency, newFlexibleWeekStartDayOfWeek: Int?) -> Unit = { _, _, _, _, _, _ -> },
     onMarkPlanAsPaid: () -> Unit = {},
     onDeletePlan: () -> Unit,
     onDeleteSeriesPlans: (List<PaymentPlanUiModel>) -> Unit = { onDeletePlan() },
@@ -4443,13 +4464,14 @@ fun PaymentPlanDetailScreen(
             EditPaymentPlanDialog(
                 plan = plan,
                 onDismiss = { showEditPlanDetailsDialog = false },
-                onSave = { newStartMillis, newDueMillis, newTotalAmount, newMinContributionAmount, newFlexFreq ->
+                onSave = { newStartMillis, newDueMillis, newTotalAmount, newMinContributionAmount, newFlexFreq, newWeekStartDay ->
                     onUpdatePlanDetails(
                         newStartMillis,
                         newDueMillis,
                         newTotalAmount,
                         newMinContributionAmount,
-                        newFlexFreq
+                        newFlexFreq,
+                        newWeekStartDay
                     )
                     showEditPlanDetailsDialog = false
                 }
@@ -6763,12 +6785,16 @@ private fun EditPaymentPlanDialog(
         newDueDateMillis: Long,
         newTotalAmount: Double,
         newMinimumContributionAmount: Double,
-        newFlexibleFrequency: FlexiblePaymentFrequency
+        newFlexibleFrequency: FlexiblePaymentFrequency,
+        newFlexibleWeekStartDayOfWeek: Int?
     ) -> Unit
 ) {
     val isFlexMinPlan = plan.isFlexibleMinimumPlan
     val currentMinAmount = remember(plan.groupId) { plan.minimumContributionAmount.coerceAtLeast(1.0) }
     val currentFlexFrequency = remember(plan.groupId, plan.frequency) { plan.flexiblePaymentFrequency }
+    val currentFlexWeekStartDay = remember(plan.groupId, plan.name, plan.displayLabel) {
+        plan.flexibleWeekStartDayOfWeek
+    }
 
     var startDateMillis by remember(plan.id, plan.startDateMillis) {
         mutableLongStateOf(
@@ -6803,6 +6829,9 @@ private fun EditPaymentPlanDialog(
     var selectedFlexibleFrequency by remember(plan.id, plan.groupId, plan.frequency) {
         mutableStateOf(currentFlexFrequency)
     }
+    var selectedFlexibleWeekStartDay by remember(plan.id, plan.groupId, plan.name) {
+        mutableIntStateOf(currentFlexWeekStartDay)
+    }
 
     LaunchedEffect(plan.id, plan.startDateMillis, plan.dueDateMillis, plan.totalAmount, plan.groupId, plan.frequency) {
         if (plan.startDateMillis > 0L) {
@@ -6823,6 +6852,7 @@ private fun EditPaymentPlanDialog(
             latestMin.toString()
         }
         selectedFlexibleFrequency = plan.flexiblePaymentFrequency
+        selectedFlexibleWeekStartDay = plan.flexibleWeekStartDayOfWeek
     }
 
     var showStartDatePicker by remember { mutableStateOf(false) }
@@ -7031,6 +7061,8 @@ private fun EditPaymentPlanDialog(
                     FlexibleFrequencySelectorSection(
                         selectedFrequency = selectedFlexibleFrequency,
                         onSelectFrequency = { selectedFlexibleFrequency = it },
+                        selectedWeekStartDayOfWeek = selectedFlexibleWeekStartDay,
+                        onSelectWeekStartDayOfWeek = { selectedFlexibleWeekStartDay = it },
                         testTagPrefix = "edit_flex_freq"
                     )
 
@@ -7097,7 +7129,12 @@ private fun EditPaymentPlanDialog(
                             dueDateMillis,
                             parsedAmount,
                             parsedMinContribution,
-                            if (isFlexMinPlan) selectedFlexibleFrequency else FlexiblePaymentFrequency.NONE
+                            if (isFlexMinPlan) selectedFlexibleFrequency else FlexiblePaymentFrequency.NONE,
+                            if (isFlexMinPlan && selectedFlexibleFrequency == FlexiblePaymentFrequency.WEEKLY) {
+                                selectedFlexibleWeekStartDay
+                            } else {
+                                null
+                            }
                         )
                     }
                 },
@@ -7119,6 +7156,8 @@ private fun EditPaymentPlanDialog(
 private fun FlexibleFrequencySelectorSection(
     selectedFrequency: FlexiblePaymentFrequency,
     onSelectFrequency: (FlexiblePaymentFrequency) -> Unit,
+    selectedWeekStartDayOfWeek: Int = Calendar.MONDAY,
+    onSelectWeekStartDayOfWeek: (Int) -> Unit = {},
     testTagPrefix: String,
     modifier: Modifier = Modifier
 ) {
@@ -7256,8 +7295,75 @@ private fun FlexibleFrequencySelectorSection(
                 }
             }
 
+            if (selectedFrequency == FlexiblePaymentFrequency.WEEKLY) {
+                val weekDaysOrder = remember {
+                    listOf(
+                        Calendar.MONDAY to "Lun",
+                        Calendar.TUESDAY to "Mar",
+                        Calendar.WEDNESDAY to "Mié",
+                        Calendar.THURSDAY to "Jue",
+                        Calendar.FRIDAY to "Vie",
+                        Calendar.SATURDAY to "Sáb",
+                        Calendar.SUNDAY to "Dom"
+                    )
+                }
+                Text(
+                    text = "Día de inicio de semana (pide siguiente pago)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    weekDaysOrder.forEach { (dow, shortName) ->
+                        val isDaySelected = dow == selectedWeekStartDayOfWeek
+                        Surface(
+                            onClick = { onSelectWeekStartDayOfWeek(dow) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isDaySelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isDaySelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("${testTagPrefix}_week_start_$dow")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = shortName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDaySelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Text(
-                text = selectedFrequency.description,
+                text = if (selectedFrequency == FlexiblePaymentFrequency.WEEKLY) {
+                    "Cada semana inicia en ${PaymentPlan.shortDayOfWeekLabel(selectedWeekStartDayOfWeek)} y ese día solicita el siguiente abono."
+                } else {
+                    selectedFrequency.description
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -7812,7 +7918,8 @@ fun CreatePaymentPlanSheet(
         totalInstallments: Int,
         paymentAmount: Double,
         minimumContributionAmount: Double,
-        flexibleFrequency: FlexiblePaymentFrequency
+        flexibleFrequency: FlexiblePaymentFrequency,
+        flexibleWeekStartDayOfWeek: Int?
     ) -> Unit
 ) {
     val defaultStartMillis = remember { System.currentTimeMillis() }
@@ -7829,6 +7936,13 @@ fun CreatePaymentPlanSheet(
     var isRecurring by rememberSaveable { mutableStateOf(false) }
     var selectedFrequency by rememberSaveable { mutableStateOf(PaymentPlanFrequency.WEEKLY) }
     var selectedFlexibleFrequency by rememberSaveable { mutableStateOf(FlexiblePaymentFrequency.WEEKLY) }
+    var selectedFlexibleWeekStartDay by rememberSaveable { mutableIntStateOf(Calendar.MONDAY) }
+    var hasUserCustomizedWeekStart by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(planName) {
+        if (!hasUserCustomizedWeekStart && PaymentPlan.isCadenaDeOroPlanName(planName)) {
+            selectedFlexibleWeekStartDay = Calendar.SATURDAY
+        }
+    }
     var installmentsText by rememberSaveable { mutableStateOf("2") }
     var amountText by rememberSaveable { mutableStateOf("") }
     var minimumContributionText by rememberSaveable { mutableStateOf("") }
@@ -8317,6 +8431,11 @@ fun CreatePaymentPlanSheet(
                         FlexibleFrequencySelectorSection(
                             selectedFrequency = selectedFlexibleFrequency,
                             onSelectFrequency = { selectedFlexibleFrequency = it },
+                            selectedWeekStartDayOfWeek = selectedFlexibleWeekStartDay,
+                            onSelectWeekStartDayOfWeek = {
+                                hasUserCustomizedWeekStart = true
+                                selectedFlexibleWeekStartDay = it
+                            },
                             testTagPrefix = "create_flex_freq"
                         )
                     }
@@ -8552,7 +8671,12 @@ fun CreatePaymentPlanSheet(
                                     effectiveInstallments,
                                     parsedAmount,
                                     if (isFlexibleMinimumMode) parsedMinContribution else 0.0,
-                                    if (isFlexibleMinimumMode) selectedFlexibleFrequency else FlexiblePaymentFrequency.NONE
+                                    if (isFlexibleMinimumMode) selectedFlexibleFrequency else FlexiblePaymentFrequency.NONE,
+                                    if (isFlexibleMinimumMode && selectedFlexibleFrequency == FlexiblePaymentFrequency.WEEKLY) {
+                                        selectedFlexibleWeekStartDay
+                                    } else {
+                                        null
+                                    }
                                 )
                                 onDismiss()
                             }
