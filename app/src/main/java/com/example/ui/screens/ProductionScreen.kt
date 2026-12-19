@@ -47,7 +47,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
@@ -112,12 +114,14 @@ import com.example.ui.components.ActivePointBatchColumn
 import com.example.ui.components.CenteredSelectionPopupDialog
 import com.example.ui.components.KeyboardDismissOnBackHandler
 import com.example.ui.components.PopupSelectorOption
+import com.example.ui.components.ProductionAiScanLaunchTrigger
 import com.example.ui.components.ProductionFireTimerManager
 import com.example.ui.components.ProductionFireTimerPillOverlay
 import com.example.ui.components.ProductionShareWhatsAppDialog
 import com.example.ui.components.ProductionTableAppearanceConfig
 import com.example.ui.components.ProductionTableAppearanceDialog
 import com.example.ui.components.ProductionTimerCircularSelectorModal
+import com.example.ui.components.ProductionVariantAiScanCard
 import com.example.ui.components.ProductionWhatsAppNumberModule
 import com.example.ui.components.SafeModalDialog
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -163,8 +167,10 @@ fun ProductionScreen(
     var showShareWhatsAppDialog by rememberSaveable { mutableStateOf(false) }
     var showAppearanceDialog by rememberSaveable { mutableStateOf(false) }
     var editingPreset by remember { mutableStateOf<ProductionPreset?>(null) }
+    var cloningPreset by remember { mutableStateOf<ProductionPreset?>(null) }
     var showCreatePresetDialog by rememberSaveable { mutableStateOf(false) }
     var presetDefaultPosCode by rememberSaveable { mutableStateOf<String?>(null) }
+    var presetAiAutoTrigger by remember { mutableStateOf(ProductionAiScanLaunchTrigger.NONE) }
     var fullScreenTable by rememberSaveable { mutableStateOf(FullScreenProductionTable.NONE) }
 
     // Extract strictly from registered active Points of Sale, deduplicated via canonicalPosKey
@@ -603,36 +609,66 @@ fun ProductionScreen(
             orderedComidas = orderedComidas,
             onDismiss = { showDatabaseDialog = false },
             onAddPresetForPoint = { posCode ->
+                editingPreset = null
+                cloningPreset = null
+                presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE
                 presetDefaultPosCode = posCode
                 showCreatePresetDialog = true
             },
-            onEditPreset = { preset -> editingPreset = preset },
+            onAddPresetFromAiScan = { posCode, trigger ->
+                editingPreset = null
+                cloningPreset = null
+                presetDefaultPosCode = posCode
+                presetAiAutoTrigger = trigger
+                showCreatePresetDialog = true
+            },
+            onDuplicatePreset = { sourcePreset ->
+                editingPreset = null
+                cloningPreset = sourcePreset
+                presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE
+                presetDefaultPosCode = ProductionPreset.selectorCodeForPoint(sourcePreset.pointOfSale)
+                showCreatePresetDialog = true
+            },
+            onEditPreset = { preset ->
+                cloningPreset = null
+                presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE
+                editingPreset = preset
+            },
             onDeletePreset = onDeletePreset
         )
     }
 
-    if (showCreatePresetDialog || editingPreset != null) {
+    if (showCreatePresetDialog || editingPreset != null || cloningPreset != null) {
         ProductionPresetEditorDialog(
             initialPreset = editingPreset,
+            cloneSourcePreset = cloningPreset,
             initialPointCode = presetDefaultPosCode,
+            initialAiAutoTrigger = presetAiAutoTrigger,
+            onAiAutoTriggerConsumed = { presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE },
             activePoints = activeProductionPoints,
             orderedComidas = orderedComidas,
             onDismiss = {
                 showCreatePresetDialog = false
                 editingPreset = null
+                cloningPreset = null
                 presetDefaultPosCode = null
+                presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE
             },
             onSave = { updated ->
                 onSavePreset(updated)
                 showCreatePresetDialog = false
                 editingPreset = null
+                cloningPreset = null
                 presetDefaultPosCode = null
+                presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE
             },
             onDelete = { id ->
                 onDeletePreset(id)
                 showCreatePresetDialog = false
                 editingPreset = null
+                cloningPreset = null
                 presetDefaultPosCode = null
+                presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE
             }
         )
     }
@@ -1865,6 +1901,8 @@ private fun ProductionDatabaseModal(
     orderedComidas: List<String>,
     onDismiss: () -> Unit,
     onAddPresetForPoint: (String?) -> Unit,
+    onAddPresetFromAiScan: (String?, ProductionAiScanLaunchTrigger) -> Unit,
+    onDuplicatePreset: (ProductionPreset) -> Unit,
     onEditPreset: (ProductionPreset) -> Unit,
     onDeletePreset: (String) -> Unit
 ) {
@@ -2038,14 +2076,22 @@ private fun ProductionDatabaseModal(
                             }
 
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilledTonalIconButton(
+                                    onClick = { onAddPresetFromAiScan(null, ProductionAiScanLaunchTrigger.NONE) },
+                                    modifier = Modifier.testTag("add_production_preset_ai_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = "Crear variante escaneando imagen con IA",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                FilledTonalIconButton(
                                     onClick = { onAddPresetForPoint(null) },
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .testTag("add_production_preset_button")
+                                    modifier = Modifier.testTag("add_production_preset_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
@@ -2262,39 +2308,90 @@ private fun ProductionDatabaseModal(
                                                                     }
                                                                 }
 
-                                                                Icon(
-                                                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                                    contentDescription = "Ver detalle",
-                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                    modifier = Modifier.size(20.dp)
-                                                                )
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                                ) {
+                                                                    IconButton(
+                                                                        onClick = { onDuplicatePreset(preset) },
+                                                                        modifier = Modifier.testTag("duplicate_production_preset_${preset.id}")
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Default.ContentCopy,
+                                                                            contentDescription = "Duplicar variante ${preset.presentation}",
+                                                                            tint = MaterialTheme.colorScheme.primary,
+                                                                            modifier = Modifier.size(20.dp)
+                                                                        )
+                                                                    }
+                                                                    Icon(
+                                                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                                        contentDescription = "Ver detalle",
+                                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        modifier = Modifier.size(20.dp)
+                                                                    )
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
 
-                                                // Quick add variant for this Point of Sale
-                                                FilledTonalButton(
-                                                    onClick = { onAddPresetForPoint(point.selectorCode) },
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(40.dp)
+                                                // Quick add variant or AI scan for this Point of Sale
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Add,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(
-                                                        text = "Agregar variante",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    FilledTonalButton(
+                                                        onClick = { onAddPresetForPoint(point.selectorCode) },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(48.dp)
+                                                            .testTag("add_variant_for_${point.canonicalKey}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Add,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Text(
+                                                            text = "Nueva",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            onAddPresetFromAiScan(
+                                                                point.selectorCode,
+                                                                ProductionAiScanLaunchTrigger.GALLERY
+                                                            )
+                                                        },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(48.dp)
+                                                            .testTag("scan_variant_for_${point.canonicalKey}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.AutoAwesome,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Text(
+                                                            text = "Escanear IA",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -2368,14 +2465,23 @@ private fun ProductionDatabaseModal(
                             }
 
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilledTonalIconButton(
+                                    onClick = { onDuplicatePreset(detailPreset) },
+                                    modifier = Modifier.testTag("duplicate_production_preset_detail_icon_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = "Duplicar variante",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                FilledTonalIconButton(
                                     onClick = { onEditPreset(detailPreset) },
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .testTag("edit_production_preset_detail_button")
+                                    modifier = Modifier.testTag("edit_production_preset_detail_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
@@ -2385,8 +2491,7 @@ private fun ProductionDatabaseModal(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { pendingDeletePreset = detailPreset },
-                                    modifier = Modifier.size(40.dp)
+                                    onClick = { pendingDeletePreset = detailPreset }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DeleteOutline,
@@ -2605,19 +2710,26 @@ private fun ProductionDatabaseModal(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
-                                onClick = { selectedPresetIdForDetail = null },
+                            FilledTonalButton(
+                                onClick = { onDuplicatePreset(detailPreset) },
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
+                                    .testTag("duplicate_production_preset_detail_button")
                             ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Volver",
+                                    text = "Duplicar",
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2661,33 +2773,55 @@ private fun ProductionDatabaseModal(
 @Composable
 private fun ProductionPresetEditorDialog(
     initialPreset: ProductionPreset?,
+    cloneSourcePreset: ProductionPreset? = null,
     initialPointCode: String? = null,
+    initialAiAutoTrigger: ProductionAiScanLaunchTrigger = ProductionAiScanLaunchTrigger.NONE,
+    onAiAutoTriggerConsumed: () -> Unit = {},
     activePoints: List<ActiveProductionPoint>,
     orderedComidas: List<String>,
     onDismiss: () -> Unit,
     onSave: (ProductionPreset) -> Unit,
     onDelete: (String) -> Unit
 ) {
+    val isCloning = initialPreset == null && cloneSourcePreset != null
+    val seedPreset = initialPreset ?: cloneSourcePreset
+    val sourceTotalPieces = remember(cloneSourcePreset) {
+        cloneSourcePreset?.distribution?.values?.sum() ?: 0L
+    }
+
     val defaultCode = initialPointCode?.takeIf { it.isNotBlank() }
         ?: activePoints.firstOrNull()?.selectorCode
         ?: "COLO"
-    var pointOfSale by rememberSaveable(initialPreset?.id, initialPointCode) {
+    var pointOfSale by rememberSaveable(initialPreset?.id, cloneSourcePreset?.id, initialPointCode) {
         mutableStateOf(
-            initialPreset?.pointOfSale?.let { ProductionPreset.selectorCodeForPoint(it) } ?: defaultCode
+            seedPreset?.pointOfSale?.let { ProductionPreset.selectorCodeForPoint(it) } ?: defaultCode
         )
     }
-    var presentationName by rememberSaveable(initialPreset?.id) {
-        mutableStateOf(initialPreset?.presentation ?: "")
+    var presentationName by rememberSaveable(initialPreset?.id, cloneSourcePreset?.id) {
+        val initialText = when {
+            initialPreset != null -> initialPreset.presentation
+            cloneSourcePreset != null -> {
+                val trimmed = cloneSourcePreset.presentation.trim()
+                if (trimmed.isBlank() || trimmed.toLongOrNull() != null) {
+                    // Leave empty so the presentation auto-tracks the edited piece total (e.g. 80 -> 90)
+                    ""
+                } else {
+                    "$trimmed (copia)"
+                }
+            }
+            else -> ""
+        }
+        mutableStateOf(initialText)
     }
     var newComidaInput by rememberSaveable { mutableStateOf("") }
 
-    val quantitiesMap = remember(initialPreset) {
+    val quantitiesMap = remember(initialPreset?.id, cloneSourcePreset?.id) {
         mutableStateMapOf<String, String>().apply {
             orderedComidas.forEach { c ->
-                val v = initialPreset?.distribution?.get(c) ?: 0L
+                val v = seedPreset?.distribution?.get(c) ?: 0L
                 put(c, if (v > 0L) v.toString() else "0")
             }
-            initialPreset?.distribution?.forEach { (k, v) ->
+            seedPreset?.distribution?.forEach { (k, v) ->
                 put(k, v.toString())
             }
         }
@@ -2720,7 +2854,11 @@ private fun ProductionPresetEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (initialPreset == null) "Nueva Variante" else "Editar Variante",
+                        text = when {
+                            initialPreset != null -> "Editar Variante"
+                            isCloning -> "Duplicar Variante"
+                            else -> "Nueva Variante"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
@@ -2743,6 +2881,85 @@ private fun ProductionPresetEditorDialog(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Cloning context banner so user clearly knows the original variant remains untouched
+                    if (isCloning && cloneSourcePreset != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cloning_source_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Base clonada: ${cloneSourcePreset.pointOfSale} • ${cloneSourcePreset.presentation} ($sourceTotalPieces pz)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "Modifica solo las piezas faltantes para crear la nueva variante sin alterar la original.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Ultra-Intelligent AI Image Scanner (WhatsApp screenshots or handwritten paper notes)
+                    ProductionVariantAiScanCard(
+                        activePoints = activePoints,
+                        orderedComidas = orderedComidas,
+                        currentPointCode = pointOfSale,
+                        initialAutoTrigger = initialAiAutoTrigger,
+                        onAutoTriggerConsumed = onAiAutoTriggerConsumed,
+                        onScanSuccess = { scanResult ->
+                            scanResult.detectedPointSelectorCode
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { detectedCode ->
+                                    pointOfSale = detectedCode
+                                }
+
+                            if (scanResult.suggestedPresentation.isNotBlank()) {
+                                val trimmedPres = scanResult.suggestedPresentation.trim()
+                                // Keep blank when purely equal to detected sum so auto-presentation stays reactive
+                                presentationName = if (trimmedPres == scanResult.detectedSumPieces.toString()) {
+                                    ""
+                                } else {
+                                    trimmedPres
+                                }
+                            } else if (initialPreset == null) {
+                                presentationName = ""
+                            }
+
+                            if (scanResult.distribution.isNotEmpty()) {
+                                // Reset existing rows to 0 so stale values don't pollute the scanned distribution
+                                val existingKeys = quantitiesMap.keys.toList()
+                                existingKeys.forEach { key ->
+                                    quantitiesMap[key] = "0"
+                                }
+                                scanResult.distribution.forEach { (comida, qty) ->
+                                    quantitiesMap[comida] = qty.coerceAtLeast(0L).toString()
+                                }
+                            }
+                        }
+                    )
+
                     // 1. Punto de Venta
                     OutlinedTextField(
                         value = pointOfSale,
@@ -2782,7 +2999,7 @@ private fun ProductionPresetEditorDialog(
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 )
                             }
                         }
@@ -2813,12 +3030,18 @@ private fun ProductionPresetEditorDialog(
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.weight(1f)
                         )
+                        val deltaSuffix = if (isCloning && totalCalculated != sourceTotalPieces) {
+                            val diff = totalCalculated - sourceTotalPieces
+                            if (diff > 0) " (+$diff)" else " ($diff)"
+                        } else {
+                            ""
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Text(
-                                text = "Total: $totalCalculated pz",
+                                text = "Total: $totalCalculated pz$deltaSuffix",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -2855,14 +3078,13 @@ private fun ProductionPresetEditorDialog(
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 FilledTonalIconButton(
                                     onClick = {
                                         val next = (currentVal - 1L).coerceAtLeast(0L)
                                         quantitiesMap[comida] = next.toString()
-                                    },
-                                    modifier = Modifier.size(36.dp)
+                                    }
                                 ) {
                                     Text("-", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                                 }
@@ -2882,8 +3104,7 @@ private fun ProductionPresetEditorDialog(
                                     onClick = {
                                         val next = currentVal + 1L
                                         quantitiesMap[comida] = next.toString()
-                                    },
-                                    modifier = Modifier.size(36.dp)
+                                    }
                                 ) {
                                     Text("+", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                                 }
@@ -2971,10 +3192,21 @@ private fun ProductionPresetEditorDialog(
                             val finalDist = quantitiesMap.mapValues { (_, v) ->
                                 (v.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                             }
-                            val finalPresentation = presentationName.trim().ifBlank {
+                            val basePresentation = presentationName.trim().ifBlank {
                                 finalDist.values.sum().toString()
                             }
                             val normalizedCode = ProductionPreset.selectorCodeForPoint(pointOfSale)
+                            val finalPresentation = if (
+                                isCloning &&
+                                cloneSourcePreset != null &&
+                                ProductionPreset.canonicalPosKey(normalizedCode) ==
+                                    ProductionPreset.canonicalPosKey(cloneSourcePreset.pointOfSale) &&
+                                basePresentation.equals(cloneSourcePreset.presentation.trim(), ignoreCase = true)
+                            ) {
+                                "$basePresentation (copia)"
+                            } else {
+                                basePresentation
+                            }
                             onSave(
                                 ProductionPreset(
                                     id = initialPreset?.id ?: UUID.randomUUID().toString(),
@@ -2993,7 +3225,7 @@ private fun ProductionPresetEditorDialog(
                             .testTag("save_production_preset_button")
                     ) {
                         Text(
-                            text = "Guardar",
+                            text = if (isCloning) "Guardar copia" else "Guardar",
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

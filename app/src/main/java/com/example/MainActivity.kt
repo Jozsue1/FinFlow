@@ -263,6 +263,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         AppOperationalPreferences.ensureLoaded(this)
         if (intent?.getBooleanExtra(VoiceExpenseLauncherHelper.EXTRA_BYPASS_CAR_MODE, false) == true) {
             VoiceExpenseLauncherHelper.bypassCarModeInSession = true
@@ -273,7 +274,6 @@ class MainActivity : FragmentActivity() {
         }
         ProductionFireTimerManager.attachContext(this)
         SecurityIntegrityGuard.verifyRuntimeIntegrity(this, window)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             var selectedThemePreset by rememberSaveable {

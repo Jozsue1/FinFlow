@@ -1,0 +1,583 @@
+package com.example.assistant
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.util.Log
+import com.example.data.model.ProductionPreset
+import com.example.ui.screens.ActiveProductionPoint
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.Normalizer
+import java.util.Locale
+
+data class ScannedComidaItem(
+    val comidaName: String,
+    val quantity: Long,
+    val rawSourceText: String = "",
+    val confidence: String = "ALTA",
+    val isNewComida: Boolean = false
+)
+
+data class ScannedProductionVariantResult(
+    val detectedPointSelectorCode: String?,
+    val suggestedPresentation: String,
+    val expectedTotalPieces: Long?,
+    val distribution: Map<String, Long>,
+    val items: List<ScannedComidaItem>,
+    val confidenceLevel: String,
+    val summaryNotes: String,
+    val warnings: List<String>
+) {
+    val detectedSumPieces: Long
+        get() = distribution.values.sum()
+}
+
+sealed interface ProductionAiScanState {
+    data object Idle : ProductionAiScanState
+    data class Scanning(val statusMessage: String) : ProductionAiScanState
+    data class Success(val result: ScannedProductionVariantResult) : ProductionAiScanState
+    data class Error(val message: String) : ProductionAiScanState
+}
+
+/**
+ * Ultra-intelligent multimodal scanner powered by Firebase AI Logic (Gemini) that deciphers
+ * WhatsApp/chat screenshots, printed lists, and messy or abbreviated handwritten paper notes
+ * into structured production variant distributions.
+ */
+object ProductionVariantAiScanner {
+
+    private const val TAG = "ProdVariantAiScanner"
+    private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+    private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+    private const val PRIMARY_TIMEOUT_MS = 25_000L
+    private const val FALLBACK_TIMEOUT_MS = 35_000L
+    private const val MAX_IMAGE_EDGE_PX = 1600
+
+    private val systemPromptText = """
+        Eres un experto de élite en lectura óptica (OCR) y descifrado de pedidos de producción para un negocio mexicano de gorditas y guisos.
+        Tu misión es analizar imágenes que pueden ser:
+        1) Capturas de pantalla de WhatsApp, Messenger, SMS u otras apps de mensajería.
+        2) Fotografías de hojas de papel escritas a mano (incluso con letra cursiva difícil, rayones, tachaduras, abreviaturas extremas, marcas de conteo o correcciones).
+        3) Tablas, pizarras o notas rápidas.
+
+        REGLAS ESTRICTAS DE INTELIGENCIA Y PRECISIÓN:
+        - Ignora completamente ruido de capturas de pantalla: horas (ej. 10:42 a.m., 14:35), porcentaje de batería, señal, fechas, nombres de contacto irrelevantes, saludos ("buenos días", "gracias", "listo") o números de teléfono. NUNCA confundas una hora o fecha con piezas de comida.
+        - Interpreta correctamente abreviaturas, errores ortográficos y escritura rápida mexicana:
+          * "Rajas": raj, rj, rjs, r, raja, r c/q, rajas con queso
+          * "Chile": ch, chi, chil, chile rojo, chile verde, pic, ch. (distínguelo con cuidado de Choriso, Choriqueso y Chorichile)
+          * "Frijoles": frij, fr, fj, f, frijol, frj, frijoles c/q
+          * "Queso": q, qso, que, qs, ques, as, asadero, q.
+          * "Requesón": req, rq, requ, reque, rqsn, requeson
+          * "Mixtas": mix, mx, mxt, m, mixta, combinadas, comb
+          * "Prensado": pren, pr, pre, prns, chich, chicharron, chicharrón, prens, prensad
+          * "Pella": pel, pella, pl, p.lla, chich pella, de pella
+          * "Choriso": chor, cho, chz, chorizo, chori (respeta la ortografía del catálogo si dice "Choriso")
+          * "Choriqueso": chq, chorq, choriq, ch/q, cho/q, chorizo c/q, chorizo con queso, ch c/q, chori queso, choriq
+          * "Chorichile": chch, chorch, chorich, ch/ch, cho/ch, chorizo c/ch, chorizo con chile, chori chile
+        - Cantidades: el número puede aparecer ANTES o DESPUÉS del guiso ("10 pren", "pren 10", "pren: 10", "pren - 10", "10 de prensado").
+        - Operaciones y marcas: si hay sumas ("5+5", "10 y 4"), súmalas. Si hay marcas de conteo (palitos ||||), cuéntalas.
+        - Correcciones y tachaduras: si un número está tachado y reescrito al lado, o en WhatsApp un mensaje posterior corrige el anterior ("perdón, de rajas ponme 8 en vez de 6"), usa EXCLUSIVAMENTE el valor final corregido y anótalo brevemente en summaryNotes.
+        - Múltiples renglones del mismo guiso (sin corrección): súmalos para obtener el total de ese guiso.
+        - Validación matemática inteligente: si la imagen muestra un total escrito (ej. "Total 80", "Josué 90", "= 64"), suma tus cantidades extraídas y compáralas con ese total. Si algún dígito manuscrito es ambiguo (ej. 3 vs 8, 1 vs 7, 5 vs 6), usa el total escrito como restricción matemática para deducir el dígito correcto. Si aun así hay diferencia real en la nota original, NO inventes cantidades falsas: reporta exactamente lo que dice la nota y agrega una advertencia clara en "warnings".
+        - Mapeo al catálogo: usa SIEMPRE el nombre exacto del catálogo de guisos provisto por el usuario cuando corresponda. Solo crea un guiso nuevo (isNewComida=true) si claramente pide un guiso que no existe en el catálogo (ej. Deshebrada, Picadillo, Papas, Asado, Discada, Verde, Rojo).
+        - Punto de venta: detecta si la imagen menciona algún punto de venta del catálogo (ej. Josué/JOSU, Colonia/COLO, Jaco/CHEV, Jacobo/HUAR/Huarache, Pedidos/PEDI, Ruth/RUTH) y devuelve su código selector exacto. Si no se menciona, deja detectedPointOfSale vacío "".
+        - Presentación sugerida: si menciona un nombre de variante o total (ej. "90", "80", "Especial 64"), devuélvelo en suggestedPresentation; si no, deja "".
+        - Nunca devuelvas cantidades negativas. Si un guiso aparece explícitamente con 0, puedes omitirlo o poner 0.
+        - Responde SIEMPRE estrictamente en el JSON definido por el esquema, con notas en español claro y conciso.
+    """.trimIndent()
+
+    private val responseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "detectedPointOfSale" to Schema.string(
+                    description = "Código selector exacto del punto de venta detectado (ej. JOSU, COLO, CHEV, HUAR, PEDI, RUTH) o cadena vacía si no aparece en la imagen."
+                ),
+                "suggestedPresentation" to Schema.string(
+                    description = "Nombre o número de presentación detectado (ej. '90', '80', 'Especial 70') o cadena vacía si no aparece."
+                ),
+                "expectedTotalPieces" to Schema.integer(
+                    description = "Total de piezas escrito explícitamente en la imagen (0 si no se escribió ningún total)."
+                ),
+                "items" to Schema.array(
+                    description = "Lista de guisos y cantidades extraídas de la imagen.",
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "comidaName" to Schema.string(
+                                description = "Nombre exacto del guiso del catálogo del usuario, o nombre limpio capitalizado si es un guiso nuevo."
+                            ),
+                            "quantity" to Schema.integer(
+                                description = "Cantidad entera no negativa de piezas para este guiso."
+                            ),
+                            "rawSourceText" to Schema.string(
+                                description = "Texto o abreviatura original observada en la imagen (ej. 'chq 8', 'pren 20')."
+                            ),
+                            "confidence" to Schema.string(
+                                description = "Nivel de confianza de esta línea: ALTA, MEDIA o BAJA."
+                            ),
+                            "isNewComida" to Schema.boolean(
+                                description = "true solo si el guiso no pertenece al catálogo provisto."
+                            )
+                        )
+                    )
+                ),
+                "confidenceLevel" to Schema.string(
+                    description = "Confianza global de la lectura: ALTA, MEDIA o BAJA."
+                ),
+                "summaryNotes" to Schema.string(
+                    description = "Resumen breve en español explicando lo que se descifró (especialmente abreviaturas o letra difícil)."
+                ),
+                "warnings" to Schema.array(
+                    description = "Lista de advertencias cortas en español si algún número estaba borroso, tachado o la suma no coincide con el total escrito.",
+                    items = Schema.string()
+                )
+            )
+        )
+    }
+
+    private val primaryModel: GenerativeModel by lazy {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = PRIMARY_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.1f
+                maxOutputTokens = 4096
+                responseMimeType = "application/json"
+                responseSchema = this@ProductionVariantAiScanner.responseSchema
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+            systemInstruction = content { text(systemPromptText) }
+        )
+    }
+
+    private val fallbackModel: GenerativeModel by lazy {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = FALLBACK_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.1f
+                maxOutputTokens = 4096
+                responseMimeType = "application/json"
+                responseSchema = this@ProductionVariantAiScanner.responseSchema
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content { text(systemPromptText) }
+        )
+    }
+
+    /**
+     * Loads an image from [imageUri], applies EXIF orientation correction so sideways camera shots
+     * of handwritten notes are upright, and downscales to at most [MAX_IMAGE_EDGE_PX] on the longest side.
+     */
+    suspend fun loadOrientedBitmap(context: Context, imageUri: Uri): Bitmap = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+
+        // Pass 1: Read bounds without allocating pixels
+        val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(imageUri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOptions)
+        } ?: throw IllegalArgumentException("No se pudo abrir la imagen seleccionada.")
+
+        val rawWidth = boundsOptions.outWidth
+        val rawHeight = boundsOptions.outHeight
+        if (rawWidth <= 0 || rawHeight <= 0) {
+            throw IllegalArgumentException("El archivo seleccionado no contiene una imagen válida.")
+        }
+
+        // Compute power-of-two sample size to stay memory-safe on mobile devices
+        var sampleSize = 1
+        while (maxOf(rawWidth / sampleSize, rawHeight / sampleSize) > MAX_IMAGE_EDGE_PX * 2) {
+            sampleSize *= 2
+        }
+
+        // Pass 2: Decode sampled bitmap
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = resolver.openInputStream(imageUri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOptions)
+        } ?: throw IllegalArgumentException("No se pudo decodificar la imagen.")
+
+        // Read EXIF orientation (crucial for handwritten notes photographed with device camera)
+        val exifOrientation = try {
+            resolver.openInputStream(imageUri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+
+        val rotated = applyExifTransform(decoded, exifOrientation)
+        if (rotated !== decoded) {
+            decoded.recycle()
+        }
+
+        // Exact final downscale to MAX_IMAGE_EDGE_PX if still larger
+        val longest = maxOf(rotated.width, rotated.height)
+        if (longest > MAX_IMAGE_EDGE_PX) {
+            val scale = MAX_IMAGE_EDGE_PX.toFloat() / longest.toFloat()
+            val targetW = (rotated.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (rotated.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(rotated, targetW, targetH, true)
+            if (scaled !== rotated) {
+                rotated.recycle()
+            }
+            scaled
+        } else {
+            rotated
+        }
+    }
+
+    private fun applyExifTransform(source: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return source
+        }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }
+
+    /**
+     * Analyzes [bitmap] using Firebase AI Logic (Gemini) with streaming and automatic failover,
+     * returning a structured [ScannedProductionVariantResult] mapped directly onto the user's
+     * active catalog of points of sale and comidas.
+     */
+    suspend fun scanVariantFromBitmap(
+        bitmap: Bitmap,
+        activePoints: List<ActiveProductionPoint>,
+        orderedComidas: List<String>,
+        currentPointCode: String? = null,
+        onStatusUpdate: (String) -> Unit = {}
+    ): ScannedProductionVariantResult = withContext(Dispatchers.IO) {
+        val posContext = activePoints.joinToString("\n") { pt ->
+            "- Código: ${pt.selectorCode} | Nombre: ${pt.posDisplayName} | Alias: ${pt.canonicalKey}, ${pt.tableHeaderCode}"
+        }.ifBlank {
+            "- COLO (Colonia)\n- CHEV (Jaco)\n- JOSU (Josue)\n- HUAR (Jacobo / Huarache)\n- PEDI (Pedidos)\n- RUTH (Ruth)"
+        }
+
+        val comidasContext = orderedComidas.joinToString(", ").ifBlank {
+            ProductionPreset.DEFAULT_COMIDAS.joinToString(", ")
+        }
+
+        val currentPosHint = currentPointCode?.takeIf { it.isNotBlank() }?.let {
+            "\nPunto de venta actualmente seleccionado en el formulario (solo úsalo si no aparece ninguno en la imagen): $it"
+        }.orEmpty()
+
+        val userPrompt = """
+            Analiza cuidadosamente esta imagen (puede ser captura de WhatsApp/chat o foto de papel escrito a mano con letra difícil o abreviaturas) y extrae la distribución de piezas por guiso para crear una variante de producción.
+
+            CATÁLOGO DE PUNTOS DE VENTA DISPONIBLES:
+            $posContext
+            $currentPosHint
+
+            CATÁLOGO EXACTO DE GUISOS/COMIDAS (mapea a estos nombres exactos siempre que correspondan):
+            [$comidasContext]
+
+            Instrucciones adicionales:
+            1. Examina cada línea, número, abreviatura, suma, corrección o tachadura en la imagen.
+            2. Si hay un total escrito, verifica la suma de tus ítems contra ese total para desambiguar dígitos manuscritos dudosos.
+            3. En summaryNotes, explica de forma muy breve qué abreviaturas o notas manuscritas descifraste (ej. "Descifrado: pren->Prensado 20, chq->Choriqueso 8").
+            4. Devuelve únicamente el JSON estructurado según el esquema.
+        """.trimIndent()
+
+        val promptContent = content {
+            image(bitmap)
+            text(userPrompt)
+        }
+
+        onStatusUpdate("Analizando imagen y descifrando letra...")
+
+        val rawJson = try {
+            withTimeout(PRIMARY_TIMEOUT_MS) {
+                collectStreamText(primaryModel, promptContent)
+            }
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms, falling back to $FALLBACK_MODEL", e)
+                onStatusUpdate("Reintentando análisis rápido...")
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    collectStreamText(fallbackModel, promptContent)
+                }
+            } else {
+                throw e
+            }
+        } catch (e: Exception) {
+            if (isTransientFallbackError(e)) {
+                Log.w(TAG, "Primary model transient failure (${e.message}), falling back to $FALLBACK_MODEL", e)
+                onStatusUpdate("Reintentando con motor alterno...")
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    collectStreamText(fallbackModel, promptContent)
+                }
+            } else {
+                Log.e(TAG, "Non-retryable AI scan error", e)
+                throw e
+            }
+        }
+
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("La IA no devolvió datos legibles para esta imagen. Intenta con una foto más nítida.")
+        }
+
+        parseAndNormalizeResponse(
+            rawJson = rawJson,
+            activePoints = activePoints,
+            orderedComidas = orderedComidas
+        )
+    }
+
+    private suspend fun collectStreamText(
+        model: GenerativeModel,
+        promptContent: com.google.firebase.ai.type.Content
+    ): String {
+        val sb = StringBuilder()
+        model.generateContentStream(promptContent).collect { chunk ->
+            chunk.text?.let { sb.append(it) }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun isTransientFallbackError(e: Exception): Boolean {
+        if (e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty()
+            return msg.contains("429") || msg.contains("503") || msg.contains("504") ||
+                msg.contains("overloaded", ignoreCase = true) ||
+                msg.contains("unavailable", ignoreCase = true) ||
+                msg.contains("resource exhausted", ignoreCase = true)
+        }
+        return false
+    }
+
+    private fun parseAndNormalizeResponse(
+        rawJson: String,
+        activePoints: List<ActiveProductionPoint>,
+        orderedComidas: List<String>
+    ): ScannedProductionVariantResult {
+        val json = JSONObject(rawJson)
+
+        val rawPos = json.optString("detectedPointOfSale", "").trim()
+        val resolvedPosCode = resolveSelectorCode(rawPos, activePoints)
+
+        val rawPresentation = json.optString("suggestedPresentation", "").trim()
+        val expectedTotalRaw = json.optLong("expectedTotalPieces", 0L)
+        val expectedTotal = expectedTotalRaw.takeIf { it > 0L }
+
+        val confidenceLevel = json.optString("confidenceLevel", "MEDIA")
+            .trim()
+            .uppercase(Locale.ROOT)
+            .let { if (it in setOf("ALTA", "MEDIA", "BAJA")) it else "MEDIA" }
+
+        val summaryNotes = json.optString("summaryNotes", "").trim()
+
+        val warnings = mutableListOf<String>()
+        val warningsArray = json.optJSONArray("warnings") ?: JSONArray()
+        for (i in 0 until warningsArray.length()) {
+            val w = warningsArray.optString(i, "").trim()
+            if (w.isNotBlank()) warnings.add(w)
+        }
+
+        val itemsArray = json.optJSONArray("items") ?: JSONArray()
+        val normalizedDistribution = linkedMapOf<String, Long>()
+        val parsedItems = mutableListOf<ScannedComidaItem>()
+
+        for (i in 0 until itemsArray.length()) {
+            val obj = itemsArray.optJSONObject(i) ?: continue
+            val rawName = obj.optString("comidaName", "").trim()
+            val qty = obj.optLong("quantity", 0L).coerceAtLeast(0L)
+            if (rawName.isBlank()) continue
+
+            val rawSourceText = obj.optString("rawSourceText", "").trim()
+            val itemConf = obj.optString("confidence", "ALTA").trim().uppercase(Locale.ROOT)
+            val catalogMatch = matchComidaToCatalog(rawName, orderedComidas)
+            val finalComidaName = catalogMatch ?: cleanNewComidaName(rawName)
+            val isNew = catalogMatch == null
+
+            if (qty > 0L || obj.optBoolean("isNewComida", false)) {
+                normalizedDistribution[finalComidaName] = (normalizedDistribution[finalComidaName] ?: 0L) + qty
+                parsedItems.add(
+                    ScannedComidaItem(
+                        comidaName = finalComidaName,
+                        quantity = qty,
+                        rawSourceText = rawSourceText,
+                        confidence = itemConf,
+                        isNewComida = isNew
+                    )
+                )
+            }
+        }
+
+        val sumPieces = normalizedDistribution.values.sum()
+        if (expectedTotal != null && expectedTotal > 0L && sumPieces > 0L && sumPieces != expectedTotal) {
+            val diffMsg = "El total escrito en la imagen ($expectedTotal pz) difiere de la suma detectada ($sumPieces pz). Revisa las cantidades antes de guardar."
+            if (warnings.none { it.contains(expectedTotal.toString()) && it.contains(sumPieces.toString()) }) {
+                warnings.add(0, diffMsg)
+            }
+        }
+
+        if (parsedItems.isEmpty()) {
+            warnings.add("No se detectaron cantidades claras de guisos en la imagen. Prueba acercando más la cámara o mejorando la luz.")
+        }
+
+        return ScannedProductionVariantResult(
+            detectedPointSelectorCode = resolvedPosCode,
+            suggestedPresentation = rawPresentation,
+            expectedTotalPieces = expectedTotal,
+            distribution = normalizedDistribution,
+            items = parsedItems,
+            confidenceLevel = confidenceLevel,
+            summaryNotes = summaryNotes.ifBlank {
+                if (parsedItems.isNotEmpty()) {
+                    "Se detectaron ${parsedItems.size} guisos con un total de $sumPieces pz."
+                } else {
+                    "No se encontraron guisos legibles en la imagen."
+                }
+            },
+            warnings = warnings
+        )
+    }
+
+    private fun resolveSelectorCode(
+        rawPos: String,
+        activePoints: List<ActiveProductionPoint>
+    ): String? {
+        if (rawPos.isBlank()) return null
+        val cKey = ProductionPreset.canonicalPosKey(rawPos)
+        val exactActive = activePoints.firstOrNull {
+            it.canonicalKey == cKey ||
+                it.selectorCode.equals(rawPos, ignoreCase = true) ||
+                it.posDisplayName.equals(rawPos, ignoreCase = true) ||
+                it.tableHeaderCode.equals(rawPos, ignoreCase = true)
+        }
+        if (exactActive != null) return exactActive.selectorCode
+
+        // Check normalized partial containment for user-defined points of sale
+        val normRaw = normalizeToken(rawPos)
+        val fuzzyActive = activePoints.firstOrNull { pt ->
+            val normDisplay = normalizeToken(pt.posDisplayName)
+            val normSelector = normalizeToken(pt.selectorCode)
+            normRaw.length >= 3 && (normDisplay.contains(normRaw) || normRaw.contains(normDisplay) || normSelector == normRaw)
+        }
+        return fuzzyActive?.selectorCode ?: ProductionPreset.selectorCodeForPoint(rawPos)
+    }
+
+    private fun matchComidaToCatalog(rawName: String, orderedComidas: List<String>): String? {
+        val normInput = normalizeToken(rawName)
+        if (normInput.isBlank()) return null
+
+        // 1. Exact accent-insensitive match
+        orderedComidas.firstOrNull { normalizeToken(it) == normInput }?.let { return it }
+
+        // 2. Common phonetic/orthographic Spanish variations (e.g. Chorizo <-> Choriso, Frijol <-> Frijoles, Mixta <-> Mixtas)
+        val canonicalAliases = mapOf(
+            "chorizo" to "choriso",
+            "chori" to "choriso",
+            "frijol" to "frijoles",
+            "frijoles con queso" to "frijoles",
+            "raja" to "rajas",
+            "rajas con queso" to "rajas",
+            "mixta" to "mixtas",
+            "combinada" to "mixtas",
+            "combinadas" to "mixtas",
+            "chicharron" to "prensado",
+            "chicharron prensado" to "prensado",
+            "chicharron de pella" to "pella",
+            "requeson" to "requeson",
+            "chorizo con queso" to "choriqueso",
+            "chori queso" to "choriqueso",
+            "chorizo queso" to "choriqueso",
+            "chorizo con chile" to "chorichile",
+            "chori chile" to "chorichile",
+            "chorizo chile" to "chorichile",
+            "chile rojo" to "chile",
+            "chile verde" to "chile",
+            "asadero" to "queso"
+        )
+        val mappedAlias = canonicalAliases[normInput]
+        if (mappedAlias != null) {
+            orderedComidas.firstOrNull { normalizeToken(it) == mappedAlias }?.let { return it }
+        }
+
+        // 3. Singular/plural 's' tolerance
+        val singular = normInput.removeSuffix("s")
+        orderedComidas.firstOrNull {
+            val target = normalizeToken(it)
+            target.removeSuffix("s") == singular && singular.length >= 4
+        }?.let { return it }
+
+        return null
+    }
+
+    private fun cleanNewComidaName(rawName: String): String {
+        val cleaned = rawName.trim().replace("|", "").replace(":", "")
+        return cleaned.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
+        }.take(40)
+    }
+
+    private fun normalizeToken(raw: String): String {
+        val decomposed = Normalizer.normalize(raw.trim().lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        return decomposed
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    fun formatUserFriendlyError(error: Throwable): String {
+        val rawMsg = error.message.orEmpty()
+        Log.e(TAG, "Production variant image scan failed: $rawMsg", error)
+        return when {
+            error is TimeoutCancellationException ->
+                "El análisis tardó demasiado. Verifica tu conexión a internet e intenta de nuevo."
+            error is QuotaExceededException || rawMsg.contains("429") ->
+                "El servicio de IA está ocupado en este momento. Espera unos segundos y vuelve a intentar."
+            rawMsg.contains("403") || rawMsg.contains("App Check", ignoreCase = true) ->
+                "No se pudo verificar el acceso al servicio de IA (App Check). Intenta nuevamente."
+            rawMsg.contains("Unable to resolve host", ignoreCase = true) ||
+                rawMsg.contains("network", ignoreCase = true) ||
+                rawMsg.contains("offline", ignoreCase = true) ->
+                "Se requiere conexión a internet para analizar la imagen con IA."
+            rawMsg.isNotBlank() ->
+                "No se pudo analizar la imagen: $rawMsg"
+            else ->
+                "Ocurrió un error al analizar la imagen. Intenta de nuevo."
+        }
+    }
+}
