@@ -301,8 +301,10 @@ private fun formatShortDueDayMonth(millis: Long): String {
 
 /**
  * Formats a payment plan's due-date label using relative weekday wording for plans
- * whose due date falls in the current ISO week ("Vence el lunes") or the following
- * ISO week ("Vence el próximo martes"). Any plan outside those two weeks uses [fallback].
+ * whose due date falls in the current Sunday-to-Saturday week ("Vence el lunes") or the
+ * following Sunday-to-Saturday week ("Vence el próximo martes"). Starting on Sundays,
+ * Monday through Saturday of the upcoming week display directly as "Vence el lunes",
+ * "Vence el martes", etc. Any plan outside those two weeks uses [fallback].
  */
 private fun formatPlanDueLabel(
     dueDateMillis: Long,
@@ -312,18 +314,27 @@ private fun formatPlanDueLabel(
     if (dueDateMillis <= 0L) return fallback()
     val normalizedDue = PaymentPlan.normalizeCalendarDateMillis(dueDateMillis)
     val normalizedRef = PaymentPlan.normalizeCalendarDateMillis(referenceMillis)
-    val (currentYear, currentWeek) = LedgerTransaction.computeYearAndWeek(normalizedRef)
-    val nextWeekMillis = Calendar.getInstance().apply {
+    val currentWeekStart = PaymentPlan.startOfCustomWeekMillis(
+        dateMillis = normalizedRef,
+        weekStartDayOfWeek = Calendar.SUNDAY
+    )
+    val nextWeekRefMillis = Calendar.getInstance().apply {
         timeInMillis = normalizedRef
         add(Calendar.DAY_OF_YEAR, 7)
     }.timeInMillis
-    val (nextYear, nextWeek) = LedgerTransaction.computeYearAndWeek(nextWeekMillis)
-    val (dueYear, dueWeek) = LedgerTransaction.computeYearAndWeek(normalizedDue)
+    val nextWeekStart = PaymentPlan.startOfCustomWeekMillis(
+        dateMillis = nextWeekRefMillis,
+        weekStartDayOfWeek = Calendar.SUNDAY
+    )
+    val dueWeekStart = PaymentPlan.startOfCustomWeekMillis(
+        dateMillis = normalizedDue,
+        weekStartDayOfWeek = Calendar.SUNDAY
+    )
     val dayName = dayOfWeekSpanishName(normalizedDue).lowercase(Locale("es", "MX"))
     if (dayName.isEmpty()) return fallback()
-    return when {
-        dueYear == currentYear && dueWeek == currentWeek -> "Vence el $dayName"
-        dueYear == nextYear && dueWeek == nextWeek -> "Vence el próximo $dayName"
+    return when (dueWeekStart) {
+        currentWeekStart -> "Vence el $dayName"
+        nextWeekStart -> "Vence el próximo $dayName"
         else -> fallback()
     }
 }
