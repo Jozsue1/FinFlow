@@ -162,6 +162,14 @@ fun VehicleDetailDashboard(
             .sortedByDescending { it.dateMillis }
     }
 
+    val paymentHistory = remember(suautoSummary, linkedPlans) {
+        buildVehiclePaymentHistory(
+            suautoSummary = suautoSummary,
+            linkedPlans = linkedPlans,
+            shortDateFormat = shortDateFormat
+        )
+    }
+
     val totalFinanced = suautoSummary?.totalContractCapital ?: remember(linkedPlans) {
         linkedPlans.sumOf { it.plan.totalAmount }
     }
@@ -1112,96 +1120,29 @@ fun VehicleDetailDashboard(
             }
         }
 
-        // 6. Recent Fuel Loads List
-        if (fuelLoads.isNotEmpty()) {
-            item(key = "fuel_history_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "CARGAS RECIENTES",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.9.sp,
-                        color = colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${fuelLoads.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            items(fuelLoads.take(25), key = { it.id }) { tx ->
-                Surface(
-                    onClick = { onSelectFuelTransaction(tx) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = colorScheme.surface,
-                    border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("vehicle_fuel_item_${tx.id}")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = copper.copy(alpha = 0.14f),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.LocalGasStation,
-                                        contentDescription = null,
-                                        tint = copper,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Column {
-                                Text(
-                                    text = tx.reason.ifBlank { tx.productName.ifBlank { tx.category } },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = shortDateFormat.format(Date(tx.dateMillis)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = preciseCurrencyFormatter.format(tx.amount),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = copper
-                        )
+        // 6. Compact Unified History Hub (Pagos + Cargas with expandable bottom sheet)
+        item(key = "vehicle_history_hub") {
+            VehicleHistoryHubCard(
+                paymentHistory = paymentHistory,
+                fuelLoads = fuelLoads,
+                totalPaidAmount = totalPaidFinanced,
+                totalFuelAmount = totalFuelSpend,
+                emerald = emerald,
+                copper = copper,
+                gold = gold,
+                isDark = isDark,
+                currencyFormatter = currencyFormatter,
+                preciseCurrencyFormatter = preciseCurrencyFormatter,
+                shortDateFormat = shortDateFormat,
+                onAddFuelLoad = onAddFuelLoad,
+                onSelectFuelTransaction = onSelectFuelTransaction,
+                onSelectPaymentHistoryItem = { item ->
+                    when {
+                        item.suautoRow != null -> inspectedSuautoRow = item.suautoRow
+                        item.planId != null -> onOpenPaymentPlan(item.planId)
                     }
                 }
-            }
+            )
         }
     }
 
