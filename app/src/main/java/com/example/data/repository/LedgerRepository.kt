@@ -18,8 +18,10 @@ import com.example.data.model.PaymentStatus
 import com.example.data.model.PayrollRecord
 import com.example.data.model.PointOfSale
 import com.example.data.model.ProductionPreset
+import com.example.data.model.AguinaldoContribution
 import com.example.data.model.EmployeeRecord
 import com.example.data.model.TransactionType
+import com.example.data.model.VehicleRecord
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.android.gms.tasks.Task
@@ -157,6 +159,8 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                     paymentStatus = (data["paymentStatus"] as? String) ?: PaymentStatus.PAID.name,
                     reason = (data["reason"] as? String).orEmpty(),
                     details = (data["details"] as? String).orEmpty(),
+                    vehicleId = (data["vehicleId"] as? String).orEmpty(),
+                    vehicleName = (data["vehicleName"] as? String).orEmpty(),
                     createdAt = doc.getTimestamp("createdAt"),
                     updatedAt = doc.getTimestamp("updatedAt")
                 )
@@ -1008,34 +1012,36 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             val syncedExpenseId = if (hasPosExpense) targetExpenseId else ""
 
             val batch = db.batch()
-            batch.update(
-                docRef,
-                mapOf(
-                    "dateMillis" to transaction.dateMillis,
-                    "year" to year,
-                    "weekOfYear" to week,
-                    "category" to transaction.category,
-                    "categoryType" to resolvedCategoryType,
-                    "amount" to transaction.amount,
-                    "grossAmount" to transaction.grossAmount,
-                    "deductedExpenseAmount" to (if (hasPosExpense) transaction.deductedExpenseAmount else 0.0),
-                    "gorditasSold" to transaction.gorditasSold,
-                    "posId" to transaction.posId,
-                    "posName" to transaction.posName,
-                    "posUnitPrice" to transaction.posUnitPrice,
-                    "linkedExpenseReason" to (if (hasPosExpense) transaction.linkedExpenseReason else ""),
-                    "linkedExpenseId" to syncedExpenseId,
-                    "productId" to transaction.productId,
-                    "productName" to transaction.productName,
-                    "productUnit" to transaction.productUnit,
-                    "productQuantity" to transaction.productQuantity,
-                    "productUnitPrice" to transaction.productUnitPrice,
-                    "paymentStatus" to transaction.paymentStatus,
-                    "reason" to transaction.reason,
-                    "details" to transaction.details,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val updateFields = linkedMapOf<String, Any>(
+                "dateMillis" to transaction.dateMillis,
+                "year" to year,
+                "weekOfYear" to week,
+                "category" to transaction.category,
+                "categoryType" to resolvedCategoryType,
+                "amount" to transaction.amount,
+                "grossAmount" to transaction.grossAmount,
+                "deductedExpenseAmount" to (if (hasPosExpense) transaction.deductedExpenseAmount else 0.0),
+                "gorditasSold" to transaction.gorditasSold,
+                "posId" to transaction.posId,
+                "posName" to transaction.posName,
+                "posUnitPrice" to transaction.posUnitPrice,
+                "linkedExpenseReason" to (if (hasPosExpense) transaction.linkedExpenseReason else ""),
+                "linkedExpenseId" to syncedExpenseId,
+                "productId" to transaction.productId,
+                "productName" to transaction.productName,
+                "productUnit" to transaction.productUnit,
+                "productQuantity" to transaction.productQuantity,
+                "productUnitPrice" to transaction.productUnitPrice,
+                "paymentStatus" to transaction.paymentStatus,
+                "reason" to transaction.reason,
+                "details" to transaction.details,
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (transaction.vehicleId.isNotBlank() || transaction.vehicleName.isNotBlank()) {
+                updateFields["vehicleId"] = transaction.vehicleId.trim().take(128)
+                updateFields["vehicleName"] = transaction.vehicleName.trim().take(120)
+            }
+            batch.update(docRef, updateFields)
 
             if (hasPosExpense) {
                 val expenseRef = txCollection.document(targetExpenseId)
@@ -2185,6 +2191,220 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         require(payrollId.isNotBlank()) { "Payroll ID must not be blank" }
         val docRef = db.collection("users").document(uid)
             .collection("payroll_records").document(payrollId)
+        return try {
+            docRef.delete().awaitWithOfflineSupport()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // --- VEHICLES ("MIS AUTOS") ---
+
+    private fun parseVehicleDocument(doc: DocumentSnapshot, fallbackUserId: String): VehicleRecord? {
+        if (!doc.exists()) return null
+        val data = doc.data ?: return null
+        val parsedPrimary = (data["isPrimary"] as? Boolean) ?: (data["primary"] as? Boolean) ?: false
+        return try {
+            doc.toObject(
+                VehicleRecord::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )?.copy(
+                id = doc.id,
+                userId = (data["userId"] as? String)?.ifBlank { fallbackUserId } ?: fallbackUserId,
+                isPrimary = parsedPrimary
+            )?.normalized()
+        } catch (_: Exception) {
+            try {
+                VehicleRecord(
+                    id = doc.id,
+                    userId = (data["userId"] as? String)?.ifBlank { fallbackUserId } ?: fallbackUserId,
+                    make = (data["make"] as? String).orEmpty(),
+                    model = (data["model"] as? String).orEmpty(),
+                    year = (data["year"] as? Number)?.toInt() ?: 2025,
+                    financingName = (data["financingName"] as? String).orEmpty(),
+                    linkedPlanKeyword = (data["linkedPlanKeyword"] as? String).orEmpty(),
+                    linkedPlanGroupId = (data["linkedPlanGroupId"] as? String).orEmpty(),
+                    imageUrl = (data["imageUrl"] as? String).orEmpty(),
+                    isPrimary = parsedPrimary,
+                    createdAt = doc.getTimestamp("createdAt"),
+                    updatedAt = doc.getTimestamp("updatedAt")
+                ).normalized()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun observeVehicles(userId: String): Flow<List<VehicleRecord>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        val path = "users/$userId/vehicles"
+        emitAll(
+            db.collection("users").document(userId).collection("vehicles")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.mapNotNull { doc -> parseVehicleDocument(doc, userId) } }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<com.google.firebase.firestore.FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    try {
+                        val cached = db.collection("users").document(userId).collection("vehicles")
+                            .get(Source.CACHE).await()
+                        emit(cached.documents.mapNotNull { doc -> parseVehicleDocument(doc, userId) })
+                    } catch (_: Exception) {
+                        throw error
+                    }
+                }
+        )
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun saveVehicle(vehicle: VehicleRecord): Result<String> {
+        val uid = requireUserId()
+        val id = vehicle.id.ifBlank { "veh_${UUID.randomUUID()}" }
+        val docRef = db.collection("users").document(uid)
+            .collection("vehicles").document(id)
+        val normalized = vehicle.copy(id = id, userId = uid).normalized()
+        return try {
+            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
+            val existsAlready = cachedSnap?.exists() == true ||
+                vehicle.createdAt != null ||
+                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            if (existsAlready) {
+                try {
+                    docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
+                } catch (updateErr: com.google.firebase.firestore.FirebaseFirestoreException) {
+                    if (updateErr.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+                        docRef.set(normalized.toCreateMap(uid)).awaitWithOfflineSupport()
+                    } else {
+                        throw updateErr
+                    }
+                }
+            } else {
+                docRef.set(normalized.toCreateMap(uid)).awaitWithOfflineSupport()
+            }
+            Result.success(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteVehicle(vehicleId: String): Result<Unit> {
+        val uid = requireUserId()
+        require(vehicleId.isNotBlank()) { "Vehicle ID must not be blank" }
+        val docRef = db.collection("users").document(uid)
+            .collection("vehicles").document(vehicleId)
+        return try {
+            docRef.delete().awaitWithOfflineSupport()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // --- AGUINALDO CONTRIBUTIONS ("AGUINALDOS") ---
+
+    private fun parseAguinaldoDocument(doc: DocumentSnapshot, fallbackUserId: String): AguinaldoContribution? {
+        if (!doc.exists()) return null
+        return try {
+            doc.toObject(
+                AguinaldoContribution::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )?.copy(id = doc.id, userId = fallbackUserId)?.normalized()
+        } catch (_: Exception) {
+            try {
+                val data = doc.data ?: return null
+                AguinaldoContribution(
+                    id = doc.id,
+                    userId = (data["userId"] as? String)?.ifBlank { fallbackUserId } ?: fallbackUserId,
+                    employeeId = (data["employeeId"] as? String).orEmpty(),
+                    employeeName = (data["employeeName"] as? String).orEmpty(),
+                    year = (data["year"] as? Number)?.toInt() ?: AguinaldoContribution.defaultTargetYear(),
+                    weekOfYear = (data["weekOfYear"] as? Number)?.toInt() ?: 1,
+                    weeklySalarySnapshot = (data["weeklySalarySnapshot"] as? Number)?.toDouble() ?: 0.0,
+                    percentageApplied = (data["percentageApplied"] as? Number)?.toDouble() ?: AguinaldoContribution.DEFAULT_WEEKLY_PERCENTAGE,
+                    amount = (data["amount"] as? Number)?.toDouble() ?: 0.0,
+                    dateMillis = (data["dateMillis"] as? Number)?.toLong() ?: System.currentTimeMillis(),
+                    note = (data["note"] as? String).orEmpty(),
+                    createdAt = doc.getTimestamp("createdAt"),
+                    updatedAt = doc.getTimestamp("updatedAt")
+                ).normalized()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun observeAguinaldoContributions(userId: String): Flow<List<AguinaldoContribution>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        val path = "users/$userId/aguinaldo_contributions"
+        emitAll(
+            db.collection("users").document(userId).collection("aguinaldo_contributions")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.mapNotNull { doc -> parseAguinaldoDocument(doc, userId) } }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<com.google.firebase.firestore.FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    try {
+                        val cached = db.collection("users").document(userId).collection("aguinaldo_contributions")
+                            .get(Source.CACHE).await()
+                        emit(cached.documents.mapNotNull { doc -> parseAguinaldoDocument(doc, userId) })
+                    } catch (_: Exception) {
+                        throw error
+                    }
+                }
+        )
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun saveAguinaldoContribution(contribution: AguinaldoContribution): Result<String> {
+        val uid = requireUserId()
+        val id = contribution.id.ifBlank { "agui_${UUID.randomUUID()}" }
+        val docRef = db.collection("users").document(uid)
+            .collection("aguinaldo_contributions").document(id)
+        val normalized = contribution.copy(id = id, userId = uid).normalized()
+        return try {
+            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
+            val existsAlready = cachedSnap?.exists() == true ||
+                contribution.createdAt != null ||
+                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            if (existsAlready) {
+                docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
+            } else {
+                docRef.set(normalized.toCreateMap(uid)).awaitWithOfflineSupport()
+            }
+            Result.success(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAguinaldoContribution(contributionId: String): Result<Unit> {
+        val uid = requireUserId()
+        require(contributionId.isNotBlank()) { "Aguinaldo contribution ID must not be blank" }
+        val docRef = db.collection("users").document(uid)
+            .collection("aguinaldo_contributions").document(contributionId)
         return try {
             docRef.delete().awaitWithOfflineSupport()
             Result.success(Unit)

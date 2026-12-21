@@ -176,11 +176,12 @@ object AppOperationalPreferences {
     private const val KEY_LAST_NAV_TAB = "last_nav_tab_v1"
     private const val KEY_LAST_NAV_PREV_TAB = "last_nav_prev_tab_v1"
     private const val KEY_LAST_NAV_PLAN_ID = "last_nav_plan_id_v1"
-    private const val KEY_LIQUID_GLASS_BUTTONS_ENABLED = "liquid_glass_buttons_enabled_v1"
     private const val KEY_LONG_PRESS_BURST_ENABLED = "long_press_success_burst_enabled_v1"
+    private const val KEY_AGUINALDO_WEEKLY_PERCENT = "aguinaldo_weekly_salary_percent_v1"
 
     const val DEFAULT_TAXI_FARE = 25.0
     const val DEFAULT_EXPENSE_WHATSAPP_PHONE = "+528712761279"
+    const val DEFAULT_AGUINALDO_WEEKLY_PERCENT = 10.0
 
     private val _taxiFareFlow = MutableStateFlow(DEFAULT_TAXI_FARE)
     val taxiFareFlow: StateFlow<Double> = _taxiFareFlow.asStateFlow()
@@ -212,11 +213,11 @@ object AppOperationalPreferences {
     private val _lastVoiceAssistantTraceFlow = MutableStateFlow("")
     val lastVoiceAssistantTraceFlow: StateFlow<String> = _lastVoiceAssistantTraceFlow.asStateFlow()
 
-    private val _liquidGlassButtonsEnabledFlow = MutableStateFlow(false)
-    val liquidGlassButtonsEnabledFlow: StateFlow<Boolean> = _liquidGlassButtonsEnabledFlow.asStateFlow()
-
     private val _longPressBurstEnabledFlow = MutableStateFlow(true)
     val longPressBurstEnabledFlow: StateFlow<Boolean> = _longPressBurstEnabledFlow.asStateFlow()
+
+    private val _aguinaldoWeeklyPercentFlow = MutableStateFlow(DEFAULT_AGUINALDO_WEEKLY_PERCENT)
+    val aguinaldoWeeklyPercentFlow: StateFlow<Double> = _aguinaldoWeeklyPercentFlow.asStateFlow()
 
     private val dismissedAutoPayrollIds = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile
@@ -275,11 +276,21 @@ object AppOperationalPreferences {
         _lastVoiceAssistantTraceFlow.value =
             prefs.getString(KEY_LAST_VOICE_ASSISTANT_TRACE, "").orEmpty()
 
-        _liquidGlassButtonsEnabledFlow.value =
-            prefs.getBoolean(KEY_LIQUID_GLASS_BUTTONS_ENABLED, false)
-
         _longPressBurstEnabledFlow.value =
             prefs.getBoolean(KEY_LONG_PRESS_BURST_ENABLED, true)
+
+        val rawAguinaldoPct = java.lang.Double.longBitsToDouble(
+            prefs.getLong(
+                KEY_AGUINALDO_WEEKLY_PERCENT,
+                java.lang.Double.doubleToRawLongBits(DEFAULT_AGUINALDO_WEEKLY_PERCENT)
+            )
+        )
+        _aguinaldoWeeklyPercentFlow.value =
+            if (rawAguinaldoPct.isNaN() || rawAguinaldoPct.isInfinite() || rawAguinaldoPct < 1.0 || rawAguinaldoPct > 50.0) {
+                DEFAULT_AGUINALDO_WEEKLY_PERCENT
+            } else {
+                kotlin.math.round(rawAguinaldoPct * 10.0) / 10.0
+            }
 
         val savedDismissed = prefs.getStringSet(KEY_DISMISSED_AUTO_PAYROLL_PLANS, emptySet()).orEmpty()
         dismissedAutoPayrollIds.addAll(savedDismissed)
@@ -514,21 +525,6 @@ object AppOperationalPreferences {
             .apply()
     }
 
-    fun currentLiquidGlassButtonsEnabled(): Boolean = _liquidGlassButtonsEnabledFlow.value
-
-    fun isLiquidGlassButtonsEnabled(context: Context): Boolean {
-        ensureLoaded(context)
-        return _liquidGlassButtonsEnabledFlow.value
-    }
-
-    fun setLiquidGlassButtonsEnabled(context: Context, enabled: Boolean) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        appPrefsRef = prefs
-        prefs.edit().putBoolean(KEY_LIQUID_GLASS_BUTTONS_ENABLED, enabled).apply()
-        _liquidGlassButtonsEnabledFlow.value = enabled
-        loaded = true
-    }
-
     fun currentLongPressBurstEnabled(): Boolean = _longPressBurstEnabledFlow.value
 
     fun isLongPressBurstEnabled(context: Context): Boolean {
@@ -541,6 +537,25 @@ object AppOperationalPreferences {
         appPrefsRef = prefs
         prefs.edit().putBoolean(KEY_LONG_PRESS_BURST_ENABLED, enabled).apply()
         _longPressBurstEnabledFlow.value = enabled
+        loaded = true
+    }
+
+    fun currentAguinaldoWeeklyPercent(): Double =
+        _aguinaldoWeeklyPercentFlow.value.takeIf { it in 1.0..50.0 } ?: DEFAULT_AGUINALDO_WEEKLY_PERCENT
+
+    fun getAguinaldoWeeklyPercent(context: Context): Double {
+        ensureLoaded(context)
+        return currentAguinaldoWeeklyPercent()
+    }
+
+    fun setAguinaldoWeeklyPercent(context: Context, percent: Double) {
+        val clean = kotlin.math.round(percent.coerceIn(1.0, 50.0) * 10.0) / 10.0
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefsRef = prefs
+        prefs.edit()
+            .putLong(KEY_AGUINALDO_WEEKLY_PERCENT, java.lang.Double.doubleToRawLongBits(clean))
+            .apply()
+        _aguinaldoWeeklyPercentFlow.value = clean
         loaded = true
     }
 }

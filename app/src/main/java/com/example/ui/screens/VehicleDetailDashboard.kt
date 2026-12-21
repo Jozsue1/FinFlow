@@ -1,0 +1,1242 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LocalGasStation
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.data.model.LedgerTransaction
+import com.example.data.model.VehicleRecord
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalFinFlowThemePreset
+import com.example.ui.viewmodel.PaymentPlanUiModel
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private data class MonthlyFuelBucket(
+    val key: String,
+    val shortLabel: String,
+    val totalAmount: Double,
+    val loadsCount: Int
+)
+
+@Composable
+fun VehicleDetailDashboard(
+    vehicle: VehicleRecord,
+    totalVehicleCount: Int,
+    allPlans: List<PaymentPlanUiModel>,
+    allExpenses: List<LedgerTransaction>,
+    onBack: () -> Unit,
+    onEditVehicle: () -> Unit,
+    onRefreshPhoto: () -> Unit,
+    onDeleteVehicle: () -> Unit,
+    onAddFuelLoad: () -> Unit,
+    onOpenPaymentPlan: (String) -> Unit,
+    onSelectFuelTransaction: (LedgerTransaction) -> Unit
+) {
+    val isDark = LocalFinFlowThemePreset.current.isDark
+    val colorScheme = MaterialTheme.colorScheme
+    val emerald = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+    val copper = if (isDark) Color(0xFFE3A174) else Color(0xFFB45E3B)
+    val gold = if (isDark) Color(0xFFE5C158) else Color(0xFFD97706)
+    val slateTrack = if (isDark) Color(0xFF26354D) else Color(0xFFE2E8F0)
+
+    val currencyFormatter = remember {
+        NumberFormat.getCurrencyInstance(Locale("es", "MX")).apply {
+            maximumFractionDigits = 0
+        }
+    }
+    val preciseCurrencyFormatter = remember {
+        NumberFormat.getCurrencyInstance(Locale("es", "MX")).apply {
+            maximumFractionDigits = 2
+        }
+    }
+    val shortDateFormat = remember { SimpleDateFormat("dd MMM yy", Locale("es", "MX")) }
+    val monthLabelFormat = remember { SimpleDateFormat("MMM", Locale("es", "MX")) }
+
+    val linkedPlans = remember(vehicle, allPlans) {
+        allPlans
+            .filter { VehicleRecord.matchesPaymentPlan(vehicle, it.plan) }
+            .sortedWith(
+                compareBy<PaymentPlanUiModel> { it.plan.installmentNumber }
+                    .thenBy { it.plan.dueDateMillis }
+            )
+    }
+
+    val fuelLoads = remember(vehicle, allExpenses, totalVehicleCount) {
+        allExpenses
+            .filter { VehicleRecord.matchesFuelTransaction(vehicle, it, totalVehicleCount) }
+            .sortedByDescending { it.dateMillis }
+    }
+
+    val totalFinanced = remember(linkedPlans) { linkedPlans.sumOf { it.plan.totalAmount } }
+    val totalPaidFinanced = remember(linkedPlans) {
+        linkedPlans.sumOf { planUi ->
+            val settled = planUi.isMarkedAsPaid || planUi.plan.status.equals("PAID", ignoreCase = true)
+            if (settled) {
+                planUi.plan.totalAmount
+            } else {
+                planUi.paidAmount.coerceAtMost(planUi.plan.totalAmount)
+            }
+        }
+    }
+    val remainingFinanced = (totalFinanced - totalPaidFinanced).coerceAtLeast(0.0)
+    val paidCount = remember(linkedPlans) {
+        linkedPlans.count { it.isMarkedAsPaid || it.plan.status.equals("PAID", ignoreCase = true) || it.isCompleted }
+    }
+    val nextDuePlan = remember(linkedPlans) {
+        linkedPlans.firstOrNull { !it.isMarkedAsPaid && !it.plan.status.equals("PAID", ignoreCase = true) }
+    }
+    val paymentProgressTarget = if (totalFinanced > 0.0) {
+        (totalPaidFinanced / totalFinanced).toFloat().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val animatedPaymentProgress by animateFloatAsState(
+        targetValue = paymentProgressTarget,
+        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        label = "vehicle_payment_progress"
+    )
+
+    val totalFuelSpend = remember(fuelLoads) { fuelLoads.sumOf { it.amount } }
+    val averageFuelLoad = if (fuelLoads.isNotEmpty()) totalFuelSpend / fuelLoads.size else 0.0
+    val currentMonthFuelSpend = remember(fuelLoads) {
+        val nowCal = Calendar.getInstance()
+        val currYear = nowCal.get(Calendar.YEAR)
+        val currMonth = nowCal.get(Calendar.MONTH)
+        fuelLoads.filter { tx ->
+            val txCal = Calendar.getInstance().apply { timeInMillis = tx.dateMillis }
+            txCal.get(Calendar.YEAR) == currYear && txCal.get(Calendar.MONTH) == currMonth
+        }.sumOf { it.amount }
+    }
+
+    val monthlyFuelBuckets = remember(fuelLoads) {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val buckets = mutableListOf<MonthlyFuelBucket>()
+        for (offset in 5 downTo 0) {
+            val monthCal = (cal.clone() as Calendar).apply { add(Calendar.MONTH, -offset) }
+            val y = monthCal.get(Calendar.YEAR)
+            val m = monthCal.get(Calendar.MONTH)
+            val monthTxs = fuelLoads.filter { tx ->
+                val txCal = Calendar.getInstance().apply { timeInMillis = tx.dateMillis }
+                txCal.get(Calendar.YEAR) == y && txCal.get(Calendar.MONTH) == m
+            }
+            val rawLabel = monthLabelFormat.format(monthCal.time)
+                .replace(".", "")
+                .replaceFirstChar { it.uppercase() }
+            buckets.add(
+                MonthlyFuelBucket(
+                    key = "$y-$m",
+                    shortLabel = rawLabel,
+                    totalAmount = monthTxs.sumOf { it.amount },
+                    loadsCount = monthTxs.size
+                )
+            )
+        }
+        buckets
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("vehicle_detail_dashboard"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Full-Bleed Cinematic HD Hero Card
+        item(key = "vehicle_hero_banner") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0B1120)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(248.dp)
+                ) {
+                    if (vehicle.imageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(vehicle.imageUrl)
+                                .crossfade(350)
+                                .build(),
+                            contentDescription = vehicle.displayTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF0B1120), Color(0xFF1E293B), Color(0xFF334155))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DirectionsCar,
+                                contentDescription = vehicle.displayTitle,
+                                tint = Color.White.copy(alpha = 0.2f),
+                                modifier = Modifier.size(96.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color(0xFF090F1C).copy(alpha = 0.56f),
+                                        0.42f to Color.Transparent,
+                                        1.0f to Color(0xFF090F1C).copy(alpha = 0.94f)
+                                    )
+                                )
+                            )
+                    )
+
+                    // Top Floating Controls (48.dp touch targets)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .align(Alignment.TopCenter),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("vehicle_detail_back_button")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF0F172A).copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Volver",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onRefreshPhoto,
+                                modifier = Modifier.testTag("vehicle_refresh_photo_button")
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF0F172A).copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Actualizar foto HD",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = onEditVehicle,
+                                modifier = Modifier.testTag("vehicle_edit_button")
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF0F172A).copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Editar vehículo",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom Identity Header
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                            ) {
+                                Text(
+                                    text = vehicle.year.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (vehicle.financingName.isNotBlank()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = emerald.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, emerald.copy(alpha = 0.6f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AccountBalance,
+                                            contentDescription = null,
+                                            tint = Color(0xFF6EE7B7),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = vehicle.financingName.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.9.sp,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "${vehicle.make} ${vehicle.model}",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Dynamic Executive KPI Strip
+        item(key = "vehicle_kpi_strip") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                VehicleKpiTile(
+                    label = "AVANCE",
+                    value = "${(animatedPaymentProgress * 100).toInt()}%",
+                    subValue = if (linkedPlans.isNotEmpty()) "$paidCount/${linkedPlans.size} cuotas" else "0 planes",
+                    accentColor = emerald,
+                    modifier = Modifier.weight(1f)
+                )
+                VehicleKpiTile(
+                    label = "SALDO",
+                    value = currencyFormatter.format(remainingFinanced),
+                    subValue = if (totalFinanced > 0.0) "de ${currencyFormatter.format(totalFinanced)}" else "--",
+                    accentColor = colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                VehicleKpiTile(
+                    label = "GASOLINA",
+                    value = currencyFormatter.format(totalFuelSpend),
+                    subValue = if (fuelLoads.size == 1) "1 carga" else "${fuelLoads.size} cargas",
+                    accentColor = copper,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 3. Financing Progress Module (Radial Donut + Installment Bar Chart)
+        item(key = "vehicle_financing_card") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.7f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = emerald.copy(alpha = 0.14f),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountBalance,
+                                        contentDescription = null,
+                                        tint = emerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = vehicle.financingName.ifBlank { "Financiamiento" }.uppercase(),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.6.sp
+                            )
+                        }
+
+                        Surface(
+                            onClick = onEditVehicle,
+                            shape = CircleShape,
+                            color = colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) {
+                            Text(
+                                text = if (linkedPlans.isEmpty()) "Vincular plan" else "${linkedPlans.size} mensualidades",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    if (linkedPlans.isNotEmpty()) {
+                        // Donut Ring + Breakdown
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.size(116.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val strokeWidth = 13.dp.toPx()
+                                    val inset = strokeWidth / 2f
+                                    val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                                    drawArc(
+                                        color = slateTrack,
+                                        startAngle = -90f,
+                                        sweepAngle = 360f,
+                                        useCenter = false,
+                                        topLeft = Offset(inset, inset),
+                                        size = arcSize,
+                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                                    )
+                                    drawArc(
+                                        brush = Brush.sweepGradient(
+                                            colors = listOf(emerald, Color(0xFF10B981), Color(0xFF34D399), emerald)
+                                        ),
+                                        startAngle = -90f,
+                                        sweepAngle = 360f * animatedPaymentProgress,
+                                        useCenter = false,
+                                        topLeft = Offset(inset, inset),
+                                        size = arcSize,
+                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "${(animatedPaymentProgress * 100).toInt()}%",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "$paidCount/${linkedPlans.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                FinanceMetricRow(
+                                    label = "Pagado",
+                                    amount = currencyFormatter.format(totalPaidFinanced),
+                                    dotColor = emerald
+                                )
+                                FinanceMetricRow(
+                                    label = "Restante",
+                                    amount = currencyFormatter.format(remainingFinanced),
+                                    dotColor = copper
+                                )
+                                FinanceMetricRow(
+                                    label = "Total crédito",
+                                    amount = currencyFormatter.format(totalFinanced),
+                                    dotColor = colorScheme.primary
+                                )
+                            }
+                        }
+
+                        // Next Due Installment Quick Action
+                        nextDuePlan?.let { nextPlan ->
+                            val nextProgress = if (nextPlan.plan.totalAmount > 0.0) {
+                                (nextPlan.paidAmount / nextPlan.plan.totalAmount).toFloat().coerceIn(0f, 1f)
+                            } else 0f
+
+                            Surface(
+                                onClick = { onOpenPaymentPlan(nextPlan.plan.id) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.30f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("vehicle_next_installment_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CalendarMonth,
+                                            contentDescription = null,
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "PRÓXIMA MENSUALIDAD • ${shortDateFormat.format(Date(nextPlan.plan.dueDateMillis))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = preciseCurrencyFormatter.format(nextPlan.plan.totalAmount),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = colorScheme.onSurface
+                                                )
+                                                if (nextProgress > 0f) {
+                                                    Text(
+                                                        text = "${(nextProgress * 100).toInt()}% abonado",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = emerald
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                        contentDescription = null,
+                                        tint = colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Installments Bar Chart
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "MENSUALIDADES",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.8.sp,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    MiniLegendDot("Pagada", emerald)
+                                    MiniLegendDot("Abono", gold)
+                                    MiniLegendDot("Pend.", slateTrack)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                linkedPlans.forEachIndexed { idx, planUi ->
+                                    val isPaid = planUi.isMarkedAsPaid || planUi.plan.status.equals("PAID", ignoreCase = true)
+                                    val pct = if (isPaid) {
+                                        1f
+                                    } else if (planUi.plan.totalAmount > 0.0) {
+                                        (planUi.paidAmount / planUi.plan.totalAmount).toFloat().coerceIn(0f, 1f)
+                                    } else 0f
+
+                                    val barColor = when {
+                                        isPaid -> emerald
+                                        pct > 0f -> gold
+                                        else -> slateTrack
+                                    }
+                                    val labelIdx = if (planUi.plan.installmentNumber > 0L) planUi.plan.installmentNumber else (idx + 1).toLong()
+
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onOpenPaymentPlan(planUi.plan.id) }
+                                            .padding(horizontal = 2.dp, vertical = 4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(24.dp)
+                                                .height(64.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(slateTrack.copy(alpha = 0.55f)),
+                                            contentAlignment = Alignment.BottomCenter
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height((64f * pct.coerceAtLeast(if (isPaid) 1f else 0.14f)).dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(barColor)
+                                            )
+                                        }
+                                        Text(
+                                            text = "#$labelIdx",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isPaid || pct > 0f) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isPaid) emerald else colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Minimal link CTA without verbose copy
+                        Surface(
+                            onClick = onEditVehicle,
+                            shape = RoundedCornerShape(16.dp),
+                            color = colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Seleccionar plan en Pagos",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colorScheme.primary
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                    contentDescription = null,
+                                    tint = colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Fuel Analytics Module (Monthly Trend Chart + KPIs + Quick Add)
+        item(key = "vehicle_fuel_analytics") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.7f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = copper.copy(alpha = 0.16f),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocalGasStation,
+                                        contentDescription = null,
+                                        tint = copper,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "COMBUSTIBLE",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.6.sp
+                            )
+                        }
+
+                        Button(
+                            onClick = onAddFuelLoad,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = copper,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("vehicle_add_fuel_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Cargar",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // 3 Fuel KPI Pills
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FuelMiniStat(
+                            label = "Este mes",
+                            value = currencyFormatter.format(currentMonthFuelSpend),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FuelMiniStat(
+                            label = "Promedio",
+                            value = currencyFormatter.format(averageFuelLoad),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FuelMiniStat(
+                            label = "Acumulado",
+                            value = currencyFormatter.format(totalFuelSpend),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // 6-Month Fuel Canvas Bar & Area Chart
+                    MonthlyFuelChart(
+                        buckets = monthlyFuelBuckets,
+                        accentColor = copper,
+                        trackColor = slateTrack,
+                        labelColor = colorScheme.onSurfaceVariant,
+                        currencyFormatter = currencyFormatter
+                    )
+                }
+            }
+        }
+
+        // 5. Recent Fuel Loads List
+        if (fuelLoads.isNotEmpty()) {
+            item(key = "fuel_history_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "CARGAS RECIENTES",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.9.sp,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${fuelLoads.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            items(fuelLoads.take(25), key = { it.id }) { tx ->
+                Surface(
+                    onClick = { onSelectFuelTransaction(tx) },
+                    shape = RoundedCornerShape(18.dp),
+                    color = colorScheme.surface,
+                    border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vehicle_fuel_item_${tx.id}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = copper.copy(alpha = 0.14f),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocalGasStation,
+                                        contentDescription = null,
+                                        tint = copper,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = tx.reason.ifBlank { tx.productName.ifBlank { tx.category } },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = shortDateFormat.format(Date(tx.dateMillis)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = preciseCurrencyFormatter.format(tx.amount),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = copper
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VehicleKpiTile(
+    label: String,
+    value: String,
+    subValue: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(accentColor)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.7.sp,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.ExtraBold,
+                color = colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subValue,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FinanceMetricRow(
+    label: String,
+    amount: String,
+    dotColor: Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            text = amount,
+            style = MaterialTheme.typography.titleSmall,
+            fontFamily = JetBrainsMonoFamily,
+            fontWeight = FontWeight.ExtraBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun MiniLegendDot(label: String, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun FuelMiniStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonthlyFuelChart(
+    buckets: List<MonthlyFuelBucket>,
+    accentColor: Color,
+    trackColor: Color,
+    labelColor: Color,
+    currencyFormatter: NumberFormat
+) {
+    val maxVal = remember(buckets) {
+        buckets.maxOfOrNull { it.totalAmount }?.coerceAtLeast(1.0) ?: 1.0
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val count = buckets.size.coerceAtLeast(1)
+                val slotWidth = size.width / count
+                val barWidth = (slotWidth * 0.44f).coerceIn(14.dp.toPx(), 32.dp.toPx())
+                val chartHeight = size.height - 12.dp.toPx()
+
+                // Horizontal subtle grid lines
+                listOf(0.25f, 0.6f, 1f).forEach { frac ->
+                    val y = chartHeight * frac
+                    drawLine(
+                        color = trackColor.copy(alpha = 0.45f),
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                val points = mutableListOf<Offset>()
+                buckets.forEachIndexed { idx, bucket ->
+                    val ratio = (bucket.totalAmount / maxVal).toFloat().coerceIn(0f, 1f)
+                    val barHeight = (chartHeight * ratio).coerceAtLeast(if (bucket.totalAmount > 0.0) 8.dp.toPx() else 3.dp.toPx())
+                    val centerX = slotWidth * idx + slotWidth / 2f
+                    val topY = chartHeight - barHeight
+
+                    drawRoundRect(
+                        brush = if (bucket.totalAmount > 0.0) {
+                            Brush.verticalGradient(
+                                colors = listOf(accentColor, accentColor.copy(alpha = 0.45f)),
+                                startY = topY,
+                                endY = chartHeight
+                            )
+                        } else {
+                            Brush.verticalGradient(listOf(trackColor, trackColor))
+                        },
+                        topLeft = Offset(centerX - barWidth / 2f, topY),
+                        size = Size(barWidth, barHeight),
+                        cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+                    )
+                    points.add(Offset(centerX, topY))
+                }
+
+                if (points.size >= 2 && buckets.any { it.totalAmount > 0.0 }) {
+                    val linePath = Path().apply {
+                        moveTo(points.first().x, points.first().y)
+                        for (i in 1 until points.size) {
+                            val prev = points[i - 1]
+                            val curr = points[i]
+                            val midX = (prev.x + curr.x) / 2f
+                            cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+                        }
+                    }
+                    drawPath(
+                        path = linePath,
+                        color = accentColor.copy(alpha = 0.85f),
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceAround
+        ) {
+            buckets.forEach { bucket ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = bucket.shortLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = labelColor,
+                        maxLines = 1
+                    )
+                    if (bucket.totalAmount > 0.0) {
+                        Text(
+                            text = currencyFormatter.format(bucket.totalAmount),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.sp,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

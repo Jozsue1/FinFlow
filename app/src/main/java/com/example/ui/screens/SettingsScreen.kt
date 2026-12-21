@@ -117,13 +117,8 @@ import com.example.ui.components.ProductionFireTimerManager
 import com.example.ui.components.ProductionTableFontOption
 import com.example.ui.components.StopwatchAppearanceConfig
 import com.example.ui.components.StopwatchColorPreset
-import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.VoiceExpenseSettingsCard
-import com.example.ui.components.liquidGlassButtonColors
-import com.example.ui.components.liquidGlassIfEnabled
-import com.example.ui.components.liquidGlassOutlinedButtonColors
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.OutflowCopper
 import com.example.ui.viewmodel.LedgerViewModel
 import kotlin.math.roundToInt
 
@@ -182,8 +177,9 @@ fun SettingsScreen(
     val voiceTtsFeedbackEnabled by AppOperationalPreferences.voiceTtsFeedbackEnabledFlow.collectAsState()
     val voiceCarModeOnLaunchEnabled by AppOperationalPreferences.voiceCarModeOnLaunchFlow.collectAsState()
     val lastVoiceAssistantTrace by AppOperationalPreferences.lastVoiceAssistantTraceFlow.collectAsState()
-    val liquidGlassButtonsEnabled by AppOperationalPreferences.liquidGlassButtonsEnabledFlow.collectAsState()
     val longPressBurstEnabled by AppOperationalPreferences.longPressBurstEnabledFlow.collectAsState()
+    val aguinaldoWeeklyPercent by AppOperationalPreferences.aguinaldoWeeklyPercentFlow.collectAsState()
+    var showAguinaldoPercentDialog by remember { mutableStateOf(false) }
     var voiceLauncherAliasEnabled by remember {
         mutableStateOf(VoiceExpenseLauncherHelper.isVoiceLauncherAliasEnabled(context))
     }
@@ -230,14 +226,10 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 0. Efectos Visuales y Botones (Liquid Glass + Explosión de Éxito)
+        // 0. Animación de Confirmación (Explosión de Éxito)
         item(key = "settings_visual_effects_section") {
             VisualEffectsConfigurationCard(
-                liquidGlassEnabled = liquidGlassButtonsEnabled,
                 longPressBurstEnabled = longPressBurstEnabled,
-                onToggleLiquidGlass = { enabled ->
-                    AppOperationalPreferences.setLiquidGlassButtonsEnabled(context, enabled)
-                },
                 onToggleLongPressBurst = { enabled ->
                     AppOperationalPreferences.setLongPressBurstEnabled(context, enabled)
                 },
@@ -400,6 +392,74 @@ fun SettingsScreen(
             )
         }
 
+        // 7b. Porcentaje semanal de Aguinaldos
+        item(key = "settings_aguinaldo_percent_section") {
+            val pctLabel = if (aguinaldoWeeklyPercent % 1.0 == 0.0) {
+                "${aguinaldoWeeklyPercent.toInt()}%"
+            } else {
+                "$aguinaldoWeeklyPercent%"
+            }
+            Card(
+                onClick = { showAguinaldoPercentDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_aguinaldo_percent_card"),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Porcentaje de Aguinaldo",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Aporte semanal sobre el salario de cada empleado",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = pctLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+            if (showAguinaldoPercentDialog) {
+                AguinaldoPercentageSettingsDialog(
+                    currentPercent = aguinaldoWeeklyPercent,
+                    onDismiss = { showAguinaldoPercentDialog = false },
+                    onSavePercent = { newPct ->
+                        AppOperationalPreferences.setAguinaldoWeeklyPercent(context, newPct)
+                        showAguinaldoPercentDialog = false
+                    }
+                )
+            }
+        }
+
         // 8. Cronómetro
         item(key = "settings_stopwatch_section") {
             StopwatchConfigurationCard(
@@ -501,9 +561,7 @@ fun SettingsScreen(
 
 @Composable
 private fun VisualEffectsConfigurationCard(
-    liquidGlassEnabled: Boolean,
     longPressBurstEnabled: Boolean,
-    onToggleLiquidGlass: (Boolean) -> Unit,
     onToggleLongPressBurst: (Boolean) -> Unit,
     onPreviewBurst: () -> Unit
 ) {
@@ -515,7 +573,7 @@ private fun VisualEffectsConfigurationCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(
             width = 1.dp,
-            color = if (liquidGlassEnabled || longPressBurstEnabled) {
+            color = if (longPressBurstEnabled) {
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
             } else {
                 MaterialTheme.colorScheme.outlineVariant
@@ -549,13 +607,13 @@ private fun VisualEffectsConfigurationCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Botones y Animaciones",
+                        text = "Animación de Confirmación",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Estilo global Liquid Glass y respuesta visual al confirmar",
+                        text = "Respuesta visual animada al completar pulsaciones largas",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -564,226 +622,7 @@ private fun VisualEffectsConfigurationCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
-            // 1. Liquid Glass Global Button Toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "Estilo Liquid Glass en botones",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Acabado cristalino translúcido con brillo especular en toda la app.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = liquidGlassEnabled,
-                    onCheckedChange = onToggleLiquidGlass,
-                    modifier = Modifier.testTag("switch_liquid_glass_buttons")
-                )
-            }
-
-            // Flagship Optical Liquid Glass Preview Stage
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF0B1120),
-                                Color(0xFF1E293B),
-                                Color(0xFF0F172A)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(18.dp)
-                    )
-                    .padding(14.dp)
-            ) {
-                // Subtle ambient light orbs behind buttons so optical glass refraction & Fresnel rims shine
-                Box(
-                    modifier = Modifier
-                        .size(86.dp)
-                        .align(Alignment.TopStart)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF38BDF8).copy(alpha = 0.30f),
-                                    Color.Transparent
-                                )
-                            ),
-                            shape = CircleShape
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .size(96.dp)
-                        .align(Alignment.BottomEnd)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF10B981).copy(alpha = 0.26f),
-                                    Color.Transparent
-                                )
-                            ),
-                            shape = CircleShape
-                        )
-                )
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (liquidGlassEnabled) "ÓPTICA LIQUID GLASS ACTIVA" else "ESTILO SÓLIDO CLÁSICO",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (liquidGlassEnabled) Color(0xFF7DD3FC) else Color(0xFF94A3B8)
-                        )
-                        Text(
-                            text = "Toca para alternar",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.58f)
-                        )
-                    }
-
-                    Button(
-                        onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = liquidGlassButtonColors(
-                            containerColor = Color(0xFF2563EB),
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .liquidGlassIfEnabled(
-                                shape = RoundedCornerShape(16.dp),
-                                tintColor = Color(0xFF38BDF8),
-                                variant = LiquidGlassVariant.PRIMARY,
-                                elevation = 8.dp
-                            )
-                            .testTag("preview_liquid_glass_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (liquidGlassEnabled) "Botón Primario Liquid Glass" else "Activar Liquid Glass Global",
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF10B981).copy(alpha = if (liquidGlassEnabled) 0.72f else 1f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .liquidGlassIfEnabled(
-                                    shape = RoundedCornerShape(14.dp),
-                                    tintColor = Color(0xFF34D399),
-                                    variant = LiquidGlassVariant.PRIMARY,
-                                    elevation = 6.dp
-                                )
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "Pagado",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = OutflowCopper.copy(alpha = if (liquidGlassEnabled) 0.76f else 1f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .liquidGlassIfEnabled(
-                                    shape = RoundedCornerShape(14.dp),
-                                    tintColor = Color(0xFFD98A6C),
-                                    variant = LiquidGlassVariant.PRIMARY,
-                                    elevation = 6.dp
-                                )
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "Gasto",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (liquidGlassEnabled) Color.White.copy(alpha = 0.14f) else Color(0xFF334155),
-                            border = if (liquidGlassEnabled) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .liquidGlassIfEnabled(
-                                    shape = RoundedCornerShape(14.dp),
-                                    tintColor = Color(0xFF94A3B8),
-                                    variant = LiquidGlassVariant.FROSTED,
-                                    elevation = 4.dp
-                                )
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "Cristal",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-
-            // 2. Centered Checkmark Explosion Toggle
+            // Centered Checkmark Explosion Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -822,19 +661,9 @@ private fun VisualEffectsConfigurationCard(
                     onPreviewBurst()
                 },
                 shape = RoundedCornerShape(14.dp),
-                colors = liquidGlassOutlinedButtonColors(
-                    contentColor = Color(0xFF059669),
-                    tintColor = Color(0xFF10B981)
-                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .liquidGlassIfEnabled(
-                        shape = RoundedCornerShape(14.dp),
-                        tintColor = Color(0xFF10B981),
-                        variant = LiquidGlassVariant.FROSTED,
-                        elevation = 4.dp
-                    )
                     .testTag("preview_success_burst_button")
             ) {
                 Icon(

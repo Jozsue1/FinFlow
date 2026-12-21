@@ -144,11 +144,7 @@ import com.example.data.model.PaymentStatus
 import com.example.data.model.PayrollAdvanceItem
 import com.example.data.model.PayrollRecord
 import com.example.ui.components.KeyboardDismissOnBackHandler
-import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.formatShortDate
-import com.example.ui.components.liquidGlassButtonColors
-import com.example.ui.components.liquidGlassIfEnabled
-import com.example.ui.components.liquidGlassOutlinedButtonColors
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
@@ -1699,19 +1695,13 @@ fun PayrollScreen(
                                             ).show()
                                         },
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = liquidGlassButtonColors(
+                                        colors = ButtonDefaults.buttonColors(
                                             containerColor = if (isDark) MaterialTheme.colorScheme.primary else Color(0xFF059669),
                                             contentColor = if (isDark) MaterialTheme.colorScheme.onPrimary else Color.White
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
-                                            .liquidGlassIfEnabled(
-                                                shape = RoundedCornerShape(12.dp),
-                                                tintColor = if (isDark) MaterialTheme.colorScheme.primary else Color(0xFF10B981),
-                                                variant = LiquidGlassVariant.PRIMARY,
-                                                elevation = 6.dp
-                                            )
                                             .testTag("quick_attendance_all_present_button")
                                     ) {
                                         Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1749,18 +1739,7 @@ fun PayrollScreen(
                                             ).show()
                                         },
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = liquidGlassOutlinedButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            tintColor = MaterialTheme.colorScheme.primary
-                                        ),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .liquidGlassIfEnabled(
-                                                shape = RoundedCornerShape(12.dp),
-                                                tintColor = MaterialTheme.colorScheme.primary,
-                                                variant = LiquidGlassVariant.FROSTED,
-                                                elevation = 4.dp
-                                            )
+                                        modifier = Modifier.height(48.dp)
                                     ) {
                                         Icon(Icons.Default.RestartAlt, contentDescription = "Dejar en blanco", modifier = Modifier.size(16.dp))
                                     }

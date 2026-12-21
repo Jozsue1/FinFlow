@@ -38,6 +38,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +78,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CloudDone
@@ -83,6 +86,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Settings
@@ -90,6 +94,7 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -166,11 +171,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import com.example.ui.components.AppOperationalPreferences
 import com.example.ui.components.ConfirmDeleteTransactionDialog
+import com.example.ui.components.FinancialCalculatorModal
 import com.example.ui.components.GlobalSuccessBurstOverlay
-import com.example.ui.components.LiquidGlassVariant
-import com.example.ui.components.LocalLiquidGlassButtonsEnabled
 import com.example.ui.components.LocalLongPressSuccessBurstEnabled
-import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.OutflowCopper
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -193,6 +196,8 @@ import com.example.ui.components.shareReceiptImage
 import com.example.assistant.QuickCommandNotificationManager
 import com.example.assistant.VoiceExpenseLauncherHelper
 import com.example.assistant.WhatsAppAssistantStorage
+import com.example.data.model.VehicleRecord
+import com.example.ui.screens.AguinaldosScreen
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.CashAccountsScreen
 import com.example.ui.screens.CategoriesProductsManagementScreen
@@ -209,6 +214,7 @@ import com.example.ui.screens.PointsOfSaleManagementScreen
 import com.example.ui.screens.ProductionScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SummaryScreen
+import com.example.ui.screens.VehiclesScreen
 import com.example.ui.screens.getLedgerTabFullTitle
 import com.example.ui.screens.getLedgerTabModernIcon
 import com.example.ui.screens.getLedgerTabShortLabel
@@ -239,7 +245,9 @@ enum class LedgerTab(val titleRes: Int) {
     CATEGORIES_PRODUCTS(R.string.nav_expenses),
     PRODUCTION(R.string.nav_income),
     EMPLOYEES(R.string.nav_income),
-    PAYROLL(R.string.nav_expenses)
+    PAYROLL(R.string.nav_expenses),
+    VEHICLES(R.string.nav_vehicles),
+    AGUINALDOS(R.string.nav_aguinaldos)
 }
 
 class MainActivity : FragmentActivity() {
@@ -283,10 +291,8 @@ class MainActivity : FragmentActivity() {
         SecurityIntegrityGuard.verifyRuntimeIntegrity(this, window)
         enableEdgeToEdge()
         setContent {
-            val liquidGlassEnabled by AppOperationalPreferences.liquidGlassButtonsEnabledFlow.collectAsState()
             val longPressBurstEnabled by AppOperationalPreferences.longPressBurstEnabledFlow.collectAsState()
             CompositionLocalProvider(
-                LocalLiquidGlassButtonsEnabled provides liquidGlassEnabled,
                 LocalLongPressSuccessBurstEnabled provides longPressBurstEnabled
             ) {
                 MyApplicationTheme {
@@ -512,6 +518,9 @@ fun AuthenticatedLedgerShell(
     val productionPresets by viewModel.productionPresets.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val payrollRecords by viewModel.payrollRecords.collectAsStateWithLifecycle()
+    val vehicles by viewModel.vehicles.collectAsStateWithLifecycle()
+    val aguinaldoContributions by viewModel.aguinaldoContributions.collectAsStateWithLifecycle()
+    val aguinaldoWeeklyPercent by AppOperationalPreferences.aguinaldoWeeklyPercentFlow.collectAsStateWithLifecycle()
 
     val savedNavState = remember(currentUserId) {
         AppOperationalPreferences.loadLastNavigationState(context, currentUserId)
@@ -533,6 +542,7 @@ fun AuthenticatedLedgerShell(
     var favoriteTabNames by remember {
         mutableStateOf(HomeFavoritesStore.loadFavorites(context))
     }
+    var showGlobalFinancialCalculator by rememberSaveable { mutableStateOf(false) }
 
     fun toggleFavoriteTab(tabName: String) {
         val updated = if (tabName in favoriteTabNames) {
@@ -607,6 +617,8 @@ fun AuthenticatedLedgerShell(
     // Forms and modification dialog states
     var showAddIncomeSheet by rememberSaveable { mutableStateOf(false) }
     var showAddExpenseSheet by rememberSaveable { mutableStateOf(false) }
+    var fuelExpenseInitialVehicle by remember { mutableStateOf<VehicleRecord?>(null) }
+    var isVehicleDetailOpen by rememberSaveable { mutableStateOf(false) }
     var showCreatePaymentPlanSheet by rememberSaveable { mutableStateOf(false) }
 
     // Quick Expense Dialog state (from Expenses Quick-Access Carousel)
@@ -629,7 +641,7 @@ fun AuthenticatedLedgerShell(
     val isKeyboardVisible = rememberIsKeyboardVisible()
 
     // Handle Back button on non-home tabs (closes keyboard first if open; navigates on second tap)
-    BackHandler(enabled = currentTab != LedgerTab.HOME && selectedPaymentPlanId == null) {
+    BackHandler(enabled = currentTab != LedgerTab.HOME && selectedPaymentPlanId == null && !(currentTab == LedgerTab.VEHICLES && isVehicleDetailOpen)) {
         if (isKeyboardVisible || isSoftKeyboardCurrentlyVisible(rootView)) {
             dismissSoftKeyboardNow(
                 view = rootView,
@@ -709,7 +721,12 @@ fun AuthenticatedLedgerShell(
             investmentProducts = activeData.investmentProducts,
             customCategories = activeData.categories,
             expenseHistory = activeData.expenseTransactions,
-            onDismiss = { showAddExpenseSheet = false },
+            vehicles = vehicles,
+            initialFuelVehicle = fuelExpenseInitialVehicle,
+            onDismiss = {
+                showAddExpenseSheet = false
+                fuelExpenseInitialVehicle = null
+            },
             onOpenAddCategory = { addCategoryTypeDialog = TransactionType.EXPENSE },
             onEditCategory = { editingCategory = it },
             onOpenAddProduct = {
@@ -721,10 +738,18 @@ fun AuthenticatedLedgerShell(
                 showAddProductDialog = true
             },
             onEditProduct = { editingProduct = it },
-            onSaveInvestmentExpense = { dateMillis, product, qty, status, details ->
-                viewModel.saveInvestmentExpense(dateMillis, product, qty, status, details)
+            onSaveInvestmentExpense = { dateMillis, product, qty, status, details, vehicleId, vehicleName ->
+                viewModel.saveInvestmentExpense(
+                    dateMillis = dateMillis,
+                    product = product,
+                    quantity = qty,
+                    paymentStatus = status,
+                    details = details,
+                    vehicleId = vehicleId,
+                    vehicleName = vehicleName
+                )
             },
-            onSaveCustomExpense = { dateMillis, category, reason, amount, details, paymentStatus ->
+            onSaveCustomExpense = { dateMillis, category, reason, amount, details, paymentStatus, vehicleId, vehicleName ->
                 viewModel.saveCustomTransaction(
                     type = TransactionType.EXPENSE,
                     dateMillis = dateMillis,
@@ -732,7 +757,9 @@ fun AuthenticatedLedgerShell(
                     reason = reason,
                     amount = amount,
                     details = details,
-                    paymentStatus = paymentStatus
+                    paymentStatus = paymentStatus,
+                    vehicleId = vehicleId,
+                    vehicleName = vehicleName
                 )
             }
         )
@@ -1315,97 +1342,113 @@ fun AuthenticatedLedgerShell(
                             LedgerTab.PAYROLL,
                             "Nómina" to getLedgerTabModernIcon(LedgerTab.PAYROLL),
                             "drawer_item_payroll"
+                        ),
+                        Triple(
+                            LedgerTab.VEHICLES,
+                            "Mis Autos" to getLedgerTabModernIcon(LedgerTab.VEHICLES),
+                            "drawer_item_vehicles"
+                        ),
+                        Triple(
+                            LedgerTab.AGUINALDOS,
+                            "Aguinaldos" to getLedgerTabModernIcon(LedgerTab.AGUINALDOS),
+                            "drawer_item_aguinaldos"
                         )
                     )
 
-                    drawerEntries.forEach { (tab, labelAndIcon, tag) ->
-                        val (label, iconVector) = labelAndIcon
-                        val isSelected = currentTab == tab
-                        Surface(
-                            onClick = {
-                                navigateDirectlyToTab(tab)
-                                scope.launch { drawerState.close() }
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        drawerEntries.forEach { (tab, labelAndIcon, tag) ->
+                            val (label, iconVector) = labelAndIcon
+                            val isSelected = currentTab == tab
+                            Surface(
+                                onClick = {
+                                    navigateDirectlyToTab(tab)
+                                    scope.launch { drawerState.close() }
+                                },
+                                shape = RoundedCornerShape(16.dp),
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                    MaterialTheme.colorScheme.primaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                                }
-                            ),
-                            shadowElevation = if (isSelected) 2.dp else 0.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag(tag)
-                        ) {
-                            Row(
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                    }
+                                ),
+                                shadowElevation = if (isSelected) 2.dp else 0.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    .testTag(tag)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                                    },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = iconVector,
-                                            contentDescription = label,
-                                            tint = if (isSelected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(8.dp)
-                                        .background(
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                            },
-                                            shape = CircleShape
-                                        )
-                                )
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                        },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = iconVector,
+                                                contentDescription = label,
+                                                tint = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                                },
+                                                shape = CircleShape
+                                            )
+                                    )
+                                }
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -1447,31 +1490,11 @@ fun AuthenticatedLedgerShell(
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (activeTab != LedgerTab.HOME) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                                    ),
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = getLedgerTabModernIcon(activeTab),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
                             Text(
                                 text = headerTitle,
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1480,6 +1503,7 @@ fun AuthenticatedLedgerShell(
                     }
                 },
                 actions = {
+                    // Fixed Global Quick-Access Tools: Home + Calculator + Stopwatch
                     if (currentTab != LedgerTab.HOME) {
                         IconButton(
                             onClick = {
@@ -1493,6 +1517,52 @@ fun AuthenticatedLedgerShell(
                                 contentDescription = "Ir a Inicio",
                                 tint = MaterialTheme.colorScheme.primary
                             )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { showGlobalFinancialCalculator = true },
+                        modifier = Modifier.testTag("top_bar_calculator_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Calculate,
+                            contentDescription = "Abrir calculadora y contador de billetes",
+                            tint = if (showGlobalFinancialCalculator) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
+
+                    val isTopBarTimerActive = ProductionFireTimerManager.isTimerActive
+                    IconButton(
+                        onClick = { ProductionFireTimerManager.openSelectorModal() },
+                        modifier = Modifier.testTag("top_bar_stopwatch_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isTopBarTimerActive) {
+                                    Icons.Default.LocalFireDepartment
+                                } else {
+                                    Icons.Default.Timer
+                                },
+                                contentDescription = "Abrir cronómetro",
+                                tint = if (isTopBarTimerActive) {
+                                    Color(0xFFEA580C)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            if (isTopBarTimerActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEA580C))
+                                )
+                            }
                         }
                     }
 
@@ -1594,6 +1664,8 @@ fun AuthenticatedLedgerShell(
                 currentTab != LedgerTab.PRODUCTION &&
                 currentTab != LedgerTab.EMPLOYEES &&
                 currentTab != LedgerTab.PAYROLL &&
+                currentTab != LedgerTab.VEHICLES &&
+                currentTab != LedgerTab.AGUINALDOS &&
                 !isShowingFullScreenPlanDetail &&
                 !(currentTab == LedgerTab.PAYMENT_PLAN && isPaymentPlanMultiSelectActive) &&
                 !(currentTab == LedgerTab.EXPENSES && isExpenseMultiSelectActive)
@@ -1615,7 +1687,6 @@ fun AuthenticatedLedgerShell(
                 } else {
                     MaterialTheme.colorScheme.primary
                 }
-                val isLiquidGlassActive = LocalLiquidGlassButtonsEnabled.current
                 ExtendedFloatingActionButton(
                     onClick = {
                         when (currentTab) {
@@ -1637,16 +1708,9 @@ fun AuthenticatedLedgerShell(
                             fontWeight = FontWeight.Bold
                         )
                     },
-                    containerColor = fabBaseColor.copy(alpha = if (isLiquidGlassActive) 0.78f else 1f),
+                    containerColor = fabBaseColor,
                     contentColor = Color.White,
-                    modifier = Modifier
-                        .liquidGlassIfEnabled(
-                            shape = RoundedCornerShape(16.dp),
-                            tintColor = fabBaseColor,
-                            variant = LiquidGlassVariant.PRIMARY,
-                            elevation = 10.dp
-                        )
-                        .testTag("fab_add_entry")
+                    modifier = Modifier.testTag("fab_add_entry")
                 )
             }
         },
@@ -1758,17 +1822,11 @@ fun AuthenticatedLedgerShell(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(13.dp),
-                                    color = primaryColor.copy(alpha = if (LocalLiquidGlassButtonsEnabled.current) 0.22f else 0.15f),
-                                    border = if (LocalLiquidGlassButtonsEnabled.current) null else BorderStroke(1.dp, primaryColor.copy(alpha = 0.32f)),
+                                    color = primaryColor.copy(alpha = 0.15f),
+                                    border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.32f)),
                                     modifier = Modifier
                                         .padding(top = 11.dp)
                                         .size(width = 50.dp, height = 30.dp)
-                                        .liquidGlassIfEnabled(
-                                            shape = RoundedCornerShape(13.dp),
-                                            tintColor = primaryColor,
-                                            variant = LiquidGlassVariant.TINTED_PILL,
-                                            elevation = 4.dp
-                                        )
                                 ) {}
                             }
 
@@ -2296,6 +2354,65 @@ fun AuthenticatedLedgerShell(
                                         payrollRecords = payrollRecords
                                     )
                                 }
+                                LedgerTab.VEHICLES -> {
+                                    VehiclesScreen(
+                                        vehicles = vehicles,
+                                        data = currentDashboardData,
+                                        onSaveVehicle = { vehicle ->
+                                            viewModel.saveVehicle(vehicle)
+                                        },
+                                        onRefreshVehiclePhoto = { vehicle ->
+                                            viewModel.refreshVehiclePhoto(vehicle)
+                                        },
+                                        onDeleteVehicle = { vehicleId ->
+                                            viewModel.deleteVehicle(vehicleId)
+                                        },
+                                        onOpenFuelExpenseForVehicle = { vehicle ->
+                                            fuelExpenseInitialVehicle = vehicle
+                                            showAddExpenseSheet = true
+                                        },
+                                        onOpenPaymentPlanDetail = { planId ->
+                                            selectedPaymentPlanId = planId
+                                            currentTab = LedgerTab.PAYMENT_PLAN
+                                        },
+                                        onSelectTransaction = { tx ->
+                                            selectedTransactionForEdit = tx
+                                        },
+                                        onDetailVisibilityChanged = { visible ->
+                                            isVehicleDetailOpen = visible
+                                        }
+                                    )
+                                }
+                                LedgerTab.AGUINALDOS -> {
+                                    AguinaldosScreen(
+                                        employees = employees,
+                                        contributions = aguinaldoContributions,
+                                        onAddContribution = { emp, year, week, amount, pct, note ->
+                                            viewModel.addAguinaldoContribution(
+                                                employee = emp,
+                                                year = year,
+                                                weekOfYear = week,
+                                                amount = amount,
+                                                percentageApplied = pct,
+                                                note = note
+                                            )
+                                        },
+                                        onAddBatchContributions = { empList, year, week, pct ->
+                                            viewModel.addBatchAguinaldoContributions(
+                                                employeesList = empList,
+                                                year = year,
+                                                weekOfYear = week,
+                                                percentageApplied = pct
+                                            )
+                                        },
+                                        onDeleteContribution = { contribId ->
+                                            viewModel.deleteAguinaldoContribution(contribId)
+                                        },
+                                        onNavigateToEmployees = {
+                                            navigateDirectlyToTab(LedgerTab.EMPLOYEES)
+                                        }
+                                    )
+                                }
                                 else -> {}
                             }
                         }
@@ -2306,6 +2423,8 @@ fun AuthenticatedLedgerShell(
                                     data = currentDashboardData,
                                     employees = employees,
                                     productionPresets = productionPresets,
+                                    vehicles = vehicles,
+                                    aguinaldoWeeklyPercent = aguinaldoWeeklyPercent,
                                     externalFavoriteTabNames = favoriteTabNames,
                                     onExternalToggleFavorite = { toggleFavoriteTab(it) },
                                     onNavigateToTab = { targetTab ->
@@ -2331,7 +2450,7 @@ fun AuthenticatedLedgerShell(
                             else -> {
                                 HorizontalPager(
                                     state = pagerState,
-                                    userScrollEnabled = !isShowingFullScreenPlanDetail,
+                                    userScrollEnabled = !isShowingFullScreenPlanDetail && !(currentTab == LedgerTab.VEHICLES && isVehicleDetailOpen),
                                     beyondViewportPageCount = 1,
                                     key = { pageIdx -> pagerTabs[pageIdx].name },
                                     modifier = Modifier
@@ -2443,10 +2562,15 @@ fun AuthenticatedLedgerShell(
                     }
                 }
 
-                // Global Stopwatch-Timer Pill Overlay, Circular Selector Modal & Floating Telegram Paper Plane Command Bar
+                // Global Stopwatch-Timer Pill Overlay, Circular Selector Modal, Financial Calculator & Floating Command Bar
                 // Superimposes over the entire application across all sections
                 ProductionFireTimerPillOverlay()
                 ProductionTimerCircularSelectorModal()
+                if (showGlobalFinancialCalculator) {
+                    FinancialCalculatorModal(
+                        onDismiss = { showGlobalFinancialCalculator = false }
+                    )
+                }
                 QuickCommandFloatingPlaneOverlay()
                 GlobalSuccessBurstOverlay()
             }

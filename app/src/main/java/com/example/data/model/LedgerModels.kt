@@ -148,6 +148,8 @@ data class LedgerTransaction(
     val paymentStatus: String = PaymentStatus.PAID.name,
     val reason: String = "",
     val details: String = "",
+    val vehicleId: String = "",
+    val vehicleName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -163,7 +165,7 @@ data class LedgerTransaction(
 
     fun toCreateMap(authenticatedUserId: String): Map<String, Any> {
         val (computedYear, computedWeek) = computeYearAndWeek(dateMillis)
-        return mapOf(
+        val base = linkedMapOf<String, Any>(
             "userId" to authenticatedUserId,
             "type" to type,
             "dateMillis" to dateMillis,
@@ -191,6 +193,13 @@ data class LedgerTransaction(
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
+        if (vehicleId.isNotBlank()) {
+            base["vehicleId"] = vehicleId.trim().take(128)
+        }
+        if (vehicleName.isNotBlank()) {
+            base["vehicleName"] = vehicleName.trim().take(120)
+        }
+        return base
     }
 
     fun findMatchingPos(pointsOfSale: List<PointOfSale>): PointOfSale? {

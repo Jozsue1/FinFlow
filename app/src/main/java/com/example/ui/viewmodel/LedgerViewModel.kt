@@ -29,8 +29,11 @@ import com.example.data.model.PayrollAdvanceItem
 import com.example.data.model.PayrollRecord
 import com.example.data.model.PointOfSale
 import com.example.data.model.ProductionPreset
+import com.example.data.model.AguinaldoContribution
 import com.example.data.model.TransactionType
 import com.example.data.model.EmployeeRecord
+import com.example.data.model.VehicleRecord
+import com.example.data.remote.VehicleImageFetcher
 import com.example.data.repository.LedgerRepository
 import com.example.ui.components.AppOperationalPreferences
 import com.example.ui.components.translateUnitToSpanish
@@ -461,6 +464,22 @@ class LedgerViewModel(
             }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val vehiclesFlow = _syncRefreshTrigger.flatMapLatest {
+        repository.observeVehicles(currentUserId)
+            .catch { e ->
+                Log.w(TAG, "Error observing vehicles", e)
+            }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val aguinaldoContributionsFlow = _syncRefreshTrigger.flatMapLatest {
+        repository.observeAguinaldoContributions(currentUserId)
+            .catch { e ->
+                Log.w(TAG, "Error observing aguinaldo contributions", e)
+            }
+    }
+
     private val _productionPresets = MutableStateFlow<List<ProductionPreset>>(
         ProductionPreset.defaultPresets(currentUserId)
     )
@@ -473,6 +492,14 @@ class LedgerViewModel(
 
     private val _payrollRecords = MutableStateFlow<List<PayrollRecord>>(emptyList())
     val payrollRecords: StateFlow<List<PayrollRecord>> = _payrollRecords.asStateFlow()
+
+    private val _vehicles = MutableStateFlow<List<VehicleRecord>>(
+        listOf(VehicleRecord.defaultAveo2025(currentUserId))
+    )
+    val vehicles: StateFlow<List<VehicleRecord>> = _vehicles.asStateFlow()
+
+    private val _aguinaldoContributions = MutableStateFlow<List<AguinaldoContribution>>(emptyList())
+    val aguinaldoContributions: StateFlow<List<AguinaldoContribution>> = _aguinaldoContributions.asStateFlow()
 
     private val _paymentPlanReceipts = MutableStateFlow<Map<String, PaymentPlanReceipt>>(emptyMap())
     val paymentPlanReceipts: StateFlow<Map<String, PaymentPlanReceipt>> = _paymentPlanReceipts.asStateFlow()
@@ -494,6 +521,16 @@ class LedgerViewModel(
     private var remotePayrollRecords: List<PayrollRecord> = emptyList()
     private var optimisticUpsertedPayrollRecords: Map<String, PayrollRecord> = emptyMap()
     private var optimisticDeletedPayrollIds: Set<String> = emptySet()
+
+    private var remoteVehicles: List<VehicleRecord> = emptyList()
+    private var optimisticUpsertedVehicles: Map<String, VehicleRecord> = emptyMap()
+    private var optimisticDeletedVehicleIds: Set<String> = emptySet()
+    private var hasSeededDefaultVehicle: Boolean = false
+    private val imageLookupInFlightVehicleIds = ConcurrentHashMap.newKeySet<String>()
+
+    private var remoteAguinaldoContributions: List<AguinaldoContribution> = emptyList()
+    private var optimisticUpsertedAguinaldos: Map<String, AguinaldoContribution> = emptyMap()
+    private var optimisticDeletedAguinaldoIds: Set<String> = emptySet()
 
     private fun recomputeProductionPresets() {
         synchronized(stateLock) {
@@ -539,6 +576,35 @@ class LedgerViewModel(
                 comparator = compareByDescending<PayrollRecord> { it.periodEndMillis }.thenBy { it.employeeName.lowercase() }
             )
             _payrollRecords.value = merged
+        }
+    }
+
+    private fun recomputeVehicles() {
+        synchronized(stateLock) {
+            val merged = mergeOptimisticList(
+                remoteList = remoteVehicles,
+                deletedIds = optimisticDeletedVehicleIds,
+                upsertedMap = optimisticUpsertedVehicles,
+                idSelector = { it.id },
+                comparator = compareByDescending<VehicleRecord> { it.isPrimary }
+                    .thenByDescending { it.year }
+                    .thenBy { it.displayTitle.lowercase() }
+            )
+            _vehicles.value = merged
+        }
+    }
+
+    private fun recomputeAguinaldoContributions() {
+        synchronized(stateLock) {
+            val merged = mergeOptimisticList(
+                remoteList = remoteAguinaldoContributions,
+                deletedIds = optimisticDeletedAguinaldoIds,
+                upsertedMap = optimisticUpsertedAguinaldos,
+                idSelector = { it.id },
+                comparator = compareByDescending<AguinaldoContribution> { it.dateMillis }
+                    .thenByDescending { it.weekOfYear }
+            )
+            _aguinaldoContributions.value = merged
         }
     }
 
@@ -1591,6 +1657,267 @@ class LedgerViewModel(
                     remotePayrollRecords = remoteList
                     recomputePayrollRecords()
                 }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            vehiclesFlow.collect { remoteList ->
+                var seededVehicle: VehicleRecord? = null
+                val vehiclesNeedingPhoto = mutableListOf<VehicleRecord>()
+                synchronized(stateLock) {
+                    remoteVehicles = remoteList
+                    if (remoteList.isEmpty() && !hasSeededDefaultVehicle && optimisticDeletedVehicleIds.isEmpty()) {
+                        hasSeededDefaultVehicle = true
+                        val aveo = VehicleRecord.defaultAveo2025(currentUserId)
+                        optimisticUpsertedVehicles = optimisticUpsertedVehicles + (aveo.id to aveo)
+                        seededVehicle = aveo
+                    }
+                    recomputeVehicles()
+                    _vehicles.value.filter { it.imageUrl.isBlank() }.forEach { vehiclesNeedingPhoto.add(it) }
+                }
+                seededVehicle?.let { aveo ->
+                    launchSyncTask {
+                        val fetchedUrl = VehicleImageFetcher.fetchHdVehicleImageUrl(aveo.make, aveo.model, aveo.year).orEmpty()
+                        val finalAveo = if (fetchedUrl.isNotBlank()) aveo.copy(imageUrl = fetchedUrl) else aveo
+                        synchronized(stateLock) {
+                            optimisticUpsertedVehicles = optimisticUpsertedVehicles + (finalAveo.id to finalAveo)
+                            recomputeVehicles()
+                        }
+                        repository.saveVehicle(finalAveo)
+                    }
+                }
+                vehiclesNeedingPhoto.forEach { v ->
+                    if (seededVehicle?.id != v.id) {
+                        resolveVehiclePhotoAsync(v, forceRefresh = false)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            aguinaldoContributionsFlow.collect { remoteList ->
+                synchronized(stateLock) {
+                    remoteAguinaldoContributions = remoteList
+                    recomputeAguinaldoContributions()
+                }
+            }
+        }
+    }
+
+    private fun resolveVehiclePhotoAsync(vehicle: VehicleRecord, forceRefresh: Boolean) {
+        if (vehicle.id.isBlank()) return
+        if (!imageLookupInFlightVehicleIds.add(vehicle.id)) return
+        launchSyncTask {
+            try {
+                val url = VehicleImageFetcher.fetchHdVehicleImageUrl(
+                    make = vehicle.make,
+                    model = vehicle.model,
+                    year = vehicle.year,
+                    forceRefresh = forceRefresh
+                )
+                if (!url.isNullOrBlank() && url != vehicle.imageUrl) {
+                    val updated = vehicle.copy(imageUrl = url)
+                    synchronized(stateLock) {
+                        if (vehicle.id !in optimisticDeletedVehicleIds) {
+                            optimisticUpsertedVehicles = optimisticUpsertedVehicles + (updated.id to updated)
+                            recomputeVehicles()
+                        }
+                    }
+                    repository.saveVehicle(updated)
+                }
+            } finally {
+                imageLookupInFlightVehicleIds.remove(vehicle.id)
+            }
+        }
+    }
+
+    fun saveVehicle(vehicle: VehicleRecord, autoFetchImage: Boolean = true) {
+        val id = vehicle.id.ifBlank { "veh_${UUID.randomUUID()}" }
+        val isFirst = _vehicles.value.isEmpty()
+        val normalized = vehicle.copy(
+            id = id,
+            userId = currentUserId,
+            isPrimary = vehicle.isPrimary || isFirst
+        ).normalized()
+        synchronized(stateLock) {
+            optimisticDeletedVehicleIds = optimisticDeletedVehicleIds - normalized.id
+            optimisticUpsertedVehicles = optimisticUpsertedVehicles + (normalized.id to normalized)
+            recomputeVehicles()
+        }
+        postBanner("Vehículo guardado: ${normalized.displayTitle}")
+        launchSyncTask {
+            val resolvedUrl = if (autoFetchImage && normalized.imageUrl.isBlank()) {
+                VehicleImageFetcher.fetchHdVehicleImageUrl(normalized.make, normalized.model, normalized.year).orEmpty()
+            } else {
+                normalized.imageUrl
+            }
+            val toPersist = if (resolvedUrl.isNotBlank() && resolvedUrl != normalized.imageUrl) {
+                normalized.copy(imageUrl = resolvedUrl)
+            } else {
+                normalized
+            }
+            if (toPersist.imageUrl != normalized.imageUrl) {
+                synchronized(stateLock) {
+                    optimisticUpsertedVehicles = optimisticUpsertedVehicles + (toPersist.id to toPersist)
+                    recomputeVehicles()
+                }
+            }
+            val result = repository.saveVehicle(toPersist)
+            if (result.isSuccess) {
+                synchronized(stateLock) {
+                    optimisticUpsertedVehicles = optimisticUpsertedVehicles - toPersist.id
+                    recomputeVehicles()
+                }
+            } else {
+                Log.w(TAG, "Error saving vehicle", result.exceptionOrNull())
+            }
+        }
+    }
+
+    fun refreshVehiclePhoto(vehicle: VehicleRecord) {
+        postBanner("Buscando foto HD de ${vehicle.shortTitle}...")
+        resolveVehiclePhotoAsync(vehicle, forceRefresh = true)
+    }
+
+    fun deleteVehicle(vehicleId: String) {
+        if (vehicleId.isBlank()) return
+        synchronized(stateLock) {
+            optimisticUpsertedVehicles = optimisticUpsertedVehicles - vehicleId
+            optimisticDeletedVehicleIds = optimisticDeletedVehicleIds + vehicleId
+            recomputeVehicles()
+        }
+        postBanner("Vehículo eliminado")
+        launchSyncTask {
+            val result = repository.deleteVehicle(vehicleId)
+            if (result.isSuccess) {
+                synchronized(stateLock) {
+                    optimisticDeletedVehicleIds = optimisticDeletedVehicleIds - vehicleId
+                    recomputeVehicles()
+                }
+            } else {
+                synchronized(stateLock) {
+                    optimisticDeletedVehicleIds = optimisticDeletedVehicleIds - vehicleId
+                    recomputeVehicles()
+                }
+                postBanner("No se pudo eliminar el vehículo")
+            }
+        }
+    }
+
+    fun addAguinaldoContribution(
+        employee: EmployeeRecord,
+        year: Int,
+        weekOfYear: Int,
+        amount: Double,
+        percentageApplied: Double,
+        note: String = ""
+    ) {
+        if (amount <= 0.0) return
+        val id = "agui_${UUID.randomUUID()}"
+        val weeklySalary = AguinaldoContribution.resolveEmployeeWeeklySalary(employee)
+        val record = AguinaldoContribution(
+            id = id,
+            userId = currentUserId,
+            employeeId = employee.id,
+            employeeName = employee.name,
+            year = year,
+            weekOfYear = weekOfYear.coerceIn(1, 54),
+            weeklySalarySnapshot = weeklySalary,
+            percentageApplied = percentageApplied,
+            amount = amount,
+            dateMillis = System.currentTimeMillis(),
+            note = note.trim().ifBlank { "Semana $weekOfYear • ${percentageApplied.toInt()}%" }
+        ).normalized()
+        synchronized(stateLock) {
+            optimisticDeletedAguinaldoIds = optimisticDeletedAguinaldoIds - id
+            optimisticUpsertedAguinaldos = optimisticUpsertedAguinaldos + (id to record)
+            recomputeAguinaldoContributions()
+        }
+        postBanner("Aporte de aguinaldo registrado para ${employee.name}")
+        launchSyncTask {
+            val result = repository.saveAguinaldoContribution(record)
+            if (result.isSuccess) {
+                synchronized(stateLock) {
+                    optimisticUpsertedAguinaldos = optimisticUpsertedAguinaldos - id
+                    recomputeAguinaldoContributions()
+                }
+            } else {
+                synchronized(stateLock) {
+                    optimisticUpsertedAguinaldos = optimisticUpsertedAguinaldos - id
+                    recomputeAguinaldoContributions()
+                }
+                postBanner("Error al guardar aporte de aguinaldo")
+            }
+        }
+    }
+
+    fun addBatchAguinaldoContributions(
+        employeesList: List<EmployeeRecord>,
+        year: Int,
+        weekOfYear: Int,
+        percentageApplied: Double
+    ) {
+        val eligible = employeesList.filter { it.isActive }.mapNotNull { emp ->
+            val weekly = AguinaldoContribution.resolveEmployeeWeeklySalary(emp)
+            val amt = AguinaldoContribution.computeWeeklyContribution(weekly, percentageApplied)
+            if (amt > 0.0) Triple(emp, weekly, amt) else null
+        }
+        if (eligible.isEmpty()) {
+            postBanner("No hay empleados activos con salario configurado")
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val createdRecords = eligible.map { (emp, weekly, amt) ->
+            val id = "agui_${UUID.randomUUID()}"
+            AguinaldoContribution(
+                id = id,
+                userId = currentUserId,
+                employeeId = emp.id,
+                employeeName = emp.name,
+                year = year,
+                weekOfYear = weekOfYear.coerceIn(1, 54),
+                weeklySalarySnapshot = weekly,
+                percentageApplied = percentageApplied,
+                amount = amt,
+                dateMillis = nowMs,
+                note = "Aporte grupal Sem $weekOfYear (${percentageApplied}%)"
+            ).normalized()
+        }
+        synchronized(stateLock) {
+            createdRecords.forEach { rec ->
+                optimisticDeletedAguinaldoIds = optimisticDeletedAguinaldoIds - rec.id
+                optimisticUpsertedAguinaldos = optimisticUpsertedAguinaldos + (rec.id to rec)
+            }
+            recomputeAguinaldoContributions()
+        }
+        postBanner("Aporte de aguinaldo aplicado a ${createdRecords.size} empleados")
+        launchSyncTask {
+            createdRecords.forEach { rec ->
+                val result = repository.saveAguinaldoContribution(rec)
+                if (result.isSuccess) {
+                    synchronized(stateLock) {
+                        optimisticUpsertedAguinaldos = optimisticUpsertedAguinaldos - rec.id
+                        recomputeAguinaldoContributions()
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteAguinaldoContribution(contributionId: String) {
+        if (contributionId.isBlank()) return
+        synchronized(stateLock) {
+            optimisticUpsertedAguinaldos = optimisticUpsertedAguinaldos - contributionId
+            optimisticDeletedAguinaldoIds = optimisticDeletedAguinaldoIds + contributionId
+            recomputeAguinaldoContributions()
+        }
+        postBanner("Aporte de aguinaldo eliminado")
+        launchSyncTask {
+            val result = repository.deleteAguinaldoContribution(contributionId)
+            synchronized(stateLock) {
+                optimisticDeletedAguinaldoIds = optimisticDeletedAguinaldoIds - contributionId
+                recomputeAguinaldoContributions()
+            }
+            if (result.isFailure) {
+                postBanner("No se pudo eliminar el aporte")
             }
         }
     }
@@ -2935,7 +3262,9 @@ class LedgerViewModel(
         reason: String,
         amount: Double,
         details: String,
-        paymentStatus: PaymentStatus = PaymentStatus.PAID
+        paymentStatus: PaymentStatus = PaymentStatus.PAID,
+        vehicleId: String = "",
+        vehicleName: String = ""
     ) {
         val (year, week) = LedgerTransaction.computeYearAndWeek(dateMillis)
         val txId = UUID.randomUUID().toString()
@@ -2952,6 +3281,15 @@ class LedgerViewModel(
         } else {
             trimmedCategory
         }
+        val (resolvedVehicleId, resolvedVehicleName) = resolveVehicleAttachmentForExpense(
+            type = type,
+            category = effectiveCategory,
+            reason = trimmedReason,
+            productName = "",
+            details = trimmedDetails,
+            explicitVehicleId = vehicleId,
+            explicitVehicleName = vehicleName
+        )
         val tx = LedgerTransaction(
             id = txId,
             userId = currentUserId,
@@ -2965,7 +3303,9 @@ class LedgerViewModel(
             grossAmount = amount.coerceAtLeast(0.0),
             paymentStatus = paymentStatus.name,
             reason = trimmedReason,
-            details = trimmedDetails
+            details = trimmedDetails,
+            vehicleId = resolvedVehicleId,
+            vehicleName = resolvedVehicleName
         )
         _optimisticallyUpsertedTxs.update { it + (txId to tx) }
         refreshDashboardStateImmediate(deferPatternsToBackground = true)
@@ -2988,13 +3328,39 @@ class LedgerViewModel(
         }
     }
 
+    private fun resolveVehicleAttachmentForExpense(
+        type: TransactionType,
+        category: String,
+        reason: String,
+        productName: String,
+        details: String,
+        explicitVehicleId: String,
+        explicitVehicleName: String
+    ): Pair<String, String> {
+        if (type != TransactionType.EXPENSE) return "" to ""
+        if (explicitVehicleId.isNotBlank()) {
+            val matched = _vehicles.value.firstOrNull { it.id == explicitVehicleId }
+            return explicitVehicleId.trim() to (explicitVehicleName.ifBlank { matched?.displayTitle.orEmpty() }).trim()
+        }
+        if (VehicleRecord.isFuelExpense(category, reason, productName, details)) {
+            val allVehicles = _vehicles.value
+            if (allVehicles.size == 1) {
+                val onlyVehicle = allVehicles.first()
+                return onlyVehicle.id to onlyVehicle.displayTitle
+            }
+        }
+        return "" to ""
+    }
+
     fun saveInvestmentExpense(
         dateMillis: Long,
         product: InvestmentProduct,
         quantity: Double,
         paymentStatus: PaymentStatus,
         details: String,
-        customTotalAmount: Double? = null
+        customTotalAmount: Double? = null,
+        vehicleId: String = "",
+        vehicleName: String = ""
     ) {
         val isFreeSale = product.isFreeSale
         val totalCost = when {
@@ -3009,6 +3375,15 @@ class LedgerViewModel(
         val unitBaseEs = if (isFreeSale) "venta_libre" else translateUnitToSpanish(product.unit)
         val prodCategory = product.category.trim().ifBlank { "Inversión" }
         val isInvCat = prodCategory.equals("Inversión", ignoreCase = true) || prodCategory.equals("Investment", ignoreCase = true)
+        val (resolvedVehicleId, resolvedVehicleName) = resolveVehicleAttachmentForExpense(
+            type = TransactionType.EXPENSE,
+            category = prodCategory,
+            reason = product.name,
+            productName = product.name,
+            details = details,
+            explicitVehicleId = vehicleId,
+            explicitVehicleName = vehicleName
+        )
 
         val txId = UUID.randomUUID().toString()
         val tx = LedgerTransaction(
@@ -3035,7 +3410,9 @@ class LedgerViewModel(
                 } else {
                     "$formattedQty $unitEs × $${formatAmount(product.pricePerUnit)}/$unitBaseEs"
                 }
-            }
+            },
+            vehicleId = resolvedVehicleId,
+            vehicleName = resolvedVehicleName
         )
         _optimisticallyUpsertedTxs.update { it + (txId to tx) }
         refreshDashboardStateImmediate(deferPatternsToBackground = true)

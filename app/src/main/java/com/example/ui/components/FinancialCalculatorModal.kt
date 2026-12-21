@@ -1,9 +1,28 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,26 +38,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +60,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -57,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -72,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.isDarkThemeActive
+import kotlinx.coroutines.delay
 import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -84,6 +102,7 @@ fun FinancialCalculatorModal(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val isDark = isDarkThemeActive
 
     // 0 = Calculadora, 1 = Contar Billetes
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -93,6 +112,15 @@ fun FinancialCalculatorModal(
     var lastEvaluatedFormula by rememberSaveable { mutableStateOf("") }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var justEvaluated by rememberSaveable { mutableStateOf(false) }
+    var evalCommitSeq by rememberSaveable { mutableIntStateOf(0) }
+    var copiedFeedbackActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedbackActive) {
+        if (copiedFeedbackActive) {
+            delay(1500L)
+            copiedFeedbackActive = false
+        }
+    }
 
     var historyList by remember {
         mutableStateOf(FinancialCalculatorStorage.loadHistory(context))
@@ -219,6 +247,30 @@ fun FinancialCalculatorModal(
         }
     }
 
+    fun applyQuickIva16() {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        errorMessage = null
+        if (expression.isBlank()) return
+        val baseVal = currentNumericValue()
+        if (baseVal.compareTo(BigDecimal.ZERO) == 0) return
+        val basePlain = FinancialCalculatorEngine.toPlainNumberString(baseVal)
+        val exprWithIva = "$basePlain+16%"
+        val displayFormula = FinancialCalculatorEngine.formatExpressionForDisplay(exprWithIva)
+        when (val outcome = FinancialCalculatorEngine.evaluate(exprWithIva)) {
+            is FinancialCalculatorEngine.EvalOutcome.Success -> {
+                val plainResult = FinancialCalculatorEngine.toPlainNumberString(outcome.value)
+                recordHistoryEntry(displayFormula, outcome.value, isBillCount = false)
+                lastEvaluatedFormula = "$displayFormula ="
+                expression = plainResult
+                justEvaluated = true
+                evalCommitSeq += 1
+            }
+            is FinancialCalculatorEngine.EvalOutcome.Error -> {
+                errorMessage = outcome.message
+            }
+        }
+    }
+
     fun toggleSign() {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         errorMessage = null
@@ -265,6 +317,7 @@ fun FinancialCalculatorModal(
         expression = ""
         lastEvaluatedFormula = ""
         justEvaluated = false
+        evalCommitSeq += 1
     }
 
     fun evaluateEquals() {
@@ -279,6 +332,7 @@ fun FinancialCalculatorModal(
                 expression = plainResult
                 errorMessage = null
                 justEvaluated = true
+                evalCommitSeq += 1
             }
             is FinancialCalculatorEngine.EvalOutcome.Error -> {
                 errorMessage = outcome.message
@@ -286,101 +340,146 @@ fun FinancialCalculatorModal(
         }
     }
 
+    fun copyCurrentResultToClipboard() {
+        val valueToCopy = when {
+            liveOutcome is FinancialCalculatorEngine.EvalOutcome.Success && expression.isNotBlank() ->
+                FinancialCalculatorEngine.toPlainNumberString(liveOutcome.value)
+            expression.isNotBlank() -> expression
+            else -> "0"
+        }
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Resultado Calculadora", valueToCopy))
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        copiedFeedbackActive = true
+    }
+
     SafeModalDialog(
         onDismissRequest = onDismiss,
         maxWidth = 540.dp
     ) { maxAvailableHeight ->
+        val modalBg = if (isDark) Color(0xFF0D1321) else Color(0xFFF8FAFC)
+        val modalBorder = if (isDark) Color(0xFF1F2B42) else Color(0xFFCBD5E1)
+
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxAvailableHeight)
                 .testTag("financial_calculator_modal"),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = modalBg),
+            elevation = CardDefaults.cardElevation(defaultElevation = 14.dp),
+            border = BorderStroke(1.dp, modalBorder)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Header
+                // Studio Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+                        .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(Color(0xFF2563EB), Color(0xFF0F172A))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Calculate,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier
-                                    .padding(7.dp)
-                                    .size(20.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         Column {
                             Text(
-                                text = "Calculadora y Contador",
+                                text = "Calculadora Pro",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Precisión financiera • Historial guardado",
+                                text = "Precisión financiera • Efectivo",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            onClick = { showHistoryPanel = !showHistoryPanel },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (showHistoryPanel) {
-                                MaterialTheme.colorScheme.primaryContainer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val historyBtnBg by animateColorAsState(
+                            targetValue = if (showHistoryPanel) {
+                                MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                if (isDark) Color(0xFF182235) else Color(0xFFE2E8F0)
                             },
-                            modifier = Modifier.testTag("calc_toggle_history_button")
+                            animationSpec = tween(180),
+                            label = "calc_hist_btn_bg"
+                        )
+                        val historyBtnContent by animateColorAsState(
+                            targetValue = if (showHistoryPanel) {
+                                Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = tween(180),
+                            label = "calc_hist_btn_fg"
+                        )
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showHistoryPanel = !showHistoryPanel
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = historyBtnBg,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(36.dp)
+                                .testTag("calc_toggle_history_button")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.History,
                                     contentDescription = "Historial de operaciones",
-                                    tint = if (showHistoryPanel) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                    tint = historyBtnContent,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Text(
-                                    text = "${historyList.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (showHistoryPanel) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
+                                AnimatedContent(
+                                    targetState = historyList.size,
+                                    transitionSpec = {
+                                        (slideInVertically { -it } + fadeIn()) togetherWith
+                                            (slideOutVertically { it } + fadeOut())
+                                    },
+                                    label = "calc_hist_count_anim"
+                                ) { count ->
+                                    Text(
+                                        text = "$count",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = historyBtnContent
+                                    )
+                                }
                             }
                         }
 
@@ -388,84 +487,42 @@ fun FinancialCalculatorModal(
                             onClick = onDismiss,
                             modifier = Modifier.testTag("close_financial_calculator_button")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cerrar calculadora")
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Cerrar calculadora",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
 
-                // Segmented Tab Switcher
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Spring-Gliding Segmented Switcher
+                CalcSlidingTabSwitcher(
+                    selectedTab = selectedTab,
+                    onSelectTab = { newTab ->
+                        if (newTab != selectedTab) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedTab = newTab
+                        }
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+
+                // Spring-Animated Persistent History Tape Drawer
+                AnimatedVisibility(
+                    visible = showHistoryPanel,
+                    enter = expandVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.82f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(130))
                 ) {
-                    val isCalcTab = selectedTab == 0
-                    Surface(
-                        onClick = { selectedTab = 0 },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isCalcTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("calc_tab_calculator")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Calculate,
-                                contentDescription = null,
-                                tint = if (isCalcTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Calculadora",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isCalcTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    val isBillsTab = selectedTab == 1
-                    Surface(
-                        onClick = { selectedTab = 1 },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isBillsTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("calc_tab_bill_counter")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Payments,
-                                contentDescription = null,
-                                tint = if (isBillsTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Contar Billetes",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isBillsTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // Expandable Persistent History Drawer
-                AnimatedVisibility(visible = showHistoryPanel) {
                     CalculatorHistoryDrawer(
                         historyList = historyList,
                         onSelectEntry = { entry ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (justEvaluated || expression.isEmpty()) {
                                 expression = entry.rawResult
                                 justEvaluated = false
@@ -491,80 +548,104 @@ fun FinancialCalculatorModal(
                     )
                 }
 
-                HorizontalDivider(
-                    modifier = Modifier.padding(top = 4.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                )
-
-                if (selectedTab == 0) {
-                    StandardCalculatorContent(
-                        expression = expression,
-                        lastEvaluatedFormula = lastEvaluatedFormula,
-                        errorMessage = errorMessage,
-                        hasOperatorInExpression = hasOperatorInExpression,
-                        liveOutcome = liveOutcome,
-                        memoryValue = memoryValue,
-                        onMemoryClear = {
-                            memoryValue = BigDecimal.ZERO
-                            FinancialCalculatorStorage.saveMemory(context, memoryValue)
-                        },
-                        onMemoryRecall = {
-                            if (memoryValue.compareTo(BigDecimal.ZERO) != 0) {
-                                val memPlain = FinancialCalculatorEngine.toPlainNumberString(memoryValue)
-                                if (justEvaluated || expression.isEmpty()) {
-                                    expression = memPlain
-                                    justEvaluated = false
-                                } else {
-                                    val last = expression.last()
-                                    if (last in charArrayOf('+', '-', '*', '/', '(')) {
-                                        expression += memPlain
-                                    } else {
+                // Smooth Directional Slide Transition Between Calculator & Bill Counter
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val direction = if (targetState > initialState) 1 else -1
+                        (slideInHorizontally(
+                            animationSpec = spring(
+                                dampingRatio = 0.84f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) { it / 3 * direction } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(160)) { -it / 4 * direction } + fadeOut(tween(140)))
+                    },
+                    label = "calc_tab_content_transition"
+                ) { activeTab ->
+                    if (activeTab == 0) {
+                        StandardCalculatorContent(
+                            expression = expression,
+                            lastEvaluatedFormula = lastEvaluatedFormula,
+                            errorMessage = errorMessage,
+                            justEvaluated = justEvaluated,
+                            evalCommitSeq = evalCommitSeq,
+                            hasOperatorInExpression = hasOperatorInExpression,
+                            liveOutcome = liveOutcome,
+                            memoryValue = memoryValue,
+                            copiedFeedbackActive = copiedFeedbackActive,
+                            onCopyResult = ::copyCurrentResultToClipboard,
+                            onMemoryClear = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                memoryValue = BigDecimal.ZERO
+                                FinancialCalculatorStorage.saveMemory(context, memoryValue)
+                            },
+                            onMemoryRecall = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (memoryValue.compareTo(BigDecimal.ZERO) != 0) {
+                                    val memPlain = FinancialCalculatorEngine.toPlainNumberString(memoryValue)
+                                    if (justEvaluated || expression.isEmpty()) {
                                         expression = memPlain
+                                        justEvaluated = false
+                                    } else {
+                                        val last = expression.last()
+                                        if (last in charArrayOf('+', '-', '*', '/', '(')) {
+                                            expression += memPlain
+                                        } else {
+                                            expression = memPlain
+                                        }
                                     }
                                 }
+                            },
+                            onMemoryAdd = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val currentVal = currentNumericValue()
+                                memoryValue = memoryValue.add(currentVal)
+                                FinancialCalculatorStorage.saveMemory(context, memoryValue)
+                            },
+                            onMemorySubtract = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val currentVal = currentNumericValue()
+                                memoryValue = memoryValue.subtract(currentVal)
+                                FinancialCalculatorStorage.saveMemory(context, memoryValue)
+                            },
+                            onQuickIva = ::applyQuickIva16,
+                            onDigit = ::appendDigitOrZero,
+                            onDecimal = ::appendDecimalPoint,
+                            onOperator = ::appendOperator,
+                            onPercent = ::applyPercent,
+                            onToggleSign = ::toggleSign,
+                            onBackspace = ::backspace,
+                            onClearAll = ::clearAll,
+                            onEquals = ::evaluateEquals
+                        )
+                    } else {
+                        BillCounterContent(
+                            billCounts = billCounts,
+                            onUpdateCount = { denom, newCount ->
+                                billCounts[denom] = newCount
+                                persistBillCounts()
+                            },
+                            onClearAllCounts = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                STANDARD_CASH_DENOMINATIONS.forEach { billCounts[it.value] = "" }
+                                persistBillCounts()
+                            },
+                            onSaveCountToHistory = { summaryFormula, totalBd ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                recordHistoryEntry(summaryFormula, totalBd, isBillCount = true)
+                            },
+                            onSendTotalToCalculator = { summaryFormula, totalBd ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                recordHistoryEntry(summaryFormula, totalBd, isBillCount = true)
+                                expression = FinancialCalculatorEngine.toPlainNumberString(totalBd)
+                                lastEvaluatedFormula = "$summaryFormula ="
+                                justEvaluated = true
+                                evalCommitSeq += 1
+                                selectedTab = 0
                             }
-                        },
-                        onMemoryAdd = {
-                            val currentVal = currentNumericValue()
-                            memoryValue = memoryValue.add(currentVal)
-                            FinancialCalculatorStorage.saveMemory(context, memoryValue)
-                        },
-                        onMemorySubtract = {
-                            val currentVal = currentNumericValue()
-                            memoryValue = memoryValue.subtract(currentVal)
-                            FinancialCalculatorStorage.saveMemory(context, memoryValue)
-                        },
-                        onDigit = ::appendDigitOrZero,
-                        onDecimal = ::appendDecimalPoint,
-                        onOperator = ::appendOperator,
-                        onPercent = ::applyPercent,
-                        onToggleSign = ::toggleSign,
-                        onBackspace = ::backspace,
-                        onClearAll = ::clearAll,
-                        onEquals = ::evaluateEquals
-                    )
-                } else {
-                    BillCounterContent(
-                        billCounts = billCounts,
-                        onUpdateCount = { denom, newCount ->
-                            billCounts[denom] = newCount
-                            persistBillCounts()
-                        },
-                        onClearAllCounts = {
-                            STANDARD_CASH_DENOMINATIONS.forEach { billCounts[it.value] = "" }
-                            persistBillCounts()
-                        },
-                        onSaveCountToHistory = { summaryFormula, totalBd ->
-                            recordHistoryEntry(summaryFormula, totalBd, isBillCount = true)
-                        },
-                        onSendTotalToCalculator = { summaryFormula, totalBd ->
-                            recordHistoryEntry(summaryFormula, totalBd, isBillCount = true)
-                            expression = FinancialCalculatorEngine.toPlainNumberString(totalBd)
-                            lastEvaluatedFormula = "$summaryFormula ="
-                            justEvaluated = true
-                            selectedTab = 0
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -578,15 +659,16 @@ private fun CalculatorHistoryDrawer(
     onDeleteEntry: (String) -> Unit,
     onClearAll: () -> Unit
 ) {
+    val isDark = isDarkThemeActive
     val timeFormatter = remember { SimpleDateFormat("dd MMM, HH:mm", Locale("es", "MX")) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .testTag("calc_history_drawer"),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(18.dp),
+        color = if (isDark) Color(0xFF131C2E) else Color(0xFFF1F5F9),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -595,8 +677,9 @@ private fun CalculatorHistoryDrawer(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Memoria de Historial (${historyList.size})",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = "HISTORIAL RECIENTE (${historyList.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -605,7 +688,8 @@ private fun CalculatorHistoryDrawer(
                         onClick = onClearAll,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier
-                            .height(28.dp)
+                            .minimumInteractiveComponentSize()
+                            .height(30.dp)
                             .testTag("calc_clear_history_button")
                     ) {
                         Icon(
@@ -614,14 +698,14 @@ private fun CalculatorHistoryDrawer(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Limpiar", style = MaterialTheme.typography.labelSmall)
+                        Text("Limpiar", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
             if (historyList.isEmpty()) {
                 Text(
-                    text = "Tus operaciones y conteos de billetes se guardarán aquí automáticamente. Toca cualquier resultado para reutilizarlo.",
+                    text = "Tus operaciones y conteos de billetes se guardarán aquí automáticamente. Toca cualquiera para reutilizarlo.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 8.dp)
@@ -630,20 +714,20 @@ private fun CalculatorHistoryDrawer(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 185.dp),
+                        .heightIn(max = 180.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(historyList, key = { it.id }) { entry ->
                         Surface(
                             onClick = { onSelectEntry(entry) },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -677,8 +761,9 @@ private fun CalculatorHistoryDrawer(
                                     Text(
                                         text = entry.expression,
                                         style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = JetBrainsMonoFamily,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -689,17 +774,16 @@ private fun CalculatorHistoryDrawer(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = Color(0xFF10B981)
                                     )
                                     IconButton(
-                                        onClick = { onDeleteEntry(entry.id) },
-                                        modifier = Modifier.size(26.dp)
+                                        onClick = { onDeleteEntry(entry.id) }
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Eliminar del historial",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
@@ -717,13 +801,18 @@ private fun StandardCalculatorContent(
     expression: String,
     lastEvaluatedFormula: String,
     errorMessage: String?,
+    justEvaluated: Boolean,
+    evalCommitSeq: Int,
     hasOperatorInExpression: Boolean,
     liveOutcome: FinancialCalculatorEngine.EvalOutcome,
     memoryValue: BigDecimal,
+    copiedFeedbackActive: Boolean,
+    onCopyResult: () -> Unit,
     onMemoryClear: () -> Unit,
     onMemoryRecall: () -> Unit,
     onMemoryAdd: () -> Unit,
     onMemorySubtract: () -> Unit,
+    onQuickIva: () -> Unit,
     onDigit: (String) -> Unit,
     onDecimal: () -> Unit,
     onOperator: (Char) -> Unit,
@@ -737,266 +826,123 @@ private fun StandardCalculatorContent(
     val displayExpr = remember(expression) {
         FinancialCalculatorEngine.formatExpressionForDisplay(expression)
     }
+    val previewText = when {
+        errorMessage != null -> errorMessage
+        hasOperatorInExpression && liveOutcome is FinancialCalculatorEngine.EvalOutcome.Success ->
+            "= $${FinancialCalculatorEngine.formatBigDecimal(liveOutcome.value)}"
+        else -> ""
+    }
+    val trailingOperator = expression.lastOrNull()?.takeIf {
+        it in charArrayOf('+', '-', '*', '/') && !(expression.length == 1 && it == '-')
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Main Screen Display
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("calc_display_screen"),
-            shape = RoundedCornerShape(18.dp),
-            color = if (isDarkThemeActive) Color(0xFF0F172A) else Color(0xFFF1F5F9),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.End
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (hasMemory) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "MEM: $${FinancialCalculatorEngine.formatBigDecimal(memoryValue)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
+        // 1. Flagship OLED Precision Display
+        CalcPrecisionOledDisplay(
+            displayExpr = displayExpr,
+            lastEvaluatedFormula = lastEvaluatedFormula,
+            previewText = previewText,
+            errorMessage = errorMessage,
+            justEvaluated = justEvaluated,
+            evalCommitSeq = evalCommitSeq,
+            memoryValue = memoryValue,
+            copiedFeedbackActive = copiedFeedbackActive,
+            onRecallMemory = onMemoryRecall,
+            onCopyResult = onCopyResult
+        )
 
-                    Text(
-                        text = lastEvaluatedFormula,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = JetBrainsMonoFamily,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = displayExpr,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = when {
-                            displayExpr.length > 18 -> 20.sp
-                            displayExpr.length > 12 -> 24.sp
-                            else -> 30.sp
-                        }
-                    ),
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.End,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("calc_main_expression_text")
-                )
-
-                val previewText = when {
-                    errorMessage != null -> errorMessage
-                    hasOperatorInExpression && liveOutcome is FinancialCalculatorEngine.EvalOutcome.Success ->
-                        "= $${FinancialCalculatorEngine.formatBigDecimal(liveOutcome.value)}"
-                    else -> ""
-                }
-
-                Text(
-                    text = previewText.ifEmpty { " " },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.Bold,
-                    color = if (errorMessage != null) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        Color(0xFF10B981)
-                    },
-                    textAlign = TextAlign.End,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("calc_live_preview_text")
-                )
-            }
-        }
-
-        // Memory + Backspace Bar
+        // 2. Tactile Memory + Quick +IVA + Backspace Utility Strip
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            CalcMemoryChip(
+            CalcTactileUtilityChip(
                 label = "MC",
                 enabled = hasMemory,
                 onClick = onMemoryClear,
                 modifier = Modifier.weight(1f)
             )
-            CalcMemoryChip(
+            CalcTactileUtilityChip(
                 label = "MR",
                 enabled = hasMemory,
+                highlighted = hasMemory,
                 onClick = onMemoryRecall,
                 modifier = Modifier.weight(1f)
             )
-            CalcMemoryChip(
-                label = "M-",
+            CalcTactileUtilityChip(
+                label = "M−",
                 enabled = true,
                 onClick = onMemorySubtract,
                 modifier = Modifier.weight(1f)
             )
-            CalcMemoryChip(
+            CalcTactileUtilityChip(
                 label = "M+",
                 enabled = true,
                 onClick = onMemoryAdd,
                 modifier = Modifier.weight(1f)
             )
-            Surface(
-                onClick = onBackspace,
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                modifier = Modifier
-                    .weight(1.1f)
-                    .height(36.dp)
-                    .testTag("calc_btn_backspace")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Backspace,
-                        contentDescription = "Borrar último dígito",
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+            CalcTactileUtilityChip(
+                label = "+IVA",
+                enabled = expression.isNotBlank(),
+                highlighted = expression.isNotBlank(),
+                onClick = onQuickIva,
+                modifier = Modifier.weight(1.15f),
+                testTag = "calc_btn_quick_iva"
+            )
+            CalcTactileBackspaceKey(
+                onBackspace = onBackspace,
+                onLongClearAll = onClearAll,
+                modifier = Modifier.weight(1.15f)
+            )
+        }
+
+        // 3. Material 3 Expressive Morphing Keypad (5x4)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            // Row 1: AC, ±, %, ÷
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ExpressiveCalcKeyButton("AC", CalcKeyRole.CLEAR, false, onClearAll, Modifier.weight(1f), testTag = "calc_btn_ac")
+                ExpressiveCalcKeyButton("±", CalcKeyRole.FUNCTION, false, onToggleSign, Modifier.weight(1f), testTag = "calc_btn_sign")
+                ExpressiveCalcKeyButton("%", CalcKeyRole.FUNCTION, false, onPercent, Modifier.weight(1f), testTag = "calc_btn_percent")
+                ExpressiveCalcKeyButton("÷", CalcKeyRole.OPERATOR, trailingOperator == '/', { onOperator('/') }, Modifier.weight(1f), testTag = "calc_btn_div")
             }
-        }
-
-        // Keypad Rows
-        val numBg = if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFF8FAFC)
-        val numText = MaterialTheme.colorScheme.onSurface
-        val funcBg = MaterialTheme.colorScheme.secondaryContainer
-        val funcText = MaterialTheme.colorScheme.onSecondaryContainer
-        val opBg = MaterialTheme.colorScheme.primaryContainer
-        val opText = MaterialTheme.colorScheme.onPrimaryContainer
-
-        // Row 1: AC, ±, %, ÷
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CalcKeyButton("AC", Color(0xFFFEE2E2), Color(0xFFDC2626), onClearAll, Modifier.weight(1f), "calc_btn_ac")
-            CalcKeyButton("±", funcBg, funcText, onToggleSign, Modifier.weight(1f), "calc_btn_sign")
-            CalcKeyButton("%", funcBg, funcText, onPercent, Modifier.weight(1f), "calc_btn_percent")
-            CalcKeyButton("÷", opBg, opText, { onOperator('/') }, Modifier.weight(1f), "calc_btn_div")
-        }
-        // Row 2: 7, 8, 9, ×
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CalcKeyButton("7", numBg, numText, { onDigit("7") }, Modifier.weight(1f), "calc_btn_7")
-            CalcKeyButton("8", numBg, numText, { onDigit("8") }, Modifier.weight(1f), "calc_btn_8")
-            CalcKeyButton("9", numBg, numText, { onDigit("9") }, Modifier.weight(1f), "calc_btn_9")
-            CalcKeyButton("×", opBg, opText, { onOperator('*') }, Modifier.weight(1f), "calc_btn_mul")
-        }
-        // Row 3: 4, 5, 6, −
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CalcKeyButton("4", numBg, numText, { onDigit("4") }, Modifier.weight(1f), "calc_btn_4")
-            CalcKeyButton("5", numBg, numText, { onDigit("5") }, Modifier.weight(1f), "calc_btn_5")
-            CalcKeyButton("6", numBg, numText, { onDigit("6") }, Modifier.weight(1f), "calc_btn_6")
-            CalcKeyButton("−", opBg, opText, { onOperator('-') }, Modifier.weight(1f), "calc_btn_sub")
-        }
-        // Row 4: 1, 2, 3, +
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CalcKeyButton("1", numBg, numText, { onDigit("1") }, Modifier.weight(1f), "calc_btn_1")
-            CalcKeyButton("2", numBg, numText, { onDigit("2") }, Modifier.weight(1f), "calc_btn_2")
-            CalcKeyButton("3", numBg, numText, { onDigit("3") }, Modifier.weight(1f), "calc_btn_3")
-            CalcKeyButton("+", opBg, opText, { onOperator('+') }, Modifier.weight(1f), "calc_btn_add")
-        }
-        // Row 5: 0, 00, ., =
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CalcKeyButton("0", numBg, numText, { onDigit("0") }, Modifier.weight(1f), "calc_btn_0")
-            CalcKeyButton("00", numBg, numText, { onDigit("00") }, Modifier.weight(1f), "calc_btn_00")
-            CalcKeyButton(".", numBg, numText, onDecimal, Modifier.weight(1f), "calc_btn_dot")
-            CalcKeyButton(
-                label = "=",
-                bgColor = Color(0xFF10B981),
-                contentColor = Color.White,
-                onClick = onEquals,
-                modifier = Modifier.weight(1f),
-                testTag = "calc_btn_equals"
-            )
-        }
-    }
-}
-
-@Composable
-private fun CalcMemoryChip(
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.7f else 0.3f),
-        modifier = modifier.height(36.dp)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun CalcKeyButton(
-    label: String,
-    bgColor: Color,
-    contentColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    testTag: String
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = bgColor,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-        modifier = modifier
-            .height(52.dp)
-            .testTag(testTag)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleLarge,
-                fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.ExtraBold,
-                color = contentColor
-            )
+            // Row 2: 7, 8, 9, ×
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ExpressiveCalcKeyButton("7", CalcKeyRole.DIGIT, false, { onDigit("7") }, Modifier.weight(1f), testTag = "calc_btn_7")
+                ExpressiveCalcKeyButton("8", CalcKeyRole.DIGIT, false, { onDigit("8") }, Modifier.weight(1f), testTag = "calc_btn_8")
+                ExpressiveCalcKeyButton("9", CalcKeyRole.DIGIT, false, { onDigit("9") }, Modifier.weight(1f), testTag = "calc_btn_9")
+                ExpressiveCalcKeyButton("×", CalcKeyRole.OPERATOR, trailingOperator == '*', { onOperator('*') }, Modifier.weight(1f), testTag = "calc_btn_mul")
+            }
+            // Row 3: 4, 5, 6, −
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ExpressiveCalcKeyButton("4", CalcKeyRole.DIGIT, false, { onDigit("4") }, Modifier.weight(1f), testTag = "calc_btn_4")
+                ExpressiveCalcKeyButton("5", CalcKeyRole.DIGIT, false, { onDigit("5") }, Modifier.weight(1f), testTag = "calc_btn_5")
+                ExpressiveCalcKeyButton("6", CalcKeyRole.DIGIT, false, { onDigit("6") }, Modifier.weight(1f), testTag = "calc_btn_6")
+                ExpressiveCalcKeyButton("−", CalcKeyRole.OPERATOR, trailingOperator == '-', { onOperator('-') }, Modifier.weight(1f), testTag = "calc_btn_sub")
+            }
+            // Row 4: 1, 2, 3, +
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ExpressiveCalcKeyButton("1", CalcKeyRole.DIGIT, false, { onDigit("1") }, Modifier.weight(1f), testTag = "calc_btn_1")
+                ExpressiveCalcKeyButton("2", CalcKeyRole.DIGIT, false, { onDigit("2") }, Modifier.weight(1f), testTag = "calc_btn_2")
+                ExpressiveCalcKeyButton("3", CalcKeyRole.DIGIT, false, { onDigit("3") }, Modifier.weight(1f), testTag = "calc_btn_3")
+                ExpressiveCalcKeyButton("+", CalcKeyRole.OPERATOR, trailingOperator == '+', { onOperator('+') }, Modifier.weight(1f), testTag = "calc_btn_add")
+            }
+            // Row 5: 0, 00, ., =
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ExpressiveCalcKeyButton("0", CalcKeyRole.DIGIT, false, { onDigit("0") }, Modifier.weight(1f), testTag = "calc_btn_0")
+                ExpressiveCalcKeyButton("00", CalcKeyRole.DIGIT, false, { onDigit("00") }, Modifier.weight(1f), testTag = "calc_btn_00")
+                ExpressiveCalcKeyButton(".", CalcKeyRole.DIGIT, false, onDecimal, Modifier.weight(1f), testTag = "calc_btn_dot")
+                ExpressiveCalcKeyButton("=", CalcKeyRole.EQUALS, false, onEquals, Modifier.weight(1f), testTag = "calc_btn_equals")
+            }
         }
     }
 }
@@ -1009,6 +955,9 @@ private fun BillCounterContent(
     onSaveCountToHistory: (summaryFormula: String, totalBd: BigDecimal) -> Unit,
     onSendTotalToCalculator: (summaryFormula: String, totalBd: BigDecimal) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val isDark = isDarkThemeActive
+
     val denominationBreakdowns = remember(billCounts.toMap()) {
         STANDARD_CASH_DENOMINATIONS.map { spec ->
             val rawStr = billCounts[spec.value].orEmpty()
@@ -1037,82 +986,114 @@ private fun BillCounterContent(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Grand Total Banner
-        Surface(
+        // Obsidian-Emerald Studio Grand Total Banner
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("bill_counter_total_card"),
-            shape = RoundedCornerShape(18.dp),
-            color = if (isDarkThemeActive) Color(0xFF064E3B) else Color(0xFFDCFCE7),
-            border = BorderStroke(1.5.dp, Color(0xFF10B981).copy(alpha = 0.6f))
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF062C22),
+                            Color(0xFF064E3B),
+                            Color(0xFF0F172A)
+                        )
+                    )
+                )
+                .border(
+                    width = 1.dp,
+                    color = Color(0xFF34D399).copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(22.dp)
+                )
+                .testTag("bill_counter_total_card")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "TOTAL CONTADO",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (isDarkThemeActive) Color(0xFF6EE7B7) else Color(0xFF047857)
-                        )
-                        Text(
-                            text = "$${FinancialCalculatorEngine.formatBigDecimal(totalAmountBd, currencyStyle = true)}",
-                            style = MaterialTheme.typography.headlineMedium,
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (isDarkThemeActive) Color.White else Color(0xFF065F46),
-                            modifier = Modifier.testTag("bill_counter_grand_total_text")
+                            color = Color(0xFF6EE7B7)
                         )
+                        AnimatedContent(
+                            targetState = FinancialCalculatorEngine.formatBigDecimal(totalAmountBd, currencyStyle = true),
+                            transitionSpec = {
+                                (slideInVertically { it / 2 } + fadeIn(tween(150))) togetherWith
+                                    (slideOutVertically { -it / 2 } + fadeOut(tween(100)))
+                            },
+                            label = "bill_counter_total_anim"
+                        ) { formattedTotal ->
+                            Text(
+                                text = "$$formattedTotal",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("bill_counter_grand_total_text")
+                            )
+                        }
                     }
 
                     Column(horizontalAlignment = Alignment.End) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF10B981).copy(alpha = 0.22f)
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.25f),
+                            border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.4f))
                         ) {
                             Text(
                                 text = "$totalPiecesCount pzas",
                                 style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (isDarkThemeActive) Color(0xFFA7F3D0) else Color(0xFF065F46),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                color = Color(0xFFA7F3D0),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
-                        if (totalPiecesCount > 0L) {
+                        AnimatedVisibility(
+                            visible = totalPiecesCount > 0L,
+                            enter = scaleIn() + fadeIn(),
+                            exit = scaleOut() + fadeOut()
+                        ) {
                             TextButton(
                                 onClick = onClearAllCounts,
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .height(26.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .height(28.dp)
                                     .testTag("bill_counter_clear_btn")
                             ) {
                                 Text(
                                     text = "Limpiar",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isDarkThemeActive) Color(0xFFFCA5A5) else Color(0xFFDC2626)
+                                    color = Color(0xFFFCA5A5)
                                 )
                             }
                         }
                     }
                 }
 
-                if (totalPiecesCount > 0L) {
-                    Spacer(modifier = Modifier.height(4.dp))
+                AnimatedVisibility(visible = totalPiecesCount > 0L) {
                     Text(
                         text = activeFormulaSummary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isDarkThemeActive) Color(0xFFD1FAE5) else Color(0xFF047857),
+                        fontFamily = JetBrainsMonoFamily,
+                        color = Color(0xFFD1FAE5).copy(alpha = 0.88f),
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                 }
             }
@@ -1124,7 +1105,7 @@ private fun BillCounterContent(
                 .fillMaxWidth()
                 .heightIn(max = 290.dp)
                 .testTag("bill_counter_denominations_list"),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             items(STANDARD_CASH_DENOMINATIONS, key = { it.value }) { spec ->
                 val rawText = billCounts[spec.value].orEmpty()
@@ -1132,33 +1113,41 @@ private fun BillCounterContent(
                 val subtotalBd = BigDecimal.valueOf(spec.value.toLong()).multiply(BigDecimal.valueOf(qty))
                 val accentColor = Color(spec.accentColorHex)
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (qty > 0L) {
-                        accentColor.copy(alpha = if (isDarkThemeActive) 0.16f else 0.08f)
+                val rowBg by animateColorAsState(
+                    targetValue = if (qty > 0L) {
+                        accentColor.copy(alpha = if (isDark) 0.18f else 0.10f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        if (isDark) Color(0xFF151E30) else Color.White
                     },
-                    border = BorderStroke(
-                        width = if (qty > 0L) 1.5.dp else 1.dp,
-                        color = if (qty > 0L) accentColor.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
+                    animationSpec = tween(180),
+                    label = "bill_row_bg_${spec.value}"
+                )
+                val rowBorder by animateColorAsState(
+                    targetValue = if (qty > 0L) {
+                        accentColor.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    },
+                    animationSpec = tween(180),
+                    label = "bill_row_border_${spec.value}"
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = rowBg,
+                    border = BorderStroke(if (qty > 0L) 1.5.dp else 1.dp, rowBorder)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         // Denomination Badge
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.width(86.dp)
-                        ) {
+                        Box(modifier = Modifier.width(78.dp)) {
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = accentColor.copy(alpha = 0.2f)
                             ) {
                                 Text(
@@ -1167,7 +1156,7 @@ private fun BillCounterContent(
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = accentColor,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -1177,35 +1166,29 @@ private fun BillCounterContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Surface(
+                            CalcSpringStepperButton(
+                                icon = Icons.Default.Remove,
+                                contentDescription = "Restar billete de $${spec.value}",
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
                                 onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val next = (qty - 1L).coerceAtLeast(0L)
                                     onUpdateCount(spec.value, if (next == 0L) "" else next.toString())
-                                },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Remove,
-                                        contentDescription = "Restar",
-                                        modifier = Modifier.size(15.dp)
-                                    )
                                 }
-                            }
+                            )
 
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
                                     1.dp,
                                     if (qty > 0L) accentColor else MaterialTheme.colorScheme.outlineVariant
                                 ),
                                 modifier = Modifier
-                                    .width(66.dp)
-                                    .height(32.dp)
+                                    .width(62.dp)
+                                    .height(34.dp)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -1247,24 +1230,17 @@ private fun BillCounterContent(
                                 }
                             }
 
-                            Surface(
+                            CalcSpringStepperButton(
+                                icon = Icons.Default.Add,
+                                contentDescription = "Sumar billete de $${spec.value}",
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val next = (qty + 1L).coerceAtMost(999_999L)
                                     onUpdateCount(spec.value, next.toString())
-                                },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = "Sumar",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(15.dp)
-                                    )
                                 }
-                            }
+                            )
                         }
 
                         // Subtotal for Denomination
@@ -1276,12 +1252,12 @@ private fun BillCounterContent(
                             color = if (qty > 0L) {
                                 MaterialTheme.colorScheme.onSurface
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                             },
                             textAlign = TextAlign.End,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(96.dp)
+                            modifier = Modifier.width(92.dp)
                         )
                     }
                 }
@@ -1291,7 +1267,7 @@ private fun BillCounterContent(
         // Bottom Actions: Save to History or Transfer to Calculator
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             OutlinedButton(
                 onClick = {
@@ -1300,15 +1276,15 @@ private fun BillCounterContent(
                     }
                 },
                 enabled = totalAmountBd.compareTo(BigDecimal.ZERO) > 0,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(48.dp)
                     .testTag("bill_counter_save_history_btn")
             ) {
                 Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Guardar conteo", fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("Guardar", fontWeight = FontWeight.Bold, maxLines = 1)
             }
 
             Button(
@@ -1318,19 +1294,19 @@ private fun BillCounterContent(
                     }
                 },
                 enabled = totalAmountBd.compareTo(BigDecimal.ZERO) > 0,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF10B981),
                     contentColor = Color.White
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(48.dp)
                     .testTag("bill_counter_use_in_calc_btn")
             ) {
                 Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Usar en Calc", fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("Usar en Calc", fontWeight = FontWeight.ExtraBold, maxLines = 1)
             }
         }
     }

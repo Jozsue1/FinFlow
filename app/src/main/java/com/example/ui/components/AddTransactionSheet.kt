@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -93,6 +95,7 @@ import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PointOfSale
 import com.example.data.model.TransactionType
+import com.example.data.model.VehicleRecord
 import com.example.ui.theme.AmberPendingContainer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OnAmberPendingContainer
@@ -1085,6 +1088,8 @@ fun AddExpenseBottomSheet(
     investmentProducts: List<InvestmentProduct>,
     customCategories: List<LedgerCategory>,
     expenseHistory: List<LedgerTransaction> = emptyList(),
+    vehicles: List<VehicleRecord> = emptyList(),
+    initialFuelVehicle: VehicleRecord? = null,
     onDismiss: () -> Unit,
     onOpenAddCategory: () -> Unit,
     onEditCategory: (LedgerCategory) -> Unit,
@@ -1096,7 +1101,9 @@ fun AddExpenseBottomSheet(
         product: InvestmentProduct,
         quantity: Double,
         paymentStatus: PaymentStatus,
-        details: String
+        details: String,
+        vehicleId: String,
+        vehicleName: String
     ) -> Unit,
     onSaveCustomExpense: (
         dateMillis: Long,
@@ -1104,7 +1111,9 @@ fun AddExpenseBottomSheet(
         reason: String,
         amount: Double,
         details: String,
-        paymentStatus: PaymentStatus
+        paymentStatus: PaymentStatus,
+        vehicleId: String,
+        vehicleName: String
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -1120,7 +1129,9 @@ fun AddExpenseBottomSheet(
         (coreCategories + userCats).distinctBy { it.lowercase() }
     }
 
-    var selectedCategory by remember { mutableStateOf(INVESTMENT_CATEGORY_NAME) }
+    var selectedCategory by remember {
+        mutableStateOf(if (initialFuelVehicle != null) TRANSPORT_CATEGORY_NAME else INVESTMENT_CATEGORY_NAME)
+    }
     var categoryPopupOpen by remember { mutableStateOf(false) }
 
     var selectedProductId by remember { mutableStateOf<String?>(null) }
@@ -1142,10 +1153,19 @@ fun AddExpenseBottomSheet(
     var quantityText by remember { mutableStateOf("") }
     var investmentDetails by remember { mutableStateOf("") }
 
-    var customReason by remember { mutableStateOf("") }
+    var customReason by remember { mutableStateOf(if (initialFuelVehicle != null) "Gasolina" else "") }
     var customAmountText by remember { mutableStateOf("") }
     var customDetails by remember { mutableStateOf("") }
     var selectedPaymentStatus by remember { mutableStateOf(PaymentStatus.PAID) }
+    var selectedVehicleId by remember(vehicles, initialFuelVehicle) {
+        mutableStateOf(
+            when {
+                initialFuelVehicle != null -> initialFuelVehicle.id
+                vehicles.size == 1 -> vehicles.first().id
+                else -> ""
+            }
+        )
+    }
 
     val amountFocusRequester = remember { FocusRequester() }
     val quantityFocusRequester = remember { FocusRequester() }
@@ -2355,7 +2375,135 @@ fun AddExpenseBottomSheet(
                         }
                     }
 
-                    val canSaveExpense = if (selectedProduct != null) {
+                    val isFuelExpenseDetected = remember(
+                        selectedCategory,
+                        customReason,
+                        selectedProduct?.name,
+                        customDetails,
+                        investmentDetails,
+                        initialFuelVehicle
+                    ) {
+                        initialFuelVehicle != null || VehicleRecord.isFuelExpense(
+                            category = selectedCategory,
+                            reason = customReason,
+                            productName = selectedProduct?.name.orEmpty(),
+                            details = "$customDetails $investmentDetails"
+                        )
+                    }
+
+                    val selectedVehicle = remember(vehicles, selectedVehicleId, isFuelExpenseDetected) {
+                        if (!isFuelExpenseDetected || vehicles.isEmpty()) {
+                            null
+                        } else if (vehicles.size == 1) {
+                            vehicles.first()
+                        } else {
+                            vehicles.firstOrNull { it.id == selectedVehicleId }
+                        }
+                    }
+
+                    if (isFuelExpenseDetected && vehicles.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(15.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (vehicles.size > 1 && selectedVehicle == null) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("expense_fuel_vehicle_selector_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LocalGasStation,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = if (vehicles.size == 1) {
+                                            "Auto vinculado: ${vehicles.first().displayTitle}"
+                                        } else {
+                                            "¿A qué auto se carga la gasolina?"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                if (vehicles.size > 1) {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(vehicles, key = { it.id }) { vehicle ->
+                                            val isPicked = selectedVehicleId == vehicle.id
+                                            Surface(
+                                                onClick = { selectedVehicleId = vehicle.id },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (isPicked) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface
+                                                },
+                                                border = BorderStroke(
+                                                    width = if (isPicked) 1.5.dp else 1.dp,
+                                                    color = if (isPicked) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outlineVariant
+                                                    }
+                                                ),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("fuel_vehicle_chip_${vehicle.id}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.DirectionsCar,
+                                                        contentDescription = null,
+                                                        tint = if (isPicked) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Text(
+                                                        text = vehicle.shortTitle,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = if (isPicked) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val needsMultiVehicleChoice = isFuelExpenseDetected && vehicles.size > 1 && selectedVehicle == null
+
+                    val canSaveExpense = !needsMultiVehicleChoice && if (selectedProduct != null) {
                         parsedQty > 0.0
                     } else {
                         customReason.isNotBlank() && parsedCustomAmount > 0.0
@@ -2363,13 +2511,17 @@ fun AddExpenseBottomSheet(
 
                     Button(
                         onClick = {
+                            val attachVehicleId = selectedVehicle?.id.orEmpty()
+                            val attachVehicleName = selectedVehicle?.displayTitle.orEmpty()
                             if (selectedProduct != null) {
                                 onSaveInvestmentExpense(
                                     dateMillis,
                                     selectedProduct,
                                     parsedQty,
                                     selectedPaymentStatus,
-                                    investmentDetails.trim()
+                                    investmentDetails.trim(),
+                                    attachVehicleId,
+                                    attachVehicleName
                                 )
                             } else {
                                 onSaveCustomExpense(
@@ -2378,7 +2530,9 @@ fun AddExpenseBottomSheet(
                                     customReason.trim(),
                                     parsedCustomAmount,
                                     customDetails.trim(),
-                                    selectedPaymentStatus
+                                    selectedPaymentStatus,
+                                    attachVehicleId,
+                                    attachVehicleName
                                 )
                             }
                             onDismiss()

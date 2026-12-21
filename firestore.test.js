@@ -669,4 +669,204 @@ test("PaymentPlanReceipt Base64 creation, hasReceipt update, validation, and cro
   await assertSucceeds(receiptRef.delete());
 });
 
+test("VehicleRecord and fuel transaction vehicleId rules enforce validation and isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const vehicleRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("vehicles")
+    .doc("veh_aveo_2025");
+
+  // Unauthenticated denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("vehicles").get()
+  );
+
+  // Valid create succeeds
+  await assertSucceeds(
+    vehicleRef.set({
+      userId: ALICE_UID,
+      make: "Chevrolet",
+      model: "Aveo Sedán",
+      year: 2025,
+      financingName: "SUAUTO",
+      linkedPlanKeyword: "suauto",
+      linkedPlanGroupId: "",
+      imageUrl: "https://upload.wikimedia.org/example.jpg",
+      isPrimary: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // List own vehicles succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("vehicles").get()
+  );
+
+  // Invalid year rejected
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("vehicles")
+      .doc("veh_bad_year")
+      .set({
+        userId: ALICE_UID,
+        make: "Chevrolet",
+        model: "Aveo",
+        year: 1800,
+        financingName: "",
+        linkedPlanKeyword: "",
+        linkedPlanGroupId: "",
+        imageUrl: "",
+        isPrimary: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Shadow field rejected
+  await assertFails(
+    vehicleRef.update({
+      isAdmin: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Valid partial update succeeds
+  await assertSucceeds(
+    vehicleRef.update({
+      linkedPlanGroupId: "grp_suauto_1",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user read/write denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("vehicles").doc("veh_aveo_2025").get()
+  );
+
+  // Fuel transaction with optional vehicleId & vehicleName succeeds
+  const fuelTxRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("transactions")
+    .doc("tx_fuel_1");
+  await assertSucceeds(
+    fuelTxRef.set(
+      validTransactionPayload(ALICE_UID, {
+        type: "EXPENSE",
+        category: "Transporte",
+        categoryType: "CUSTOM",
+        reason: "Gasolina",
+        amount: 650.0,
+        grossAmount: 650.0,
+        deductedExpenseAmount: 0,
+        gorditasSold: 0,
+        posId: "",
+        posName: "",
+        posUnitPrice: 0,
+        linkedExpenseReason: "",
+        linkedExpenseId: "",
+        vehicleId: "veh_aveo_2025",
+        vehicleName: "Chevrolet Aveo Sedán 2025",
+      })
+    )
+  );
+  await assertSucceeds(
+    fuelTxRef.update({
+      vehicleId: "veh_aveo_2025",
+      vehicleName: "Aveo 2025",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Owner can delete vehicle
+  await assertSucceeds(vehicleRef.delete());
+});
+
+test("AguinaldoContribution rules enforce validation, bounds, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const contribRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("aguinaldo_contributions")
+    .doc("agui_1");
+
+  // Valid create succeeds
+  await assertSucceeds(
+    contribRef.set({
+      userId: ALICE_UID,
+      employeeId: "emp_1",
+      employeeName: "María López",
+      year: 2027,
+      weekOfYear: 1,
+      weeklySalarySnapshot: 2100.0,
+      percentageApplied: 10.0,
+      amount: 210.0,
+      dateMillis: 1798761600000,
+      note: "Aporte semana 1",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // List succeeds for owner
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("aguinaldo_contributions").get()
+  );
+
+  // Zero amount rejected
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("aguinaldo_contributions")
+      .doc("agui_bad")
+      .set({
+        userId: ALICE_UID,
+        employeeId: "emp_1",
+        employeeName: "María López",
+        year: 2027,
+        weekOfYear: 2,
+        weeklySalarySnapshot: 2100.0,
+        percentageApplied: 10.0,
+        amount: 0,
+        dateMillis: 1798761600000,
+        note: "",
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Cross-user access denied
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("aguinaldo_contributions")
+      .doc("agui_1")
+      .get()
+  );
+
+  // Owner can update note/amount and delete
+  await assertSucceeds(
+    contribRef.update({
+      amount: 250.0,
+      note: "Ajuste aporte",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(contribRef.delete());
+});
+
+
 

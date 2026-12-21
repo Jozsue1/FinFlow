@@ -35,7 +35,9 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Factory
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Insights
@@ -77,10 +79,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.LedgerTab
+import com.example.data.model.AguinaldoContribution
 import com.example.data.model.EmployeeRecord
 import com.example.data.model.ProductionPreset
-import com.example.ui.components.LiquidGlassVariant
-import com.example.ui.components.liquidGlassIfEnabled
+import com.example.data.model.VehicleRecord
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.viewmodel.LedgerDashboardData
 import java.text.NumberFormat
@@ -105,6 +107,8 @@ object HomeFavoritesStore {
         LedgerTab.ACCOUNTS,
         LedgerTab.SUMMARY,
         LedgerTab.PAYROLL,
+        LedgerTab.VEHICLES,
+        LedgerTab.AGUINALDOS,
         LedgerTab.PRODUCTION,
         LedgerTab.POINTS_OF_SALE
     )
@@ -134,6 +138,8 @@ fun getLedgerTabModernIcon(tab: LedgerTab): ImageVector {
         LedgerTab.ACCOUNTS -> Icons.Rounded.AccountBalanceWallet
         LedgerTab.SUMMARY -> Icons.Rounded.Insights
         LedgerTab.PAYROLL -> Icons.Rounded.Payments
+        LedgerTab.VEHICLES -> Icons.Rounded.DirectionsCar
+        LedgerTab.AGUINALDOS -> Icons.Rounded.CardGiftcard
         LedgerTab.PRODUCTION -> Icons.Rounded.Factory
         LedgerTab.POINTS_OF_SALE -> Icons.Rounded.Storefront
         LedgerTab.CATEGORIES_PRODUCTS -> Icons.Rounded.Category
@@ -152,6 +158,8 @@ fun getLedgerTabShortLabel(tab: LedgerTab): String {
         LedgerTab.ACCOUNTS -> "Cuentas"
         LedgerTab.SUMMARY -> "Resumen"
         LedgerTab.PAYROLL -> "Nómina"
+        LedgerTab.VEHICLES -> "Autos"
+        LedgerTab.AGUINALDOS -> "Aguinaldos"
         LedgerTab.PRODUCTION -> "Producción"
         LedgerTab.POINTS_OF_SALE -> "Sucursales"
         LedgerTab.CATEGORIES_PRODUCTS -> "Insumos"
@@ -170,6 +178,8 @@ fun getLedgerTabFullTitle(tab: LedgerTab): String {
         LedgerTab.ACCOUNTS -> "Cuentas"
         LedgerTab.SUMMARY -> "Resumen"
         LedgerTab.PAYROLL -> "Nómina"
+        LedgerTab.VEHICLES -> "Mis Autos"
+        LedgerTab.AGUINALDOS -> "Aguinaldos"
         LedgerTab.PRODUCTION -> "Producción"
         LedgerTab.POINTS_OF_SALE -> "Puntos de Venta"
         LedgerTab.CATEGORIES_PRODUCTS -> "Insumos"
@@ -193,6 +203,8 @@ fun HomeScreen(
     data: LedgerDashboardData,
     employees: List<EmployeeRecord>,
     productionPresets: List<ProductionPreset>,
+    vehicles: List<VehicleRecord> = emptyList(),
+    aguinaldoWeeklyPercent: Double = AguinaldoContribution.DEFAULT_WEEKLY_PERCENTAGE,
     onNavigateToTab: (LedgerTab) -> Unit,
     externalFavoriteTabNames: List<String>? = null,
     onExternalToggleFavorite: ((String) -> Unit)? = null
@@ -254,6 +266,8 @@ fun HomeScreen(
         productionPresets.size,
         activeEmployeesCount,
         activePosCount,
+        vehicles,
+        aguinaldoWeeklyPercent,
         data.investmentProducts.size,
         themePreset.title,
         primaryTone,
@@ -263,6 +277,16 @@ fun HomeScreen(
         coralTone,
         champagneGold
     ) {
+        val vehicleMetricText = when {
+            vehicles.size == 1 -> vehicles.first().shortTitle
+            vehicles.isEmpty() -> "Aveo 2025"
+            else -> "${vehicles.size} autos"
+        }
+        val aguinaldoPctLabel = if (aguinaldoWeeklyPercent % 1.0 == 0.0) {
+            "${aguinaldoWeeklyPercent.toInt()}%"
+        } else {
+            "$aguinaldoWeeklyPercent%"
+        }
         listOf(
             HomeShortcutSpec(
                 tab = LedgerTab.INCOME,
@@ -317,8 +341,24 @@ fun HomeScreen(
                 accentColor = champagneGold
             ),
             HomeShortcutSpec(
-                tab = LedgerTab.PRODUCTION,
+                tab = LedgerTab.VEHICLES,
                 defaultOrder = 6,
+                title = "Mis Autos",
+                metricText = vehicleMetricText,
+                icon = getLedgerTabModernIcon(LedgerTab.VEHICLES),
+                accentColor = primaryTone
+            ),
+            HomeShortcutSpec(
+                tab = LedgerTab.AGUINALDOS,
+                defaultOrder = 7,
+                title = "Aguinaldos",
+                metricText = "${AguinaldoContribution.defaultTargetYear()} • $aguinaldoPctLabel",
+                icon = getLedgerTabModernIcon(LedgerTab.AGUINALDOS),
+                accentColor = champagneGold
+            ),
+            HomeShortcutSpec(
+                tab = LedgerTab.PRODUCTION,
+                defaultOrder = 8,
                 title = "Producción",
                 metricText = if (productionPresets.size == 1) "1 tabla" else "${productionPresets.size} tablas",
                 icon = getLedgerTabModernIcon(LedgerTab.PRODUCTION),
@@ -326,7 +366,7 @@ fun HomeScreen(
             ),
             HomeShortcutSpec(
                 tab = LedgerTab.POINTS_OF_SALE,
-                defaultOrder = 7,
+                defaultOrder = 9,
                 title = "Puntos de Venta",
                 metricText = "$activePosCount sucursales",
                 icon = getLedgerTabModernIcon(LedgerTab.POINTS_OF_SALE),
@@ -616,14 +656,7 @@ private fun ExecutiveFinancialPulseHero(
                         shape = RoundedCornerShape(16.dp),
                         color = Color.White.copy(alpha = 0.11f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .liquidGlassIfEnabled(
-                                shape = RoundedCornerShape(16.dp),
-                                tintColor = Color(0xFF10B981),
-                                variant = LiquidGlassVariant.TINTED_PILL,
-                                elevation = 5.dp
-                            )
+                        modifier = Modifier.weight(1f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -668,14 +701,7 @@ private fun ExecutiveFinancialPulseHero(
                         shape = RoundedCornerShape(16.dp),
                         color = Color.White.copy(alpha = 0.11f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .liquidGlassIfEnabled(
-                                shape = RoundedCornerShape(16.dp),
-                                tintColor = Color(0xFFB45E3B),
-                                variant = LiquidGlassVariant.TINTED_PILL,
-                                elevation = 5.dp
-                            )
+                        modifier = Modifier.weight(1f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

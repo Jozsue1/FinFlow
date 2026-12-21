@@ -104,6 +104,14 @@
           "type": "string",
           "description": "Additional details or notes for the transaction."
         },
+        "vehicleId": {
+          "type": "string",
+          "description": "Optional ID of the VehicleRecord linked to fuel/vehicle expenses."
+        },
+        "vehicleName": {
+          "type": "string",
+          "description": "Optional display name of the VehicleRecord linked to fuel/vehicle expenses."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -635,6 +643,53 @@
         "bonusAmount", "deductionAmount", "netAmount", "status", "notes",
         "paidAtMillis", "createdAt", "updatedAt"
       ]
+    },
+    "VehicleRecord": {
+      "title": "VehicleRecord",
+      "description": "Registered vehicle with make, model, year, financing lender reference (e.g., SUAUTO), linked payment plan reference, and HD photo URL.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "make": { "type": "string" },
+        "model": { "type": "string" },
+        "year": { "type": "integer" },
+        "financingName": { "type": "string" },
+        "linkedPlanKeyword": { "type": "string" },
+        "linkedPlanGroupId": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "isPrimary": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "make", "model", "year", "financingName",
+        "linkedPlanKeyword", "linkedPlanGroupId", "imageUrl", "isPrimary",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "AguinaldoContribution": {
+      "title": "AguinaldoContribution",
+      "description": "Individual contribution made toward an employee's annual aguinaldo reserve for a target year.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "year": { "type": "integer" },
+        "weekOfYear": { "type": "integer" },
+        "weeklySalarySnapshot": { "type": "number" },
+        "percentageApplied": { "type": "number" },
+        "amount": { "type": "number" },
+        "dateMillis": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "employeeId", "employeeName", "year", "weekOfYear",
+        "weeklySalarySnapshot", "percentageApplied", "amount", "dateMillis",
+        "note", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -703,6 +758,14 @@
     "/users/{userId}/payroll_records/{payrollId}": {
       "schema": { "$ref": "#/entities/PayrollRecord" },
       "description": "User-scoped payroll payment and receipt records."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/VehicleRecord" },
+      "description": "User-scoped vehicles with financing payment links and fuel analytics."
+    },
+    "/users/{userId}/aguinaldo_contributions/{contributionId}": {
+      "schema": { "$ref": "#/entities/AguinaldoContribution" },
+      "description": "User-scoped employee aguinaldo reserve contributions by target year."
     }
   }
 }

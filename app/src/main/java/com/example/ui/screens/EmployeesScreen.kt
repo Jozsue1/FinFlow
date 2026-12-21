@@ -80,10 +80,7 @@ import com.example.data.model.EmployeeRecord
 import com.example.data.model.PaymentFrequencyType
 import com.example.data.model.PointOfSale
 import com.example.ui.components.KeyboardDismissOnBackHandler
-import com.example.ui.components.LiquidGlassVariant
-import com.example.ui.components.LocalLiquidGlassButtonsEnabled
 import com.example.ui.components.SafeModalDialog
-import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
@@ -279,23 +276,16 @@ fun EmployeesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            val isGlassOn = LocalLiquidGlassButtonsEnabled.current
                             Button(
                                 onClick = { showCreateEmployeeDialog = true },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White.copy(alpha = if (isGlassOn) 0.86f else 1f),
+                                    containerColor = Color.White,
                                     contentColor = Color(0xFF0F172A)
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .liquidGlassIfEnabled(
-                                        shape = RoundedCornerShape(12.dp),
-                                        tintColor = Color.White,
-                                        variant = LiquidGlassVariant.PRIMARY,
-                                        elevation = 6.dp
-                                    )
                                     .testTag("add_employee_button")
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -306,19 +296,10 @@ fun EmployeesScreen(
                             OutlinedButton(
                                 onClick = onNavigateToPayroll,
                                 shape = RoundedCornerShape(12.dp),
-                                border = if (isGlassOn) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (isGlassOn) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-                                    contentColor = Color.White
-                                ),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                                 modifier = Modifier
                                     .height(48.dp)
-                                    .liquidGlassIfEnabled(
-                                        shape = RoundedCornerShape(12.dp),
-                                        tintColor = Color(0xFF7DD3FC),
-                                        variant = LiquidGlassVariant.FROSTED,
-                                        elevation = 5.dp
-                                    )
                                     .testTag("go_to_payroll_from_employees_button")
                             ) {
                                 Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
