@@ -239,7 +239,7 @@ fun HomeScreen(
     val secondaryTone = colorScheme.secondary
     val tertiaryTone = colorScheme.tertiary
     val emeraldTone = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-    val coralTone = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+    val coralTone = if (isDark) Color(0xFFE3A174) else Color(0xFFB45E3B)
     val champagneGold = if (isDark) Color(0xFFE5C158) else Color(0xFFD97706)
 
     val allShortcuts = remember(

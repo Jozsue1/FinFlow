@@ -60,9 +60,9 @@ enum class FinFlowThemePreset(
             Color(0xFF059669)
         ),
         expenseHeroGradient = listOf(
-            Color(0xFF450A0A),
-            Color(0xFF7F1D1D),
-            Color(0xFFB91C1C)
+            Color(0xFF0F172A),
+            Color(0xFF1E293B),
+            Color(0xFF334155)
         )
     ),
     NORDIC_INDIGO(
@@ -82,9 +82,9 @@ enum class FinFlowThemePreset(
             Color(0xFF2563EB)
         ),
         expenseHeroGradient = listOf(
-            Color(0xFF3B0764),
-            Color(0xFF701A75),
-            Color(0xFF9D174D)
+            Color(0xFF0F172A),
+            Color(0xFF1E293B),
+            Color(0xFF3B4D66)
         )
     ),
     TERRACOTTA_WARM(
@@ -104,9 +104,9 @@ enum class FinFlowThemePreset(
             Color(0xFFB45309)
         ),
         expenseHeroGradient = listOf(
-            Color(0xFF450A0A),
-            Color(0xFF7F1D1D),
-            Color(0xFF991B1B)
+            Color(0xFF1C1917),
+            Color(0xFF292524),
+            Color(0xFF44403C)
         )
     ),
     MIDNIGHT_SAPPHIRE(
@@ -126,9 +126,9 @@ enum class FinFlowThemePreset(
             Color(0xFF0F3D3E)
         ),
         expenseHeroGradient = listOf(
-            Color(0xFF281117),
-            Color(0xFF3B1620),
-            Color(0xFF4C1D28)
+            Color(0xFF0B1120),
+            Color(0xFF162235),
+            Color(0xFF24344D)
         )
     ),
     OBSIDIAN_GOLD(
@@ -148,9 +148,9 @@ enum class FinFlowThemePreset(
             Color(0xFF382F1E)
         ),
         expenseHeroGradient = listOf(
-            Color(0xFF241414),
-            Color(0xFF361C1C),
-            Color(0xFF472424)
+            Color(0xFF0E0E11),
+            Color(0xFF1C1C22),
+            Color(0xFF2E2E38)
         )
     ),
     ROYAL_AMETHYST(
@@ -170,9 +170,9 @@ enum class FinFlowThemePreset(
             Color(0xFF282D5C)
         ),
         expenseHeroGradient = listOf(
-            Color(0xFF261224),
-            Color(0xFF3B1936),
-            Color(0xFF4F2046)
+            Color(0xFF0E1019),
+            Color(0xFF1A1F33),
+            Color(0xFF2C3454)
         )
     );
 
@@ -435,10 +435,10 @@ enum class AppThemeMode(val label: String) {
 }
 
 val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 

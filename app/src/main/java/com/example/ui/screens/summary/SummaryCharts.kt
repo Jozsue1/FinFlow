@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.TerracottaExpense
+import com.example.ui.theme.OutflowCopper
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel
 import kotlin.math.PI
@@ -70,7 +70,7 @@ object SummaryChartPalette {
     val income: Color
         @Composable get() = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF059669)
     val expense: Color
-        @Composable get() = if (isDarkThemeActive) Color(0xFFF87171) else TerracottaExpense
+        @Composable get() = OutflowCopper
     val contribution: Color
         @Composable get() = if (isDarkThemeActive) Color(0xFF818CF8) else Color(0xFF4F46E5)
     val netLine: Color

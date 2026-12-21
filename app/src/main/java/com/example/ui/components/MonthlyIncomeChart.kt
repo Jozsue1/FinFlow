@@ -920,8 +920,8 @@ fun MonthlyExpenseChart(
     } ?: monthlyPoints.lastOrNull()
 
     val isDark = isDarkThemeActive
-    val primaryCoral = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
-    val secondaryRose = if (isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+    val primaryCoral = if (isDark) Color(0xFF9FB4CE) else Color(0xFF334155)
+    val secondaryRose = if (isDark) Color(0xFFE3A174) else Color(0xFFB45E3B)
 
     // Convert points to MonthlyIncomePoint for shared Canvas renderer
     val canvasPoints = remember(monthlyPoints) {

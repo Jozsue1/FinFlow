@@ -20,9 +20,10 @@ val TealTertiary = Color(0xFF0D9488)
 val TealTertiaryContainer = Color(0xFFCCFBF1)
 val OnTealTertiaryContainer = Color(0xFF134E4A)
 
-val TerracottaExpense = Color(0xFFDC2626)
-val TerracottaExpenseContainer = Color(0xFFFEE2E2)
-val OnTerracottaExpenseContainer = Color(0xFF7F1D1D)
+// Refined Executive Outflow Palette (replaces harsh alarm-red across normal expense UI)
+val TerracottaExpense = Color(0xFFB45E3B)
+val TerracottaExpenseContainer = Color(0xFFF3ECE8)
+val OnTerracottaExpenseContainer = Color(0xFF3B2418)
 
 // ---------------------------------------------------------------------------
 // 2. ZAFIRO MEDIANOCHE (Deep Fintech Navy & Luminous Mint-Cyan)
@@ -50,10 +51,31 @@ val OnAmberPendingContainer: Color
     @Composable
     get() = if (isDarkThemeActive) Color(0xFFFDE68A) else Color(0xFF78350F)
 
+// Unified Outflow / Expense semantic tokens (calm architectural slate-indigo & warm copper)
+val OutflowSlate: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFF9FB4CE) else Color(0xFF334155)
+
+val OutflowSlateContainer: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFEDF2F7)
+
+val OnOutflowSlateContainer: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFFE2E8F0) else Color(0xFF1E293B)
+
+val OutflowCopper: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFFE3A174) else Color(0xFFB45E3B)
+
+val OutflowCopperContainer: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFF2E221B) else Color(0xFFF6EFEA)
+
 // Light Mode Base Surfaces (Alabaster & Pure White Hierarchy)
-val SurfaceLight = Color(0xFFF4F7F6)
+val SurfaceLight = Color(0xFFF4F6F8)
 val SurfaceCardLight = Color(0xFFFFFFFF)
-val SurfaceVariantLight = Color(0xFFE8F0ED)
+val SurfaceVariantLight = Color(0xFFEAEFF3)
 val OnSurfaceLight = Color(0xFF0F172A)
 val OnSurfaceVariantLight = Color(0xFF475569)
 

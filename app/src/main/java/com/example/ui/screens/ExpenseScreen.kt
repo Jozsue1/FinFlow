@@ -144,6 +144,9 @@ import com.example.ui.theme.AmberPendingContainer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.OnAmberPendingContainer
+import com.example.ui.theme.OnOutflowSlateContainer
+import com.example.ui.theme.OutflowSlate
+import com.example.ui.theme.OutflowSlateContainer
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerDashboardData
 import com.example.ui.viewmodel.LedgerViewModel
@@ -612,12 +615,12 @@ fun ExpenseScreen(
                                 .testTag("toggle_expense_chart_button"),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (showChart) {
-                                    MaterialTheme.colorScheme.errorContainer
+                                    OutflowSlateContainer
                                 } else {
                                     if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFE2E8F0)
                                 },
                                 contentColor = if (showChart) {
-                                    MaterialTheme.colorScheme.onErrorContainer
+                                    OnOutflowSlateContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
@@ -2240,10 +2243,8 @@ private fun ExpenseWeeklyDashboardCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isPendingFilterActive) {
                                 Color(0xFFFEF3C7)
-                            } else if (isDark) {
-                                Color(0xFFEAD8DA)
                             } else {
-                                Color(0xFFFFE4E6)
+                                Color(0xFFCBD5E1)
                             }
                         )
                         Text(
@@ -2321,10 +2322,8 @@ private fun ExpenseWeeklyDashboardCard(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isPendingFilterActive) {
                                     Color(0xFFFEF3C7)
-                                } else if (isDark) {
-                                    Color(0xFFEAD2D5)
                                 } else {
-                                    Color(0xFFFECDD3)
+                                    Color(0xFFCBD5E1)
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -2553,7 +2552,7 @@ private fun ExpenseSearchResultCard(
                         color = if (isPending) {
                             AmberPendingContainer
                         } else {
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+                            OutflowSlateContainer
                         },
                         modifier = Modifier.size(44.dp)
                     ) {
@@ -2564,7 +2563,7 @@ private fun ExpenseSearchResultCard(
                                 tint = if (isPending) {
                                     OnAmberPendingContainer
                                 } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
+                                    OnOutflowSlateContainer
                                 },
                                 modifier = Modifier.size(22.dp)
                             )
@@ -2770,7 +2769,7 @@ private fun ExpenseSearchResultCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 softWrap = false,
-                                color = if (isPending) AmberPending else MaterialTheme.colorScheme.error,
+                                color = if (isPending) AmberPending else OutflowSlate,
                                 modifier = Modifier.testTag("search_expense_amount_${transaction.id}")
                             )
                         }

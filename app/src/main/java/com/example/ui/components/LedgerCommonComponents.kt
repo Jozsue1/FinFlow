@@ -159,6 +159,10 @@ import com.example.ui.theme.AmberPending
 import com.example.ui.theme.AmberPendingContainer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OnAmberPendingContainer
+import com.example.ui.theme.OnOutflowSlateContainer
+import com.example.ui.theme.OutflowCopper
+import com.example.ui.theme.OutflowSlate
+import com.example.ui.theme.OutflowSlateContainer
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel
 import com.example.ui.viewmodel.YearWeekGroup
@@ -696,7 +700,7 @@ fun YearWeekSectionHeader(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
+                                color = OutflowSlate
                             )
                             if (group.totalPendingExpense > 0) {
                                 Text(
@@ -713,7 +717,7 @@ fun YearWeekSectionHeader(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = if (net >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                color = if (net >= 0) MaterialTheme.colorScheme.primary else OutflowCopper
                             )
                         }
                     }
@@ -818,7 +822,7 @@ fun DayOfWeekSectionHeader(
                             style = MaterialTheme.typography.labelLarge,
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.error
+                            color = OutflowSlate
                         )
                     }
                 }
@@ -859,7 +863,7 @@ fun ExpandableWeekLedgerCard(
     onLongPressTransaction: ((LedgerTransaction) -> Unit)? = null
 ) {
     val isIncome = mode == TransactionType.INCOME
-    val accentColor = if (isIncome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+    val accentColor = if (isIncome) MaterialTheme.colorScheme.primary else OutflowSlate
     val selectedCountInWeek = if (isSelectionMode && selectedTransactionIds.isNotEmpty()) {
         group.transactions.count { it.id in selectedTransactionIds }
     } else {
@@ -959,7 +963,7 @@ fun ExpandableWeekLedgerCard(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.error
+                                color = OutflowSlate
                             )
                             if (group.totalPendingExpense > 0) {
                                 Text(
@@ -1067,7 +1071,7 @@ fun ExpandableWeekLedgerCard(
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                color = MaterialTheme.colorScheme.error
+                                                color = OutflowSlate
                                             )
                                         }
 
@@ -1339,7 +1343,7 @@ fun TransactionCard(
                         when {
                             isPending -> AmberPendingContainer
                             isIncome -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                            else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                            else -> OutflowSlateContainer
                         }
                     ),
                 contentAlignment = Alignment.Center
@@ -1354,7 +1358,7 @@ fun TransactionCard(
                 val tint = when {
                     isPending -> OnAmberPendingContainer
                     isIncome -> MaterialTheme.colorScheme.onPrimaryContainer
-                    else -> MaterialTheme.colorScheme.onErrorContainer
+                    else -> OnOutflowSlateContainer
                 }
                 Icon(
                     imageVector = icon,
@@ -1459,7 +1463,7 @@ fun TransactionCard(
                 color = when {
                     isPending -> AmberPending
                     isIncome -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.error
+                    else -> OutflowSlate
                 }
             )
 
@@ -3334,7 +3338,7 @@ fun TransactionDetailEditDialog(
                 }
             } else if (!isEditing) {
                 // COMPACT READ-ONLY SUMMARY CARD FOR CONFIRMED/PAID TRANSACTIONS
-                val accentColor = if (isIncome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                val accentColor = if (isIncome) MaterialTheme.colorScheme.primary else OutflowSlate
                 val primaryConceptTitle = when {
                     isPos && posDisplayName.isNotBlank() -> posDisplayName
                     isInvestment && transaction.productName.isNotBlank() -> transaction.productName
@@ -3512,7 +3516,7 @@ fun TransactionDetailEditDialog(
                                     CompactTransactionDetailRow(
                                         label = transaction.linkedExpenseReason.ifBlank { "Descuento" },
                                         value = "-$${LedgerViewModel.formatAmount(transaction.deductedExpenseAmount)}",
-                                        highlightColor = MaterialTheme.colorScheme.error
+                                        highlightColor = OutflowCopper
                                     )
                                 }
                             } else if (isInvestment && transaction.productName.isNotBlank()) {
@@ -3731,7 +3735,7 @@ fun TransactionDetailEditDialog(
                     val bannerColor = if (isIncome) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     } else {
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                        OutflowSlateContainer.copy(alpha = 0.85f)
                     }
                     Box(
                         modifier = Modifier
@@ -3754,13 +3758,13 @@ fun TransactionDetailEditDialog(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isIncome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                        color = if (isIncome) MaterialTheme.colorScheme.primary else OutflowSlate
                                     ) {
                                         Text(
                                             text = if (isIncome) "INGRESO" else "GASTO",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = if (isIncome) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onError,
+                                            color = if (isIncome) MaterialTheme.colorScheme.onPrimary else Color.White,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }

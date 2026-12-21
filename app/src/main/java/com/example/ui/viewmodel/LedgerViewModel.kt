@@ -1980,7 +1980,7 @@ class LedgerViewModel(
                 recomputeEmployees()
             }
 
-            if (logAsExpense && effectiveStatus == ContributionStatus.PAGADO) {
+            if (effectiveStatus == ContributionStatus.PAGADO || effectiveStatus == ContributionStatus.EN_CAJA) {
                 val txId = "tx_pay_$contribId"
                 val (txY, txW) = LedgerTransaction.computeYearAndWeek(dateMillis)
                 val txDetails = buildString {
@@ -2000,7 +2000,11 @@ class LedgerViewModel(
                     amount = amount.coerceAtLeast(0.0),
                     grossAmount = amount.coerceAtLeast(0.0),
                     linkedExpenseReason = basePlan.id,
-                    paymentStatus = PaymentStatus.PAID.name,
+                    paymentStatus = if (effectiveStatus == ContributionStatus.PAGADO) {
+                        PaymentStatus.PAID.name
+                    } else {
+                        PaymentStatus.PENDING.name
+                    },
                     reason = cleanConcept.take(200),
                     details = txDetails
                 )
@@ -2161,7 +2165,29 @@ class LedgerViewModel(
             updatedPlanForSync = updatedPlan
             _optimisticallyUpsertedPlans.update { it + (updatedPlan.id to updatedPlan) }
 
-            if (logAsExpense && normalized.netPay > 0.0) {
+            val convertedExpenseTxs = mutableListOf<LedgerTransaction>()
+            convertedContribsForSync.forEach { converted ->
+                val siblingTxId = "tx_pay_${converted.id}"
+                val currentData = (_dashboardState.value as? UiState.Success)?.data
+                    ?: cachedDashboardByUser[currentUserId]
+                val existingSibling = currentData?.allTransactions?.find { it.id == siblingTxId }
+                val updatedSibling = existingSibling?.copy(
+                    paymentStatus = PaymentStatus.PAID.name,
+                    amount = converted.amount.coerceAtLeast(0.0),
+                    grossAmount = converted.amount.coerceAtLeast(0.0),
+                    category = "Nómina"
+                ) ?: buildLinkedPayrollExpenseTx(
+                    plan = basePlan,
+                    contribution = converted,
+                    status = ContributionStatus.PAGADO,
+                    allowOverwriteExisting = true
+                )
+                if (updatedSibling != null) {
+                    convertedExpenseTxs.add(updatedSibling)
+                }
+            }
+
+            if (contribDelta > 0.009) {
                 val txId = "tx_pay_liq_$id"
                 val (txY, txW) = LedgerTransaction.computeYearAndWeek(effectivePaidMillis)
                 val tx = LedgerTransaction(
@@ -2173,15 +2199,18 @@ class LedgerViewModel(
                     weekOfYear = txW,
                     category = "Nómina",
                     categoryType = CategoryType.CUSTOM.name,
-                    amount = normalized.netPay.coerceAtLeast(0.0),
-                    grossAmount = normalized.netPay.coerceAtLeast(0.0),
+                    amount = contribDelta.coerceAtLeast(0.0),
+                    grossAmount = contribDelta.coerceAtLeast(0.0),
                     linkedExpenseReason = basePlan.id,
                     paymentStatus = PaymentStatus.PAID.name,
                     reason = "Pago nómina: ${normalized.employeeName}".take(200),
                     details = "${basePlan.displayLabel} • ${normalized.daysWorked.toInt()} días trabajados • ${normalized.employeeRole}".take(500)
                 )
                 expenseTxForSync = tx
-                _optimisticallyUpsertedTxs.update { it + (txId to tx) }
+                convertedExpenseTxs.add(tx)
+            }
+            if (convertedExpenseTxs.isNotEmpty()) {
+                _optimisticallyUpsertedTxs.update { it + convertedExpenseTxs.associateBy { tx -> tx.id } }
             }
 
             refreshDashboardStateImmediate(deferPatternsToBackground = true)
@@ -2189,8 +2218,8 @@ class LedgerViewModel(
 
         val syncPlan = planForSync
         postBanner(
-            if (logAsExpense && normalized.netPay > 0.0) {
-                "Nómina liquidada (${normalized.employeeName}) y registrada en Gastos y Plan de Pagos"
+            if (normalized.netPay > 0.0) {
+                "Nómina liquidada (${normalized.employeeName}) y vinculada con Gastos y Plan de Pagos"
             } else {
                 "Registro de nómina guardado: ${normalized.employeeName}"
             }
@@ -2230,6 +2259,16 @@ class LedgerViewModel(
                 }
                 updatedPlanForSync?.let { upPlan ->
                     commitAndReleaseTempPlans(upserted = mapOf(upPlan.id to upPlan))
+                }
+            }
+            convertedContribsForSync.forEach { converted ->
+                val siblingTxId = "tx_pay_${converted.id}"
+                val syncedSibling = _optimisticallyUpsertedTxs.value[siblingTxId]
+                if (syncedSibling != null) {
+                    val txRes = repository.addTransactionWithSync(syncedSibling)
+                    if (txRes.isSuccess) {
+                        commitAndReleaseTempTransactions(upserted = mapOf(syncedSibling.id to syncedSibling))
+                    }
                 }
             }
             expenseTxForSync?.let { tx ->
@@ -3485,6 +3524,144 @@ class LedgerViewModel(
             null
         }
 
+        val isLinkedPayrollTx = normalizedTx.id.startsWith("tx_pay_")
+        val linkedContribId = if (isLinkedPayrollTx) normalizedTx.id.removePrefix("tx_pay_") else ""
+        var linkedPlanForSync: PaymentPlan? = null
+        var linkedUpdatedContribForSync: PaymentContribution? = null
+        var linkedUpdatedPlanForSync: PaymentPlan? = null
+        var linkedNewTotalPaid = 0.0
+        var linkedPayrollRecordForSync: PayrollRecord? = null
+        var linkedEmployeeForSync: EmployeeRecord? = null
+        var affectedPayrollWeekForSync: Pair<Long, Long>? = null
+
+        if (isLinkedPayrollTx && linkedContribId.isNotBlank()) {
+            synchronized(stateLock) {
+                val mergedPlans = mergeOptimisticList(
+                    basePlans,
+                    _optimisticallyDeletedPlanIds.value,
+                    _optimisticallyUpsertedPlans.value,
+                    { it.id },
+                    PLAN_COMPARATOR
+                )
+                val mergedContribs = mergeOptimisticList(
+                    baseContributions,
+                    _optimisticallyDeletedContributionIds.value,
+                    _optimisticallyUpsertedContributions.value,
+                    { it.id },
+                    CONTRIBUTION_COMPARATOR
+                )
+                val targetStatus = if (normalizedTx.paymentStatus == PaymentStatus.PENDING.name) {
+                    ContributionStatus.EN_CAJA
+                } else {
+                    ContributionStatus.PAGADO
+                }
+                val existingContrib = mergedContribs.find { it.id == linkedContribId }
+                if (existingContrib != null) {
+                    val parentPlan = mergedPlans.find { it.id == existingContrib.planId }
+                    if (parentPlan != null) {
+                        affectedPayrollWeekForSync = PaymentPlan.parseAutoPayrollYearAndWeek(parentPlan.id)
+                        val cleanHumanNote = normalizedTx.reason
+                            .ifBlank { PaymentContribution.cleanStatusMarkers(existingContrib.note) }
+                            .ifBlank { "Pago de nómina" }
+                        val updatedNote = PaymentContribution.buildPayrollNote(
+                            humanNote = cleanHumanNote,
+                            status = targetStatus,
+                            employeeId = existingContrib.payrollEmployeeId.takeIf { it.isNotBlank() },
+                            movementType = existingContrib.payrollMovementType
+                        )
+                        val updatedContrib = existingContrib.copy(
+                            amount = normalizedTx.amount.coerceAtLeast(0.01),
+                            dateMillis = normalizedTx.dateMillis,
+                            note = updatedNote
+                        ).withContributionStatus(
+                            status = targetStatus,
+                            targetAccountId = existingContrib.accountId,
+                            targetAccountName = existingContrib.accountName
+                        )
+                        val newTotalPaid = mergedContribs
+                            .filter { it.planId == parentPlan.id }
+                            .sumOf { if (it.id == linkedContribId) updatedContrib.amount else it.amount }
+                            .coerceAtLeast(0.0)
+                        val hasPending = newTotalPaid < parentPlan.totalAmount - 0.009
+                        val nextPlanStatus = when {
+                            hasPending -> PaymentPlanStatus.ACTIVE.name
+                            parentPlan.status == PaymentPlanStatus.PAID.name -> PaymentPlanStatus.PAID.name
+                            else -> PaymentPlanStatus.COMPLETED.name
+                        }
+                        val upPlan = parentPlan.copy(
+                            paidAmount = newTotalPaid,
+                            status = nextPlanStatus,
+                            paidAtMillis = if (hasPending) 0L else parentPlan.paidAtMillis,
+                            paidFromAccountId = if (hasPending) "" else parentPlan.paidFromAccountId,
+                            paidFromAccountName = if (hasPending) "" else parentPlan.paidFromAccountName
+                        )
+                        linkedPlanForSync = parentPlan
+                        linkedUpdatedContribForSync = updatedContrib
+                        linkedUpdatedPlanForSync = upPlan
+                        linkedNewTotalPaid = newTotalPaid
+                        _optimisticallyUpsertedContributions.update { it + (updatedContrib.id to updatedContrib) }
+                        _optimisticallyUpsertedPlans.update { it + (upPlan.id to upPlan) }
+                    }
+                }
+
+                if (linkedContribId.startsWith("liq_")) {
+                    val recId = linkedContribId.removePrefix("liq_")
+                    val existingRec = _payrollRecords.value.find { it.id == recId }
+                    if (existingRec != null) {
+                        val updatedRec = existingRec.copy(
+                            netAmount = normalizedTx.amount.coerceAtLeast(0.0),
+                            netPay = normalizedTx.amount.coerceAtLeast(0.0),
+                            paidAtMillis = normalizedTx.dateMillis,
+                            status = normalizedTx.paymentStatus,
+                            paymentStatus = normalizedTx.paymentStatus
+                        ).normalized()
+                        linkedPayrollRecordForSync = updatedRec
+                        affectedPayrollWeekForSync = affectedPayrollWeekForSync
+                            ?: (if (updatedRec.year in 2001L..2100L && updatedRec.weekOfYear in 1L..53L) {
+                                updatedRec.year to updatedRec.weekOfYear
+                            } else null)
+                        optimisticDeletedPayrollIds = optimisticDeletedPayrollIds - updatedRec.id
+                        optimisticUpsertedPayrollRecords = optimisticUpsertedPayrollRecords + (updatedRec.id to updatedRec)
+                        recomputePayrollRecords()
+                    }
+                }
+
+                val empWithAdv = _employees.value.find { emp ->
+                    emp.advances.any { it.id == linkedContribId }
+                }
+                if (empWithAdv != null) {
+                    val oldAdv = empWithAdv.advances.first { it.id == linkedContribId }
+                    val cleanAdvReason = normalizedTx.reason
+                        .removePrefix("Adelanto:")
+                        .removePrefix("Adelanto de nómina:")
+                        .trim()
+                        .ifBlank { oldAdv.reason }
+                        .replace("|", " ")
+                        .replace("~", " ")
+                        .take(80)
+                    val (advY, advW) = LedgerTransaction.computeYearAndWeek(normalizedTx.dateMillis)
+                    val updatedAdv = oldAdv.copy(
+                        amount = normalizedTx.amount.coerceAtLeast(0.0),
+                        dateMillis = normalizedTx.dateMillis,
+                        reason = cleanAdvReason,
+                        year = advY,
+                        weekOfYear = advW
+                    )
+                    val updatedEmp = empWithAdv.withAddedAdvance(updatedAdv)
+                    linkedEmployeeForSync = updatedEmp
+                    optimisticDeletedEmployeeIds = optimisticDeletedEmployeeIds - updatedEmp.id
+                    optimisticUpsertedEmployees = optimisticUpsertedEmployees + (updatedEmp.id to updatedEmp)
+                    val idx = remoteEmployees.indexOfFirst { it.id == updatedEmp.id }
+                    remoteEmployees = if (idx >= 0) {
+                        remoteEmployees.toMutableList().apply { set(idx, updatedEmp) }
+                    } else {
+                        remoteEmployees + updatedEmp
+                    }
+                    recomputeEmployees()
+                }
+            }
+        }
+
         val previousLinkedExpenseId = transaction.linkedExpenseId.takeIf { !hasPosExpense && it.isNotBlank() }
         if (previousLinkedExpenseId != null) {
             _optimisticallyDeletedTxIds.update { it + previousLinkedExpenseId }
@@ -3498,7 +3675,10 @@ class LedgerViewModel(
             _optimisticallyUpsertedTxs.update { it + upsertedBatch }
             refreshDashboardStateImmediate(deferPatternsToBackground = true)
         }
-        postBanner("¡Registro actualizado con éxito!")
+        postBanner(
+            if (isLinkedPayrollTx) "¡Gasto y registro de nómina actualizados!"
+            else "¡Registro actualizado con éxito!"
+        )
 
         launchSyncTask {
             val result = repository.updateTransaction(normalizedTx)
@@ -3508,6 +3688,30 @@ class LedgerViewModel(
                 }
                 if (previousLinkedExpenseId != null) {
                     commitAndReleaseTempTransactions(deletedIds = setOf(previousLinkedExpenseId))
+                }
+                val sPlan = linkedPlanForSync
+                val sContrib = linkedUpdatedContribForSync
+                if (sPlan != null && sContrib != null) {
+                    val cRes = repository.updatePaymentContribution(
+                        plan = sPlan,
+                        updatedContribution = sContrib,
+                        newTotalPaid = linkedNewTotalPaid
+                    )
+                    if (cRes.isSuccess) {
+                        commitAndReleaseTempContributions(upserted = mapOf(sContrib.id to sContrib))
+                        linkedUpdatedPlanForSync?.let { upP ->
+                            commitAndReleaseTempPlans(upserted = mapOf(upP.id to upP))
+                        }
+                    }
+                }
+                linkedPayrollRecordForSync?.let { rec ->
+                    repository.savePayrollRecord(rec)
+                }
+                linkedEmployeeForSync?.let { emp ->
+                    repository.saveEmployee(emp)
+                }
+                affectedPayrollWeekForSync?.let { (y, w) ->
+                    syncWeeklyPayrollPaymentPlan(y, w, allowCreateIfMissing = false)
                 }
             } else {
                 if (upsertedBatch.isNotEmpty()) {
@@ -4265,20 +4469,27 @@ class LedgerViewModel(
         }
     }
 
-    private fun buildDirectPaidPayrollExpenseIfNeeded(
+    private fun isPayrollLinkedPlan(plan: PaymentPlan): Boolean {
+        return PaymentPlan.parseAutoPayrollYearAndWeek(plan.id) != null ||
+            PaymentPlan.isDirectPayPlanName("${plan.name} ${plan.displayLabel}")
+    }
+
+    private fun buildLinkedPayrollExpenseTx(
         plan: PaymentPlan,
         contribution: PaymentContribution,
-        status: ContributionStatus
+        status: ContributionStatus,
+        allowOverwriteExisting: Boolean = false
     ): LedgerTransaction? {
-        if (status != ContributionStatus.PAGADO) return null
         if (contribution.id.isBlank() || contribution.amount <= 0.009) return null
-        if (!PaymentPlan.isDirectPayPlanName("${plan.name} ${plan.displayLabel}")) return null
+        if (!isPayrollLinkedPlan(plan)) return null
         val syncedTxId = "tx_pay_${contribution.id}"
-        val currentData = (_dashboardState.value as? UiState.Success)?.data
-            ?: cachedDashboardByUser[currentUserId]
-        val alreadyExists = currentData?.allTransactions?.any { it.id == syncedTxId } == true ||
-            _optimisticallyUpsertedTxs.value.containsKey(syncedTxId)
-        if (alreadyExists) return null
+        if (!allowOverwriteExisting) {
+            val currentData = (_dashboardState.value as? UiState.Success)?.data
+                ?: cachedDashboardByUser[currentUserId]
+            val alreadyExists = currentData?.allTransactions?.any { it.id == syncedTxId } == true ||
+                _optimisticallyUpsertedTxs.value.containsKey(syncedTxId)
+            if (alreadyExists) return null
+        }
         val (txY, txW) = LedgerTransaction.computeYearAndWeek(contribution.dateMillis)
         val cleanConcept = PaymentContribution.cleanStatusMarkers(contribution.note)
             .ifBlank { "Pago de ${plan.displayLabel.ifBlank { plan.name }}" }
@@ -4294,11 +4505,26 @@ class LedgerViewModel(
             amount = contribution.amount.coerceAtLeast(0.0),
             grossAmount = contribution.amount.coerceAtLeast(0.0),
             linkedExpenseReason = plan.id,
-            paymentStatus = PaymentStatus.PAID.name,
+            paymentStatus = if (status == ContributionStatus.PAGADO) {
+                PaymentStatus.PAID.name
+            } else {
+                PaymentStatus.PENDING.name
+            },
             reason = cleanConcept.take(200),
             details = plan.displayLabel.ifBlank { plan.name }.take(500)
         )
     }
+
+    private fun buildDirectPaidPayrollExpenseIfNeeded(
+        plan: PaymentPlan,
+        contribution: PaymentContribution,
+        status: ContributionStatus
+    ): LedgerTransaction? = buildLinkedPayrollExpenseTx(
+        plan = plan,
+        contribution = contribution,
+        status = status,
+        allowOverwriteExisting = false
+    )
 
     fun deliverEnCajaContributions(planUi: PaymentPlanUiModel) {
         val enCajaContribs = planUi.contributions.filter { contrib ->
@@ -4631,17 +4857,123 @@ class LedgerViewModel(
             paidFromAccountId = if (hasPendingBalance) "" else planUi.plan.paidFromAccountId,
             paidFromAccountName = if (hasPendingBalance) "" else planUi.plan.paidFromAccountName
         )
-        if (updatedContrib.id.isNotBlank()) {
-            _optimisticallyUpsertedContributions.update { it + (updatedContrib.id to updatedContrib) }
+
+        var siblingExpenseTx: LedgerTransaction? = null
+        var linkedPayrollRecordForSync: PayrollRecord? = null
+        var linkedEmployeeForSync: EmployeeRecord? = null
+        val affectedPayrollWeek = PaymentPlan.parseAutoPayrollYearAndWeek(planUi.plan.id)
+
+        synchronized(stateLock) {
+            if (updatedContrib.id.isNotBlank()) {
+                _optimisticallyUpsertedContributions.update { it + (updatedContrib.id to updatedContrib) }
+            }
+            _optimisticallyUpsertedPlans.update { it + (planUi.plan.id to updatedPlan) }
+
+            if (updatedContrib.id.isNotBlank() && isPayrollLinkedPlan(planUi.plan)) {
+                val syncedTxId = "tx_pay_${updatedContrib.id}"
+                val currentData = (_dashboardState.value as? UiState.Success)?.data
+                    ?: cachedDashboardByUser[currentUserId]
+                val existingTx = currentData?.allTransactions?.find { it.id == syncedTxId }
+                val (txY, txW) = LedgerTransaction.computeYearAndWeek(newDateMillis)
+                val targetPayStatus = if (newStatus == ContributionStatus.PAGADO) {
+                    PaymentStatus.PAID.name
+                } else {
+                    PaymentStatus.PENDING.name
+                }
+                siblingExpenseTx = existingTx?.copy(
+                    dateMillis = newDateMillis,
+                    year = txY,
+                    weekOfYear = txW,
+                    category = "Nómina",
+                    amount = newAmount.coerceAtLeast(0.0),
+                    grossAmount = newAmount.coerceAtLeast(0.0),
+                    paymentStatus = targetPayStatus,
+                    reason = cleanHumanNote.take(200)
+                ) ?: buildLinkedPayrollExpenseTx(
+                    plan = planUi.plan,
+                    contribution = updatedContrib,
+                    status = newStatus,
+                    allowOverwriteExisting = true
+                )
+                siblingExpenseTx?.let { tx ->
+                    _optimisticallyDeletedTxIds.update { it - tx.id }
+                    _optimisticallyUpsertedTxs.update { it + (tx.id to tx) }
+                }
+            }
+
+            if (updatedContrib.id.startsWith("liq_")) {
+                val recId = updatedContrib.id.removePrefix("liq_")
+                val existingRec = _payrollRecords.value.find { it.id == recId }
+                if (existingRec != null) {
+                    val updatedPayStatus = if (newStatus == ContributionStatus.PAGADO) {
+                        PaymentStatus.PAID.name
+                    } else {
+                        PaymentStatus.PENDING.name
+                    }
+                    val updatedRec = existingRec.copy(
+                        netAmount = newAmount.coerceAtLeast(0.0),
+                        netPay = newAmount.coerceAtLeast(0.0),
+                        paidAtMillis = newDateMillis,
+                        status = updatedPayStatus,
+                        paymentStatus = updatedPayStatus
+                    ).normalized()
+                    linkedPayrollRecordForSync = updatedRec
+                    optimisticDeletedPayrollIds = optimisticDeletedPayrollIds - updatedRec.id
+                    optimisticUpsertedPayrollRecords = optimisticUpsertedPayrollRecords + (updatedRec.id to updatedRec)
+                    recomputePayrollRecords()
+                }
+            }
+
+            if (updatedContrib.id.isNotBlank()) {
+                val targetEmpId = updatedContrib.payrollEmployeeId
+                val empWithAdv = _employees.value.find { emp ->
+                    (targetEmpId.isBlank() || emp.id == targetEmpId) &&
+                        emp.advances.any { it.id == updatedContrib.id }
+                }
+                if (empWithAdv != null) {
+                    val oldAdv = empWithAdv.advances.first { it.id == updatedContrib.id }
+                    val cleanAdvReason = cleanHumanNote
+                        .removePrefix("Adelanto:")
+                        .removePrefix("Adelanto de nómina:")
+                        .trim()
+                        .ifBlank { oldAdv.reason }
+                        .replace("|", " ")
+                        .replace("~", " ")
+                        .take(80)
+                    val (advY, advW) = LedgerTransaction.computeYearAndWeek(newDateMillis)
+                    val updatedAdv = oldAdv.copy(
+                        amount = newAmount.coerceAtLeast(0.0),
+                        dateMillis = newDateMillis,
+                        reason = cleanAdvReason,
+                        year = advY,
+                        weekOfYear = advW
+                    )
+                    val updatedEmp = empWithAdv.withAddedAdvance(updatedAdv)
+                    linkedEmployeeForSync = updatedEmp
+                    optimisticDeletedEmployeeIds = optimisticDeletedEmployeeIds - updatedEmp.id
+                    optimisticUpsertedEmployees = optimisticUpsertedEmployees + (updatedEmp.id to updatedEmp)
+                    val idx = remoteEmployees.indexOfFirst { it.id == updatedEmp.id }
+                    remoteEmployees = if (idx >= 0) {
+                        remoteEmployees.toMutableList().apply { set(idx, updatedEmp) }
+                    } else {
+                        remoteEmployees + updatedEmp
+                    }
+                    recomputeEmployees()
+                }
+            }
+
+            refreshDashboardStateImmediate()
         }
-        _optimisticallyUpsertedPlans.update { it + (planUi.plan.id to updatedPlan) }
-        refreshDashboardStateImmediate()
+
         val destinationSuffix = if (newStatus == ContributionStatus.EN_CAJA) {
             "En caja • ${updatedContrib.accountName}"
         } else {
             newStatus.label
         }
-        postBanner("¡Aporte actualizado ($destinationSuffix)!")
+        postBanner(
+            if (siblingExpenseTx != null) "¡Aporte y gasto vinculado actualizados ($destinationSuffix)!"
+            else "¡Aporte actualizado ($destinationSuffix)!"
+        )
 
         launchSyncTask {
             val result = repository.updatePaymentContribution(
@@ -4654,11 +4986,29 @@ class LedgerViewModel(
                     commitAndReleaseTempContributions(upserted = mapOf(updatedContrib.id to updatedContrib))
                 }
                 commitAndReleaseTempPlans(upserted = mapOf(planUi.plan.id to updatedPlan))
+                siblingExpenseTx?.let { tx ->
+                    val txRes = repository.addTransactionWithSync(tx)
+                    if (txRes.isSuccess) {
+                        commitAndReleaseTempTransactions(upserted = mapOf(tx.id to tx))
+                    }
+                }
+                linkedPayrollRecordForSync?.let { rec ->
+                    repository.savePayrollRecord(rec)
+                }
+                linkedEmployeeForSync?.let { emp ->
+                    repository.saveEmployee(emp)
+                }
+                affectedPayrollWeek?.let { (y, w) ->
+                    syncWeeklyPayrollPaymentPlan(y, w, allowCreateIfMissing = false)
+                }
             } else {
                 if (updatedContrib.id.isNotBlank()) {
                     _optimisticallyUpsertedContributions.update { it - updatedContrib.id }
                 }
                 _optimisticallyUpsertedPlans.update { it - planUi.plan.id }
+                siblingExpenseTx?.let { tx ->
+                    _optimisticallyUpsertedTxs.update { it - tx.id }
+                }
                 refreshDashboardStateImmediate()
                 postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al actualizar el aporte")
             }
@@ -4679,6 +5029,7 @@ class LedgerViewModel(
             requestedAccountId = contribution.accountId,
             requestedAccountName = contribution.accountName
         )
+        // updateContribution automatically syncs linked sibling Gastos expense status (PAID <-> PENDING)
         updateContribution(
             planUi = planUi,
             contribution = contribution,
@@ -4689,54 +5040,6 @@ class LedgerViewModel(
             newAccountId = resolvedAccountId,
             newAccountName = resolvedAccountName
         )
-        if (contribution.id.isNotBlank()) {
-            val syncedTxId = "tx_pay_${contribution.id}"
-            val currentData = (_dashboardState.value as? UiState.Success)?.data
-                ?: cachedDashboardByUser[currentUserId]
-            val existingSyncedTx = currentData?.allTransactions?.find { it.id == syncedTxId }
-            if (nextContributionStatus == ContributionStatus.EN_CAJA && existingSyncedTx != null) {
-                _optimisticallyDeletedTxIds.update { it + syncedTxId }
-                _optimisticallyUpsertedTxs.update { it - syncedTxId }
-                refreshDashboardStateImmediate(deferPatternsToBackground = true)
-                launchSyncTask {
-                    val res = repository.deleteTransaction(existingSyncedTx)
-                    if (res.isSuccess) {
-                        commitAndReleaseTempTransactions(deletedIds = setOf(syncedTxId))
-                    }
-                }
-            } else if (nextContributionStatus == ContributionStatus.PAGADO &&
-                existingSyncedTx == null &&
-                PaymentPlan.isDirectPayPlanName("${planUi.plan.name} ${planUi.plan.displayLabel}")
-            ) {
-                val (txY, txW) = LedgerTransaction.computeYearAndWeek(contribution.dateMillis)
-                val cleanConcept = PaymentContribution.cleanStatusMarkers(contribution.note)
-                    .ifBlank { "Pago de ${planUi.plan.displayLabel}" }
-                val newTx = LedgerTransaction(
-                    id = syncedTxId,
-                    userId = currentUserId,
-                    type = TransactionType.EXPENSE.name,
-                    dateMillis = contribution.dateMillis,
-                    year = txY,
-                    weekOfYear = txW,
-                    category = "Nómina",
-                    categoryType = CategoryType.CUSTOM.name,
-                    amount = contribution.amount.coerceAtLeast(0.0),
-                    grossAmount = contribution.amount.coerceAtLeast(0.0),
-                    linkedExpenseReason = planUi.plan.id,
-                    paymentStatus = PaymentStatus.PAID.name,
-                    reason = cleanConcept.take(200),
-                    details = planUi.plan.displayLabel.take(500)
-                )
-                _optimisticallyUpsertedTxs.update { it + (syncedTxId to newTx) }
-                refreshDashboardStateImmediate(deferPatternsToBackground = true)
-                launchSyncTask {
-                    val res = repository.addTransactionWithSync(newTx)
-                    if (res.isSuccess) {
-                        commitAndReleaseTempTransactions(upserted = mapOf(syncedTxId to newTx))
-                    }
-                }
-            }
-        }
     }
 
     fun deleteContribution(

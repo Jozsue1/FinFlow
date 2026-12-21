@@ -95,6 +95,10 @@ import com.example.ui.components.SafeModalDialog
 import com.example.ui.components.formatShortDate
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
+import com.example.ui.theme.OnOutflowSlateContainer
+import com.example.ui.theme.OutflowCopper
+import com.example.ui.theme.OutflowSlate
+import com.example.ui.theme.OutflowSlateContainer
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.CashAccountMovementType
 import com.example.ui.viewmodel.CashAccountMovementUiModel
@@ -1043,7 +1047,7 @@ private fun ActiveQuickLoanCard(
                     text = loan.reason,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFDC2626)
+                    color = OutflowCopper
                 )
                 Text(
                     text = "De: ${loan.planLabel} • ${formatShortDate(loan.dateMillis)}",
@@ -1098,7 +1102,7 @@ private fun ManualMovementRowCard(
     onDelete: () -> Unit
 ) {
     val positiveColor = Color(0xFF10B981)
-    val negativeColor = Color(0xFFEF4444)
+    val negativeColor = OutflowSlate
     val accent = if (movement.isIncome) positiveColor else negativeColor
 
     Card(
@@ -1334,8 +1338,8 @@ private fun ManualAccountMovementDialog(
                         onClick = { isIncome = false },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = if (!isIncome) Color(0xFFFEE2E2) else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (!isIncome) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurfaceVariant
+                            containerColor = if (!isIncome) OutflowSlateContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = if (!isIncome) OnOutflowSlateContainer else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     ) {
                         Text("Salida (-)", fontWeight = FontWeight.Bold)
@@ -1759,7 +1763,7 @@ private fun AccountMovementRowCard(
     onDeleteTransfer: (() -> Unit)? = null
 ) {
     val positiveColor = if (isDarkThemeActive) Color(0xFF52B793) else Color(0xFF16A34A)
-    val tint = if (movement.isPositive) positiveColor else MaterialTheme.colorScheme.error
+    val tint = if (movement.isPositive) positiveColor else OutflowSlate
     val dateText = if (movement.dateMillis > 0L) formatShortDate(movement.dateMillis) else ""
 
     Surface(
