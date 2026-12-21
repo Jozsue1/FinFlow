@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import com.example.LedgerTab
 import com.example.data.model.EmployeeRecord
 import com.example.data.model.ProductionPreset
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.viewmodel.LedgerDashboardData
 import java.text.NumberFormat
@@ -614,7 +615,13 @@ private fun ExecutiveFinancialPulseHero(
                         shape = RoundedCornerShape(16.dp),
                         color = Color.White.copy(alpha = 0.11f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .liquidGlassIfEnabled(
+                                shape = RoundedCornerShape(16.dp),
+                                tintColor = Color(0xFF10B981),
+                                elevation = 4.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -659,7 +666,13 @@ private fun ExecutiveFinancialPulseHero(
                         shape = RoundedCornerShape(16.dp),
                         color = Color.White.copy(alpha = 0.11f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .liquidGlassIfEnabled(
+                                shape = RoundedCornerShape(16.dp),
+                                tintColor = Color(0xFFB45E3B),
+                                elevation = 4.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

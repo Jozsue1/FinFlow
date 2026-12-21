@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -110,12 +111,14 @@ import com.example.ui.auth.BiometricFrequencyMode
 import com.example.ui.components.AppOperationalPreferences
 import com.example.ui.components.DailyReserveScope
 import com.example.ui.components.FloatingCommandIconStylePreviewOrb
+import com.example.ui.components.LongPressSuccessBurstController
 import com.example.ui.components.PaymentPlanPreferences
 import com.example.ui.components.ProductionFireTimerManager
 import com.example.ui.components.ProductionTableFontOption
 import com.example.ui.components.StopwatchAppearanceConfig
 import com.example.ui.components.StopwatchColorPreset
 import com.example.ui.components.VoiceExpenseSettingsCard
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.viewmodel.LedgerViewModel
 import kotlin.math.roundToInt
@@ -175,6 +178,8 @@ fun SettingsScreen(
     val voiceTtsFeedbackEnabled by AppOperationalPreferences.voiceTtsFeedbackEnabledFlow.collectAsState()
     val voiceCarModeOnLaunchEnabled by AppOperationalPreferences.voiceCarModeOnLaunchFlow.collectAsState()
     val lastVoiceAssistantTrace by AppOperationalPreferences.lastVoiceAssistantTraceFlow.collectAsState()
+    val liquidGlassButtonsEnabled by AppOperationalPreferences.liquidGlassButtonsEnabledFlow.collectAsState()
+    val longPressBurstEnabled by AppOperationalPreferences.longPressBurstEnabledFlow.collectAsState()
     var voiceLauncherAliasEnabled by remember {
         mutableStateOf(VoiceExpenseLauncherHelper.isVoiceLauncherAliasEnabled(context))
     }
@@ -221,6 +226,26 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // 0. Efectos Visuales y Botones (Liquid Glass + Explosión de Éxito)
+        item(key = "settings_visual_effects_section") {
+            VisualEffectsConfigurationCard(
+                liquidGlassEnabled = liquidGlassButtonsEnabled,
+                longPressBurstEnabled = longPressBurstEnabled,
+                onToggleLiquidGlass = { enabled ->
+                    AppOperationalPreferences.setLiquidGlassButtonsEnabled(context, enabled)
+                },
+                onToggleLongPressBurst = { enabled ->
+                    AppOperationalPreferences.setLongPressBurstEnabled(context, enabled)
+                },
+                onPreviewBurst = {
+                    LongPressSuccessBurstController.trigger(
+                        accentColor = Color(0xFF10B981),
+                        label = "¡Registrado!"
+                    )
+                }
+            )
+        }
+
         // 1. Seguridad y Desbloqueo Biométrico
         item(key = "settings_biometrics_section") {
             BiometricSecurityConfigurationCard(
@@ -466,6 +491,191 @@ fun SettingsScreen(
                     }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun VisualEffectsConfigurationCard(
+    liquidGlassEnabled: Boolean,
+    longPressBurstEnabled: Boolean,
+    onToggleLiquidGlass: (Boolean) -> Unit,
+    onToggleLongPressBurst: (Boolean) -> Unit,
+    onPreviewBurst: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_visual_effects_card"),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (liquidGlassEnabled || longPressBurstEnabled) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Botones y Animaciones",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Estilo global Liquid Glass y respuesta visual al confirmar",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+            // 1. Liquid Glass Global Button Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Estilo Liquid Glass en botones",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Acabado cristalino translúcido con brillo especular en toda la app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = liquidGlassEnabled,
+                    onCheckedChange = onToggleLiquidGlass,
+                    modifier = Modifier.testTag("switch_liquid_glass_buttons")
+                )
+            }
+
+            // Live Interactive Preview Button
+            Button(
+                onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .liquidGlassIfEnabled(
+                        shape = RoundedCornerShape(14.dp),
+                        tintColor = MaterialTheme.colorScheme.primary,
+                        elevation = 6.dp
+                    )
+                    .testTag("preview_liquid_glass_button")
+            ) {
+                Text(
+                    text = if (liquidGlassEnabled) "Liquid Glass activo (toca para probar)" else "Vista previa estilo clásico (toca para activar)",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+            // 2. Centered Checkmark Explosion Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Explosión de éxito al confirmar",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Muestra un check animado con partículas en el centro al completar pulsaciones largas.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = longPressBurstEnabled,
+                    onCheckedChange = onToggleLongPressBurst,
+                    modifier = Modifier.testTag("switch_long_press_burst")
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (!longPressBurstEnabled) {
+                        onToggleLongPressBurst(true)
+                    }
+                    onPreviewBurst()
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .liquidGlassIfEnabled(
+                        shape = RoundedCornerShape(14.dp),
+                        tintColor = Color(0xFF10B981),
+                        elevation = 3.dp
+                    )
+                    .testTag("preview_success_burst_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = Color(0xFF059669),
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Probar explosión de éxito",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }

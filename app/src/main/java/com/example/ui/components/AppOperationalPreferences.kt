@@ -176,6 +176,8 @@ object AppOperationalPreferences {
     private const val KEY_LAST_NAV_TAB = "last_nav_tab_v1"
     private const val KEY_LAST_NAV_PREV_TAB = "last_nav_prev_tab_v1"
     private const val KEY_LAST_NAV_PLAN_ID = "last_nav_plan_id_v1"
+    private const val KEY_LIQUID_GLASS_BUTTONS_ENABLED = "liquid_glass_buttons_enabled_v1"
+    private const val KEY_LONG_PRESS_BURST_ENABLED = "long_press_success_burst_enabled_v1"
 
     const val DEFAULT_TAXI_FARE = 25.0
     const val DEFAULT_EXPENSE_WHATSAPP_PHONE = "+528712761279"
@@ -209,6 +211,12 @@ object AppOperationalPreferences {
 
     private val _lastVoiceAssistantTraceFlow = MutableStateFlow("")
     val lastVoiceAssistantTraceFlow: StateFlow<String> = _lastVoiceAssistantTraceFlow.asStateFlow()
+
+    private val _liquidGlassButtonsEnabledFlow = MutableStateFlow(false)
+    val liquidGlassButtonsEnabledFlow: StateFlow<Boolean> = _liquidGlassButtonsEnabledFlow.asStateFlow()
+
+    private val _longPressBurstEnabledFlow = MutableStateFlow(true)
+    val longPressBurstEnabledFlow: StateFlow<Boolean> = _longPressBurstEnabledFlow.asStateFlow()
 
     private val dismissedAutoPayrollIds = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile
@@ -266,6 +274,12 @@ object AppOperationalPreferences {
 
         _lastVoiceAssistantTraceFlow.value =
             prefs.getString(KEY_LAST_VOICE_ASSISTANT_TRACE, "").orEmpty()
+
+        _liquidGlassButtonsEnabledFlow.value =
+            prefs.getBoolean(KEY_LIQUID_GLASS_BUTTONS_ENABLED, false)
+
+        _longPressBurstEnabledFlow.value =
+            prefs.getBoolean(KEY_LONG_PRESS_BURST_ENABLED, true)
 
         val savedDismissed = prefs.getStringSet(KEY_DISMISSED_AUTO_PAYROLL_PLANS, emptySet()).orEmpty()
         dismissedAutoPayrollIds.addAll(savedDismissed)
@@ -498,5 +512,35 @@ object AppOperationalPreferences {
             .remove(KEY_LAST_NAV_PREV_TAB)
             .remove(KEY_LAST_NAV_PLAN_ID)
             .apply()
+    }
+
+    fun currentLiquidGlassButtonsEnabled(): Boolean = _liquidGlassButtonsEnabledFlow.value
+
+    fun isLiquidGlassButtonsEnabled(context: Context): Boolean {
+        ensureLoaded(context)
+        return _liquidGlassButtonsEnabledFlow.value
+    }
+
+    fun setLiquidGlassButtonsEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefsRef = prefs
+        prefs.edit().putBoolean(KEY_LIQUID_GLASS_BUTTONS_ENABLED, enabled).apply()
+        _liquidGlassButtonsEnabledFlow.value = enabled
+        loaded = true
+    }
+
+    fun currentLongPressBurstEnabled(): Boolean = _longPressBurstEnabledFlow.value
+
+    fun isLongPressBurstEnabled(context: Context): Boolean {
+        ensureLoaded(context)
+        return _longPressBurstEnabledFlow.value
+    }
+
+    fun setLongPressBurstEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefsRef = prefs
+        prefs.edit().putBoolean(KEY_LONG_PRESS_BURST_ENABLED, enabled).apply()
+        _longPressBurstEnabledFlow.value = enabled
+        loaded = true
     }
 }

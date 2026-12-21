@@ -135,6 +135,7 @@ import com.example.ui.components.WhatsAppOriginBadge
 import com.example.ui.components.cleanWhatsAppMarker
 import com.example.ui.components.formatQuantityMax2Decimals
 import com.example.ui.components.groupTransactionsByDayOfWeek
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.components.resolveExpenseConceptIcon
 import com.example.ui.components.roundQuantity2Decimals
 import com.example.ui.components.translateUnitToSpanish
@@ -145,6 +146,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.OnAmberPendingContainer
 import com.example.ui.theme.OnOutflowSlateContainer
+import com.example.ui.theme.OutflowCopper
 import com.example.ui.theme.OutflowSlate
 import com.example.ui.theme.OutflowSlateContainer
 import com.example.ui.theme.isDarkThemeActive
@@ -452,7 +454,7 @@ fun ExpenseScreen(
                                 Text(
                                     text = "Limpiar",
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error
+                                    color = OutflowCopper
                                 )
                             }
                         }
@@ -587,6 +589,11 @@ fun ExpenseScreen(
                             },
                             modifier = Modifier
                                 .size(36.dp)
+                                .liquidGlassIfEnabled(
+                                    shape = CircleShape,
+                                    tintColor = if (isSearchVisible) MaterialTheme.colorScheme.primary else Color(0xFF64748B),
+                                    elevation = 3.dp
+                                )
                                 .testTag("toggle_expense_search_button"),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (isSearchVisible) {
@@ -612,6 +619,11 @@ fun ExpenseScreen(
                             onClick = { showChart = !showChart },
                             modifier = Modifier
                                 .size(36.dp)
+                                .liquidGlassIfEnabled(
+                                    shape = CircleShape,
+                                    tintColor = if (showChart) Color(0xFF334155) else Color(0xFF64748B),
+                                    elevation = 3.dp
+                                )
                                 .testTag("toggle_expense_chart_button"),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (showChart) {
@@ -732,7 +744,7 @@ fun ExpenseScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.error
+                                        color = OutflowSlate
                                     )
                                 }
                             }
@@ -1292,6 +1304,11 @@ private fun ExpenseMultiSelectFloatingBar(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .liquidGlassIfEnabled(
+                            shape = RoundedCornerShape(14.dp),
+                            tintColor = accentEmerald,
+                            elevation = 4.dp
+                        )
                         .testTag("expense_multi_select_mark_paid_btn")
                 ) {
                     Icon(
@@ -1322,6 +1339,11 @@ private fun ExpenseMultiSelectFloatingBar(
                     border = BorderStroke(1.25.dp, whatsAppAccent.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .size(48.dp)
+                        .liquidGlassIfEnabled(
+                            shape = RoundedCornerShape(14.dp),
+                            tintColor = whatsAppAccent,
+                            elevation = 3.dp
+                        )
                         .testTag("expense_multi_select_whatsapp_btn")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1342,6 +1364,11 @@ private fun ExpenseMultiSelectFloatingBar(
                     border = BorderStroke(1.25.dp, deleteAccent.copy(alpha = 0.70f)),
                     modifier = Modifier
                         .size(48.dp)
+                        .liquidGlassIfEnabled(
+                            shape = RoundedCornerShape(14.dp),
+                            tintColor = deleteAccent,
+                            elevation = 3.dp
+                        )
                         .testTag("expense_multi_select_delete_btn")
                 ) {
                     Box(contentAlignment = Alignment.Center) {

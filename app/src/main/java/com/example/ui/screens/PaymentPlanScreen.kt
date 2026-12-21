@@ -202,9 +202,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import com.example.ui.components.KeyboardDismissOnBackHandler
+import com.example.ui.components.LongPressSuccessBurstController
 import com.example.ui.components.SafeFormAlertDialog
 import com.example.ui.components.dismissSoftKeyboardNow
 import com.example.ui.components.isSoftKeyboardCurrentlyVisible
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.components.WhatsAppOriginBadge
 import com.example.ui.components.cleanWhatsAppMarker
 import com.example.ui.theme.LocalFinFlowThemePreset
@@ -226,9 +228,9 @@ private val TrafficGreen: Color
 private val TrafficGreenBg: Color
     @Composable get() = if (isDarkThemeActive) Color(0xFF1C352C) else Color(0xFFDCFCE7)
 private val TrafficRed: Color
-    @Composable get() = if (isDarkThemeActive) Color(0xFFF87171) else Color(0xFFEF4444)
+    @Composable get() = if (isDarkThemeActive) Color(0xFFD9957E) else Color(0xFFA04E3E)
 private val TrafficRedBg: Color
-    @Composable get() = if (isDarkThemeActive) Color(0xFF3A2022) else Color(0xFFFEE2E2)
+    @Composable get() = if (isDarkThemeActive) Color(0xFF2B1F1C) else Color(0xFFF5ECE8)
 private val TrafficAmber: Color
     @Composable get() = if (isDarkThemeActive) Color(0xFFFBBF24) else Color(0xFFF59E0B)
 private val TrafficInactiveDot: Color
@@ -2797,7 +2799,7 @@ fun PaymentPlanAccountCard(
 
     val cardContainerColor = when {
         isSelectedForBatch -> if (isDarkThemeActive) Color(0xFF132A23) else Color(0xFFECFDF5)
-        isOverdue -> if (isDarkThemeActive) Color(0xFF22181B) else Color(0xFFFFF8F8)
+        isOverdue -> if (isDarkThemeActive) Color(0xFF211A18) else Color(0xFFFAF6F4)
         else -> MaterialTheme.colorScheme.surface
     }
 
@@ -3852,19 +3854,19 @@ private fun LongPressContributionActionButton(
     val baseBgColor = when {
         showCheckCompleted -> TrafficGreen
         isDeliverPaymentStyle -> if (isDark) Color(0xFF172554) else Color(0xFFDBEAFE)
-        isUrgentStyle -> if (isDark) Color(0xFF3B1A22) else Color(0xFFFEE2E2)
+        isUrgentStyle -> if (isDark) Color(0xFF2B1F1B) else Color(0xFFF5ECE7)
         else -> MaterialTheme.colorScheme.secondaryContainer
     }
     val fillOverlayColor = when {
         showCheckCompleted -> TrafficGreen
         isDeliverPaymentStyle -> deliverBlue
-        isUrgentStyle -> TrafficRed
+        isUrgentStyle -> Color(0xFF964B3A)
         else -> MaterialTheme.colorScheme.primary
     }
     val baseContentColor = when {
         showCheckCompleted -> Color.White
         isDeliverPaymentStyle -> if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
-        isUrgentStyle -> if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
+        isUrgentStyle -> if (isDark) Color(0xFFE2AD95) else Color(0xFF843B2B)
         else -> MaterialTheme.colorScheme.onSecondaryContainer
     }
     val activeHoldContentColor by androidx.compose.animation.animateColorAsState(
@@ -3880,7 +3882,7 @@ private fun LongPressContributionActionButton(
         showCheckCompleted -> TrafficGreen
         isPressing -> fillOverlayColor
         isDeliverPaymentStyle -> deliverBlue.copy(alpha = 0.55f)
-        isUrgentStyle -> TrafficRed.copy(alpha = 0.45f)
+        isUrgentStyle -> Color(0xFF964B3A).copy(alpha = 0.36f)
         else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     }
 
@@ -3889,6 +3891,11 @@ private fun LongPressContributionActionButton(
             .scale(buttonScale)
             .clip(shape)
             .background(baseBgColor, shape)
+            .liquidGlassIfEnabled(
+                shape = shape,
+                tintColor = fillOverlayColor,
+                elevation = 4.dp
+            )
             .border(
                 width = if (isPressing || showCheckCompleted) 1.5.dp else 1.dp,
                 color = borderColor,
@@ -3924,6 +3931,10 @@ private fun LongPressContributionActionButton(
                             isPressing = false
                             showCheckCompleted = true
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            LongPressSuccessBurstController.trigger(
+                                accentColor = if (isDeliverPaymentStyle) deliverBlue else Color(0xFF10B981),
+                                label = completedLabel
+                            )
                             currentOnConfirmed()
                         }
                     }
@@ -5777,22 +5788,27 @@ private fun LongPressMarkAsPaidButton(
         label = "armedTransition"
     )
 
-    // Distinct palettes: Overdue ("Liquidar ahora") uses urgent crimson/coral red (never green);
-    // regular completed plans ("Marcar como pagado") use emerald green.
-    val idleStartColor = if (isOverdueStyle) Color(0xFFB91C1C) else Color(0xFF047857)
-    val idleEndColor = if (isOverdueStyle) Color(0xFFEF4444) else Color(0xFF10B981)
-    val trackDarkColor = if (isOverdueStyle) Color(0xFF3F1218) else Color(0xFF064E3B)
-    val trackMidColor = if (isOverdueStyle) Color(0xFF6B1823) else Color(0xFF065F46)
-    val fillBrightColor = if (isOverdueStyle) Color(0xFFDC2626) else Color(0xFF10B981)
-    val fillLuminousColor = if (isOverdueStyle) Color(0xFFF87171) else Color(0xFF34D399)
-    val accentBorderColor = if (isOverdueStyle) Color(0xFFF87171) else Color(0xFF34D399)
-    val thumbArrowTint = if (isOverdueStyle) Color(0xFFB91C1C) else Color(0xFF047857)
+    // Distinct palettes: Overdue ("Liquidar ahora") uses refined muted terracotta-copper
+    // aligned with the Executive Slate theme; regular completed plans use emerald green.
+    val idleStartColor = if (isOverdueStyle) Color(0xFF7C3A2D) else Color(0xFF047857)
+    val idleEndColor = if (isOverdueStyle) Color(0xFFA0523E) else Color(0xFF10B981)
+    val trackDarkColor = if (isOverdueStyle) Color(0xFF281A17) else Color(0xFF064E3B)
+    val trackMidColor = if (isOverdueStyle) Color(0xFF422722) else Color(0xFF065F46)
+    val fillBrightColor = if (isOverdueStyle) Color(0xFF964B3A) else Color(0xFF10B981)
+    val fillLuminousColor = if (isOverdueStyle) Color(0xFFC27B63) else Color(0xFF34D399)
+    val accentBorderColor = if (isOverdueStyle) Color(0xFFC27B63) else Color(0xFF34D399)
+    val thumbArrowTint = if (isOverdueStyle) Color(0xFF7C3A2D) else Color(0xFF047857)
 
     val currentOnMarkAsPaid by rememberUpdatedState(onMarkAsPaid)
 
     Box(
         modifier = modifier
             .clip(shape)
+            .liquidGlassIfEnabled(
+                shape = shape,
+                tintColor = if (isOverdueStyle) Color(0xFFA0523E) else Color(0xFF10B981),
+                elevation = 5.dp
+            )
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(
@@ -5874,6 +5890,10 @@ private fun LongPressMarkAsPaidButton(
                                             animationSpec = tween(90, easing = FastOutSlowInEasing)
                                         )
                                         completionFlash.snapTo(1f)
+                                        LongPressSuccessBurstController.trigger(
+                                            accentColor = Color(0xFF10B981),
+                                            label = if (isOverdueStyle) "¡Liquidado!" else "¡Pagado!"
+                                        )
                                         currentOnMarkAsPaid()
                                         completionFlash.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
                                         isSlideArmed = false
@@ -5944,6 +5964,10 @@ private fun LongPressMarkAsPaidButton(
                                     animationSpec = tween(90, easing = FastOutSlowInEasing)
                                 )
                                 completionFlash.snapTo(1f)
+                                LongPressSuccessBurstController.trigger(
+                                    accentColor = Color(0xFF10B981),
+                                    label = if (isOverdueStyle) "¡Liquidado!" else "¡Pagado!"
+                                )
                                 currentOnMarkAsPaid()
                                 completionFlash.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
                                 isSlideArmed = false

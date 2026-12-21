@@ -162,8 +162,15 @@ import com.example.ui.components.AddExpenseBottomSheet
 import com.example.ui.components.AddIncomeBottomSheet
 import com.example.ui.components.AddInvestmentProductDialog
 import com.example.ui.components.AddPointOfSaleDialog
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import com.example.ui.components.AppOperationalPreferences
 import com.example.ui.components.ConfirmDeleteTransactionDialog
+import com.example.ui.components.GlobalSuccessBurstOverlay
+import com.example.ui.components.LocalLiquidGlassButtonsEnabled
+import com.example.ui.components.LocalLongPressSuccessBurstEnabled
+import com.example.ui.components.liquidGlassIfEnabled
+import com.example.ui.theme.OutflowCopper
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -275,8 +282,15 @@ class MainActivity : FragmentActivity() {
         SecurityIntegrityGuard.verifyRuntimeIntegrity(this, window)
         enableEdgeToEdge()
         setContent {
-            MyApplicationTheme {
-                GorditasLedgerApp()
+            val liquidGlassEnabled by AppOperationalPreferences.liquidGlassButtonsEnabledFlow.collectAsState()
+            val longPressBurstEnabled by AppOperationalPreferences.longPressBurstEnabledFlow.collectAsState()
+            CompositionLocalProvider(
+                LocalLiquidGlassButtonsEnabled provides liquidGlassEnabled,
+                LocalLongPressSuccessBurstEnabled provides longPressBurstEnabled
+            ) {
+                MyApplicationTheme {
+                    GorditasLedgerApp()
+                }
             }
         }
     }
@@ -1617,16 +1631,18 @@ fun AuthenticatedLedgerShell(
                         )
                     },
                     containerColor = if (currentTab == LedgerTab.EXPENSES) {
-                        MaterialTheme.colorScheme.error
+                        OutflowCopper
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
-                    contentColor = if (currentTab == LedgerTab.EXPENSES) {
-                        MaterialTheme.colorScheme.onError
-                    } else {
-                        MaterialTheme.colorScheme.onPrimary
-                    },
-                    modifier = Modifier.testTag("fab_add_entry")
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .liquidGlassIfEnabled(
+                            shape = RoundedCornerShape(16.dp),
+                            tintColor = if (currentTab == LedgerTab.EXPENSES) OutflowCopper else MaterialTheme.colorScheme.primary,
+                            elevation = 8.dp
+                        )
+                        .testTag("fab_add_entry")
                 )
             }
         },
@@ -2422,6 +2438,7 @@ fun AuthenticatedLedgerShell(
                 ProductionFireTimerPillOverlay()
                 ProductionTimerCircularSelectorModal()
                 QuickCommandFloatingPlaneOverlay()
+                GlobalSuccessBurstOverlay()
             }
         }
     }
