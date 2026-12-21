@@ -204,10 +204,9 @@ import com.example.ui.screens.SummaryScreen
 import com.example.ui.screens.getLedgerTabFullTitle
 import com.example.ui.screens.getLedgerTabModernIcon
 import com.example.ui.screens.getLedgerTabShortLabel
-import com.example.ui.theme.AppThemeMode
-import com.example.ui.theme.FinFlowThemePreferenceStore
-import com.example.ui.theme.FinFlowThemePreset
+import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerDashboardData
 import com.example.ui.viewmodel.LedgerViewModel
 import com.example.ui.viewmodel.PaymentPlanUiModel
@@ -276,18 +275,8 @@ class MainActivity : FragmentActivity() {
         SecurityIntegrityGuard.verifyRuntimeIntegrity(this, window)
         enableEdgeToEdge()
         setContent {
-            var selectedThemePreset by rememberSaveable {
-                mutableStateOf(FinFlowThemePreferenceStore.loadThemePreset(this@MainActivity))
-            }
-
-            MyApplicationTheme(themePreset = selectedThemePreset) {
-                GorditasLedgerApp(
-                    selectedThemePreset = selectedThemePreset,
-                    onSelectThemePreset = { newPreset ->
-                        selectedThemePreset = newPreset
-                        FinFlowThemePreferenceStore.saveThemePreset(this@MainActivity, newPreset)
-                    }
-                )
+            MyApplicationTheme {
+                GorditasLedgerApp()
             }
         }
     }
@@ -337,10 +326,7 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-fun GorditasLedgerApp(
-    selectedThemePreset: FinFlowThemePreset = FinFlowThemePreset.MIDNIGHT_SAPPHIRE,
-    onSelectThemePreset: (FinFlowThemePreset) -> Unit = {}
-) {
+fun GorditasLedgerApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -391,8 +377,6 @@ fun GorditasLedgerApp(
         AuthenticatedLedgerShell(
             currentUserId = user.uid,
             userDisplayName = user.displayName ?: user.email ?: "Cuenta",
-            selectedThemePreset = selectedThemePreset,
-            onSelectThemePreset = onSelectThemePreset,
             onLockBiometricSession = {
                 isManuallyLocked = true
             },
@@ -447,8 +431,6 @@ private fun rememberNetworkOnlineStatus(context: Context): Boolean {
 fun AuthenticatedLedgerShell(
     currentUserId: String,
     userDisplayName: String,
-    selectedThemePreset: FinFlowThemePreset,
-    onSelectThemePreset: (FinFlowThemePreset) -> Unit,
     onLockBiometricSession: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
@@ -957,7 +939,8 @@ fun AuthenticatedLedgerShell(
         )
     }
 
-    val isDarkActive = selectedThemePreset.isDark
+    val activeThemePreset = LocalFinFlowThemePreset.current
+    val isDarkActive = isDarkThemeActive
 
     val isSyncingNow = activeBackgroundSyncCount > 0 || activeData.hasPendingOfflineWrites
 
@@ -1244,7 +1227,7 @@ fun AuthenticatedLedgerShell(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Brush.linearGradient(selectedThemePreset.incomeHeroGradient))
+                                .background(Brush.linearGradient(activeThemePreset.expenseHeroGradient))
                                 .padding(horizontal = 18.dp, vertical = 20.dp)
                         ) {
                             Row(
@@ -2383,8 +2366,6 @@ fun AuthenticatedLedgerShell(
                             ) {
                                 SettingsScreen(
                                     userDisplayName = userDisplayName,
-                                    selectedThemePreset = selectedThemePreset,
-                                    onSelectThemePreset = onSelectThemePreset,
                                     isWhatsAppAssistantEnabled = isWhatsAppAssistantEnabled,
                                     onToggleWhatsAppAssistant = { enabled ->
                                         isWhatsAppAssistantEnabled = enabled

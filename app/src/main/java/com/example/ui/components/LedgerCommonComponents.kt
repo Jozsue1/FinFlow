@@ -157,8 +157,11 @@ import com.example.data.model.PointOfSale
 import com.example.data.model.TransactionType
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.AmberPendingContainer
+import com.example.ui.theme.InflowEmerald
+import com.example.ui.theme.InflowEmeraldContainer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OnAmberPendingContainer
+import com.example.ui.theme.OnInflowEmeraldContainer
 import com.example.ui.theme.OnOutflowSlateContainer
 import com.example.ui.theme.OutflowCopper
 import com.example.ui.theme.OutflowSlate
@@ -691,7 +694,7 @@ fun YearWeekSectionHeader(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = InflowEmerald
                             )
                         }
                         TransactionType.EXPENSE -> {
@@ -717,7 +720,7 @@ fun YearWeekSectionHeader(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = if (net >= 0) MaterialTheme.colorScheme.primary else OutflowCopper
+                                color = if (net >= 0) InflowEmerald else OutflowCopper
                             )
                         }
                     }
@@ -812,7 +815,7 @@ fun DayOfWeekSectionHeader(
                             style = MaterialTheme.typography.labelLarge,
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = InflowEmerald
                         )
                     }
                     TransactionType.EXPENSE -> {
@@ -955,7 +958,7 @@ fun ExpandableWeekLedgerCard(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = InflowEmerald
                             )
                         } else {
                             Text(
@@ -1062,7 +1065,7 @@ fun ExpandableWeekLedgerCard(
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                color = MaterialTheme.colorScheme.primary
+                                                color = InflowEmerald
                                             )
                                         } else {
                                             val dayTotal = dayGroup.totalExpense + dayGroup.totalPendingExpense
@@ -1342,7 +1345,7 @@ fun TransactionCard(
                     .background(
                         when {
                             isPending -> AmberPendingContainer
-                            isIncome -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                            isIncome -> InflowEmeraldContainer
                             else -> OutflowSlateContainer
                         }
                     ),
@@ -1357,7 +1360,7 @@ fun TransactionCard(
                 }
                 val tint = when {
                     isPending -> OnAmberPendingContainer
-                    isIncome -> MaterialTheme.colorScheme.onPrimaryContainer
+                    isIncome -> OnInflowEmeraldContainer
                     else -> OnOutflowSlateContainer
                 }
                 Icon(
@@ -1414,7 +1417,7 @@ fun TransactionCard(
                     shape = RoundedCornerShape(4.dp),
                     color = when {
                         isPending -> AmberPendingContainer
-                        isIncome -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        isIncome -> InflowEmeraldContainer
                         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                     }
                 ) {
@@ -1426,7 +1429,7 @@ fun TransactionCard(
                         softWrap = false,
                         color = when {
                             isPending -> OnAmberPendingContainer
-                            isIncome -> MaterialTheme.colorScheme.onPrimaryContainer
+                            isIncome -> OnInflowEmeraldContainer
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -1462,7 +1465,7 @@ fun TransactionCard(
                 softWrap = false,
                 color = when {
                     isPending -> AmberPending
-                    isIncome -> MaterialTheme.colorScheme.primary
+                    isIncome -> InflowEmerald
                     else -> OutflowSlate
                 }
             )
@@ -3087,7 +3090,7 @@ fun TransactionDetailEditDialog(
                             if (liveDeducted > 0.0) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                    color = OutflowSlateContainer,
                                     modifier = Modifier.height(48.dp)
                                 ) {
                                     Row(
@@ -3100,7 +3103,7 @@ fun TransactionDetailEditDialog(
                                             style = MaterialTheme.typography.labelMedium,
                                             fontFamily = JetBrainsMonoFamily,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.error
+                                            color = OutflowCopper
                                         )
                                     }
                                 }
@@ -3110,7 +3113,7 @@ fun TransactionDetailEditDialog(
                         // Legacy non-Colonia deduction chip (e.g. from older records)
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
+                            color = OutflowSlateContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -3123,14 +3126,14 @@ fun TransactionDetailEditDialog(
                                 Text(
                                     text = linkedExpenseReason.ifBlank { "Descuento" },
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                    color = OnOutflowSlateContainer
                                 )
                                 Text(
                                     text = "-$${LedgerViewModel.formatAmount(liveDeducted)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error
+                                    color = OutflowCopper
                                 )
                             }
                         }
@@ -3758,7 +3761,7 @@ fun TransactionDetailEditDialog(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isIncome) MaterialTheme.colorScheme.primary else OutflowSlate
+                                        color = if (isIncome) InflowEmerald else OutflowSlate
                                     ) {
                                         Text(
                                             text = if (isIncome) "INGRESO" else "GASTO",

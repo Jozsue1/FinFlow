@@ -271,7 +271,7 @@ private fun IncomeWeeklyDashboardCard(
                         Text(
                             text = "Ingreso Neto Semanal",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.82f)
+                            color = Color(0xFFCBD5E1)
                         )
                         Text(
                             text = "$${LedgerViewModel.formatAmount(data.currentWeekIncome)}",
@@ -310,7 +310,7 @@ private fun IncomeWeeklyDashboardCard(
                             Text(
                                 text = "Venta Bruta",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.78f)
+                                color = Color(0xFFCBD5E1)
                             )
                             Text(
                                 text = "$${LedgerViewModel.formatAmount(data.currentWeekGrossPosSales)}",
@@ -331,14 +331,14 @@ private fun IncomeWeeklyDashboardCard(
                             Text(
                                 text = "Deducciones de Puntos",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFFECACA)
+                                color = Color(0xFFCBD5E1)
                             )
                             Text(
                                 text = "-$${LedgerViewModel.formatAmount(data.currentWeekPosDeductions)}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFFCA5A5)
+                                color = Color(0xFFE3A174)
                             )
                         }
                     }

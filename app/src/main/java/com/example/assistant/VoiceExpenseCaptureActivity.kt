@@ -115,7 +115,6 @@ import com.example.ui.components.formatQuantityMax2Decimals
 import com.example.ui.components.roundQuantity2Decimals
 import com.example.ui.components.translateUnitToSpanish
 import com.example.ui.theme.AmberPending
-import com.example.ui.theme.FinFlowThemePreferenceStore
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.components.KeyboardDismissOnBackHandler
 import com.example.ui.theme.MyApplicationTheme
@@ -170,8 +169,7 @@ class VoiceExpenseCaptureActivity : ComponentActivity() {
         presetTextState = extractPresetText(intent)
 
         setContent {
-            val themePreset = remember { FinFlowThemePreferenceStore.loadThemePreset(this@VoiceExpenseCaptureActivity) }
-            MyApplicationTheme(themePreset = themePreset) {
+            MyApplicationTheme {
                 HandsFreeVoiceExpenseScreen(
                     initialPresetText = presetTextState,
                     launchCounter = launchTriggerCounter,

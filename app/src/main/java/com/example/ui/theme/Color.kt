@@ -51,6 +51,19 @@ val OnAmberPendingContainer: Color
     @Composable
     get() = if (isDarkThemeActive) Color(0xFFFDE68A) else Color(0xFF78350F)
 
+// Unified Inflow / Positive semantic tokens (refined emerald)
+val InflowEmerald: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF059669)
+
+val InflowEmeraldContainer: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFF0F2E25) else Color(0xFFE7F5EF)
+
+val OnInflowEmeraldContainer: Color
+    @Composable
+    get() = if (isDarkThemeActive) Color(0xFF6EE7B7) else Color(0xFF065F46)
+
 // Unified Outflow / Expense semantic tokens (calm architectural slate-indigo & warm copper)
 val OutflowSlate: Color
     @Composable

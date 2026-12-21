@@ -668,14 +668,14 @@ private fun ExecutiveFinancialPulseHero(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFFF87171).copy(alpha = 0.24f),
+                                color = Color(0xFFE3A174).copy(alpha = 0.22f),
                                 modifier = Modifier.size(30.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
                                         contentDescription = null,
-                                        tint = Color(0xFFFCA5A5),
+                                        tint = Color(0xFFE3A174),
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }

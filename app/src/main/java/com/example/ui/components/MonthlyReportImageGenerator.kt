@@ -131,24 +131,55 @@ object MonthlyReportImageGenerator {
     )
 
     private fun resolvePalette(themePreset: FinFlowThemePreset): ReportThemePalette {
-        return when (themePreset) {
-            FinFlowThemePreset.EMERALD_CLARITY -> ReportThemePalette(
+        return if (themePreset.isDark) {
+            ReportThemePalette(
                 bgGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#EEF2F6"),
-                    android.graphics.Color.parseColor("#F8FAFC"),
-                    android.graphics.Color.parseColor("#ECFDF5")
+                    android.graphics.Color.parseColor("#0B1120"),
+                    android.graphics.Color.parseColor("#111827"),
+                    android.graphics.Color.parseColor("#0B1120")
                 ),
                 headerGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#062319"),
-                    android.graphics.Color.parseColor("#0B3B2B"),
-                    android.graphics.Color.parseColor("#047857")
+                    android.graphics.Color.parseColor("#0B1120"),
+                    android.graphics.Color.parseColor("#162235"),
+                    android.graphics.Color.parseColor("#24344D")
                 ),
-                headerSubtitleColor = android.graphics.Color.parseColor("#D1FAE5"),
-                badgeBgColor = android.graphics.Color.argb(52, 255, 255, 255),
+                headerSubtitleColor = android.graphics.Color.parseColor("#CBD5E1"),
+                badgeBgColor = android.graphics.Color.argb(46, 255, 255, 255),
+                badgeTextColor = android.graphics.Color.parseColor("#E3A174"),
+                cardBgColor = android.graphics.Color.parseColor("#131C2E"),
+                cardAltRowColor = android.graphics.Color.parseColor("#182338"),
+                tableHeaderBgColor = android.graphics.Color.parseColor("#1E293B"),
+                cardBorderColor = android.graphics.Color.parseColor("#26354A"),
+                innerBoxBgColor = android.graphics.Color.parseColor("#0F172A"),
+                trackBgColor = android.graphics.Color.parseColor("#233044"),
+                primaryTextColor = android.graphics.Color.parseColor("#F1F5F9"),
+                secondaryTextColor = android.graphics.Color.parseColor("#CBD5E1"),
+                mutedTextColor = android.graphics.Color.parseColor("#94A3B8"),
+                incomeAccentHex = "#34D399",
+                expenseAccentHex = "#E3A174",
+                netPositiveHex = "#38BDF8",
+                netNegativeHex = "#E3A174",
+                planAccentHex = "#9FB4CE",
+                pendingAccentHex = "#FBBF24"
+            )
+        } else {
+            ReportThemePalette(
+                bgGradientColors = intArrayOf(
+                    android.graphics.Color.parseColor("#F4F6F8"),
+                    android.graphics.Color.parseColor("#F8FAFC"),
+                    android.graphics.Color.parseColor("#EDF2F7")
+                ),
+                headerGradientColors = intArrayOf(
+                    android.graphics.Color.parseColor("#0F172A"),
+                    android.graphics.Color.parseColor("#1E293B"),
+                    android.graphics.Color.parseColor("#334155")
+                ),
+                headerSubtitleColor = android.graphics.Color.parseColor("#CBD5E1"),
+                badgeBgColor = android.graphics.Color.argb(48, 255, 255, 255),
                 badgeTextColor = android.graphics.Color.parseColor("#FDE68A"),
                 cardBgColor = android.graphics.Color.parseColor("#FFFFFF"),
                 cardAltRowColor = android.graphics.Color.parseColor("#F8FAFC"),
-                tableHeaderBgColor = android.graphics.Color.parseColor("#F1F5F9"),
+                tableHeaderBgColor = android.graphics.Color.parseColor("#EDF2F7"),
                 cardBorderColor = android.graphics.Color.parseColor("#CBD5E1"),
                 innerBoxBgColor = android.graphics.Color.parseColor("#F8FAFC"),
                 trackBgColor = android.graphics.Color.parseColor("#E2E8F0"),
@@ -156,166 +187,11 @@ object MonthlyReportImageGenerator {
                 secondaryTextColor = android.graphics.Color.parseColor("#334155"),
                 mutedTextColor = android.graphics.Color.parseColor("#64748B"),
                 incomeAccentHex = "#059669",
-                expenseAccentHex = "#DC2626",
+                expenseAccentHex = "#B45E3B",
                 netPositiveHex = "#0284C7",
-                netNegativeHex = "#E11D48",
-                planAccentHex = "#D97706",
+                netNegativeHex = "#B45E3B",
+                planAccentHex = "#334155",
                 pendingAccentHex = "#D97706"
-            )
-
-            FinFlowThemePreset.TERRACOTTA_WARM -> ReportThemePalette(
-                bgGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#FDF7F0"),
-                    android.graphics.Color.parseColor("#FAF0E4"),
-                    android.graphics.Color.parseColor("#F5EBE0")
-                ),
-                headerGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#431407"),
-                    android.graphics.Color.parseColor("#7C2D12"),
-                    android.graphics.Color.parseColor("#B45309")
-                ),
-                headerSubtitleColor = android.graphics.Color.parseColor("#FFEDD5"),
-                badgeBgColor = android.graphics.Color.argb(55, 255, 255, 255),
-                badgeTextColor = android.graphics.Color.parseColor("#FEF08A"),
-                cardBgColor = android.graphics.Color.parseColor("#FFFDF9"),
-                cardAltRowColor = android.graphics.Color.parseColor("#FAF3EB"),
-                tableHeaderBgColor = android.graphics.Color.parseColor("#F3E7DA"),
-                cardBorderColor = android.graphics.Color.parseColor("#D6C3B3"),
-                innerBoxBgColor = android.graphics.Color.parseColor("#F5EBE0"),
-                trackBgColor = android.graphics.Color.parseColor("#E7D8C9"),
-                primaryTextColor = android.graphics.Color.parseColor("#271710"),
-                secondaryTextColor = android.graphics.Color.parseColor("#573D2E"),
-                mutedTextColor = android.graphics.Color.parseColor("#785E4D"),
-                incomeAccentHex = "#15803D",
-                expenseAccentHex = "#B91C1C",
-                netPositiveHex = "#9A3412",
-                netNegativeHex = "#BE123C",
-                planAccentHex = "#D97706",
-                pendingAccentHex = "#D97706"
-            )
-
-            FinFlowThemePreset.MIDNIGHT_SAPPHIRE -> ReportThemePalette(
-                bgGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#0B1017"),
-                    android.graphics.Color.parseColor("#111823"),
-                    android.graphics.Color.parseColor("#0B1017")
-                ),
-                headerGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#121B27"),
-                    android.graphics.Color.parseColor("#172433"),
-                    android.graphics.Color.parseColor("#1E3348")
-                ),
-                headerSubtitleColor = android.graphics.Color.parseColor("#C7EBE0"),
-                badgeBgColor = android.graphics.Color.argb(48, 255, 255, 255),
-                badgeTextColor = android.graphics.Color.parseColor("#67B7A4"),
-                cardBgColor = android.graphics.Color.parseColor("#151D29"),
-                cardAltRowColor = android.graphics.Color.parseColor("#1A2433"),
-                tableHeaderBgColor = android.graphics.Color.parseColor("#1E2A3B"),
-                cardBorderColor = android.graphics.Color.parseColor("#26354A"),
-                innerBoxBgColor = android.graphics.Color.parseColor("#0F151E"),
-                trackBgColor = android.graphics.Color.parseColor("#233044"),
-                primaryTextColor = android.graphics.Color.parseColor("#F1F5F9"),
-                secondaryTextColor = android.graphics.Color.parseColor("#CBD5E1"),
-                mutedTextColor = android.graphics.Color.parseColor("#94A3B8"),
-                incomeAccentHex = "#34D399",
-                expenseAccentHex = "#F87171",
-                netPositiveHex = "#60A5FA",
-                netNegativeHex = "#F87171",
-                planAccentHex = "#FBBF24",
-                pendingAccentHex = "#FBBF24"
-            )
-
-            FinFlowThemePreset.NORDIC_INDIGO -> ReportThemePalette(
-                bgGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#F1F5FB"),
-                    android.graphics.Color.parseColor("#F7F9FC"),
-                    android.graphics.Color.parseColor("#EEF2FF")
-                ),
-                headerGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#111D3B"),
-                    android.graphics.Color.parseColor("#1E3A8A"),
-                    android.graphics.Color.parseColor("#0284C7")
-                ),
-                headerSubtitleColor = android.graphics.Color.parseColor("#DBEAFE"),
-                badgeBgColor = android.graphics.Color.argb(52, 255, 255, 255),
-                badgeTextColor = android.graphics.Color.parseColor("#BAE6FD"),
-                cardBgColor = android.graphics.Color.parseColor("#FFFFFF"),
-                cardAltRowColor = android.graphics.Color.parseColor("#F8FAFC"),
-                tableHeaderBgColor = android.graphics.Color.parseColor("#EEF2FF"),
-                cardBorderColor = android.graphics.Color.parseColor("#CBD5E1"),
-                innerBoxBgColor = android.graphics.Color.parseColor("#F1F5FB"),
-                trackBgColor = android.graphics.Color.parseColor("#E2E8F0"),
-                primaryTextColor = android.graphics.Color.parseColor("#0F172A"),
-                secondaryTextColor = android.graphics.Color.parseColor("#334155"),
-                mutedTextColor = android.graphics.Color.parseColor("#64748B"),
-                incomeAccentHex = "#059669",
-                expenseAccentHex = "#DC2626",
-                netPositiveHex = "#1D4ED8",
-                netNegativeHex = "#E11D48",
-                planAccentHex = "#0369A1",
-                pendingAccentHex = "#D97706"
-            )
-
-            FinFlowThemePreset.OBSIDIAN_GOLD -> ReportThemePalette(
-                bgGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#101012"),
-                    android.graphics.Color.parseColor("#16161A"),
-                    android.graphics.Color.parseColor("#101012")
-                ),
-                headerGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#1A1917"),
-                    android.graphics.Color.parseColor("#26231F"),
-                    android.graphics.Color.parseColor("#332E27")
-                ),
-                headerSubtitleColor = android.graphics.Color.parseColor("#F2E6D4"),
-                badgeBgColor = android.graphics.Color.argb(48, 255, 255, 255),
-                badgeTextColor = android.graphics.Color.parseColor("#E5C185"),
-                cardBgColor = android.graphics.Color.parseColor("#1B1B1F"),
-                cardAltRowColor = android.graphics.Color.parseColor("#212126"),
-                tableHeaderBgColor = android.graphics.Color.parseColor("#26252B"),
-                cardBorderColor = android.graphics.Color.parseColor("#323138"),
-                innerBoxBgColor = android.graphics.Color.parseColor("#131316"),
-                trackBgColor = android.graphics.Color.parseColor("#2C2B32"),
-                primaryTextColor = android.graphics.Color.parseColor("#F5F2EB"),
-                secondaryTextColor = android.graphics.Color.parseColor("#D4CFC7"),
-                mutedTextColor = android.graphics.Color.parseColor("#A39E96"),
-                incomeAccentHex = "#4ADE80",
-                expenseAccentHex = "#F87171",
-                netPositiveHex = "#E5C185",
-                netNegativeHex = "#F87171",
-                planAccentHex = "#E5C185",
-                pendingAccentHex = "#FBBF24"
-            )
-
-            FinFlowThemePreset.ROYAL_AMETHYST -> ReportThemePalette(
-                bgGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#0B0F19"),
-                    android.graphics.Color.parseColor("#111726"),
-                    android.graphics.Color.parseColor("#0B0F19")
-                ),
-                headerGradientColors = intArrayOf(
-                    android.graphics.Color.parseColor("#0F172A"),
-                    android.graphics.Color.parseColor("#1E293B"),
-                    android.graphics.Color.parseColor("#312E81")
-                ),
-                headerSubtitleColor = android.graphics.Color.parseColor("#E0E7FF"),
-                badgeBgColor = android.graphics.Color.argb(48, 255, 255, 255),
-                badgeTextColor = android.graphics.Color.parseColor("#A5B4FC"),
-                cardBgColor = android.graphics.Color.parseColor("#161D2F"),
-                cardAltRowColor = android.graphics.Color.parseColor("#1B243A"),
-                tableHeaderBgColor = android.graphics.Color.parseColor("#202B44"),
-                cardBorderColor = android.graphics.Color.parseColor("#2B3856"),
-                innerBoxBgColor = android.graphics.Color.parseColor("#0E1320"),
-                trackBgColor = android.graphics.Color.parseColor("#25304A"),
-                primaryTextColor = android.graphics.Color.parseColor("#F8FAFC"),
-                secondaryTextColor = android.graphics.Color.parseColor("#CBD5E1"),
-                mutedTextColor = android.graphics.Color.parseColor("#94A3B8"),
-                incomeAccentHex = "#34D399",
-                expenseAccentHex = "#FB7185",
-                netPositiveHex = "#818CF8",
-                netNegativeHex = "#FB7185",
-                planAccentHex = "#38BDF8",
-                pendingAccentHex = "#FBBF24"
             )
         }
     }
@@ -326,7 +202,7 @@ object MonthlyReportImageGenerator {
      */
     fun renderExecutiveMonthlyReportBitmap(
         payload: ReportPayload,
-        themePreset: FinFlowThemePreset = FinFlowThemePreset.EMERALD_CLARITY
+        themePreset: FinFlowThemePreset = FinFlowThemePreset.EXECUTIVE_SLATE
     ): Bitmap {
         val width = 2400
         val padX = 88f
@@ -1180,7 +1056,7 @@ object MonthlyReportImageGenerator {
         labelPaint.color = palette.mutedTextColor
         labelPaint.textAlign = Paint.Align.CENTER
         canvas.drawText(
-            "Reporte Ejecutivo Mensual Ultra HD (2400px)  •  Tema: ${themePreset.title}  •  ${payload.monthName} ${payload.year}",
+            "Reporte Ejecutivo Mensual Ultra HD (2400px)  •  ${payload.monthName} ${payload.year}",
             width / 2f,
             totalHeight - 48f,
             labelPaint
