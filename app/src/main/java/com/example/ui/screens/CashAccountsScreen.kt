@@ -91,8 +91,11 @@ import com.example.ui.components.CenteredSelectionPopupDialog
 import com.example.ui.components.KeyboardDismissOnBackHandler
 import com.example.ui.components.PopupSelectorOption
 import com.example.ui.components.SafeFormAlertDialog
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.SafeModalDialog
 import com.example.ui.components.formatShortDate
+import com.example.ui.components.liquidGlassButtonColors
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.OnOutflowSlateContainer
@@ -276,11 +279,19 @@ fun CashAccountsScreen(
                         onReturnQuickLoan(loan)
                         loanPendingReturnConfirmation = null
                     },
-                    colors = ButtonDefaults.buttonColors(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = liquidGlassButtonColors(
                         containerColor = Color(0xFF10B981),
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("confirm_return_quick_loan_button")
+                    modifier = Modifier
+                        .liquidGlassIfEnabled(
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = Color(0xFF10B981),
+                            variant = LiquidGlassVariant.PRIMARY,
+                            elevation = 6.dp
+                        )
+                        .testTag("confirm_return_quick_loan_button")
                 ) {
                     Text("Sí, devolver dinero", fontWeight = FontWeight.Bold)
                 }
@@ -638,9 +649,16 @@ fun CashAccountsScreen(
                         )
                         FilledTonalButton(
                             onClick = { showManualMovementDialog = true },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("add_manual_movement_button")
+                            modifier = Modifier
+                                .liquidGlassIfEnabled(
+                                    shape = RoundedCornerShape(12.dp),
+                                    tintColor = MaterialTheme.colorScheme.primary,
+                                    variant = LiquidGlassVariant.FROSTED,
+                                    elevation = 4.dp
+                                )
+                                .testTag("add_manual_movement_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,

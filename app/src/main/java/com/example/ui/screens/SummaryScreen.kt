@@ -59,8 +59,11 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.PayrollRecord
 import com.example.data.model.TransactionType
+import com.example.ui.components.LiquidGlassVariant
+import com.example.ui.components.LocalLiquidGlassButtonsEnabled
 import com.example.ui.components.MonthlyReportPdfDialog
 import com.example.ui.components.MonthlyReportPdfGenerator
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.screens.summary.ActiveSummaryFiltersBar
 import com.example.ui.screens.summary.SummaryAnalyticsEngine
 import com.example.ui.screens.summary.SummaryBalanceView
@@ -324,15 +327,16 @@ fun SummaryScreen(
                     ) {
                         // Compact Filter Button (all filters hidden inside sheet)
                         val activeFilterCount = filters.activeExtraFiltersCount
+                        val isGlassOn = LocalLiquidGlassButtonsEnabled.current
                         Box {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (activeFilterCount > 0) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isGlassOn) 0.78f else 1f)
                                 } else {
-                                    MaterialTheme.colorScheme.surface
+                                    MaterialTheme.colorScheme.surface.copy(alpha = if (isGlassOn) 0.72f else 1f)
                                 },
-                                border = BorderStroke(
+                                border = if (isGlassOn) null else BorderStroke(
                                     width = 1.dp,
                                     color = if (activeFilterCount > 0) {
                                         MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
@@ -342,6 +346,12 @@ fun SummaryScreen(
                                 ),
                                 modifier = Modifier
                                     .height(48.dp)
+                                    .liquidGlassIfEnabled(
+                                        shape = RoundedCornerShape(14.dp),
+                                        tintColor = MaterialTheme.colorScheme.primary,
+                                        variant = if (activeFilterCount > 0) LiquidGlassVariant.TINTED_PILL else LiquidGlassVariant.FROSTED,
+                                        elevation = 5.dp
+                                    )
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { showFilterSheet = true }
                                     .testTag("summary_open_filters_button")
@@ -397,9 +407,16 @@ fun SummaryScreen(
                         // Compact PDF Report Button (48.dp minimum touch target)
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.size(48.dp)
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isGlassOn) 0.72f else 1f),
+                            border = if (isGlassOn) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .liquidGlassIfEnabled(
+                                    shape = RoundedCornerShape(14.dp),
+                                    tintColor = MaterialTheme.colorScheme.primary,
+                                    variant = LiquidGlassVariant.FROSTED,
+                                    elevation = 5.dp
+                                )
                         ) {
                             IconButton(
                                 onClick = { showMonthlyReportPdfDialog = true },
@@ -474,14 +491,15 @@ fun SummaryScreen(
                             SummaryDashboardTab.EXPENSES -> Icons.Default.TrendingDown
                             SummaryDashboardTab.BALANCE -> Icons.Default.AccountBalance
                         }
+                        val isGlassTab = LocalLiquidGlassButtonsEnabled.current
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
+                                MaterialTheme.colorScheme.primary.copy(alpha = if (isGlassTab) 0.78f else 1f)
                             } else {
-                                MaterialTheme.colorScheme.surface
+                                MaterialTheme.colorScheme.surface.copy(alpha = if (isGlassTab) 0.72f else 1f)
                             },
-                            border = BorderStroke(
+                            border = if (isGlassTab && isSelected) null else BorderStroke(
                                 width = 1.dp,
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.primary
@@ -491,6 +509,23 @@ fun SummaryScreen(
                             ),
                             modifier = Modifier
                                 .height(48.dp)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.liquidGlassIfEnabled(
+                                            shape = RoundedCornerShape(14.dp),
+                                            tintColor = MaterialTheme.colorScheme.primary,
+                                            variant = LiquidGlassVariant.PRIMARY,
+                                            elevation = 6.dp
+                                        )
+                                    } else {
+                                        Modifier.liquidGlassIfEnabled(
+                                            shape = RoundedCornerShape(14.dp),
+                                            tintColor = MaterialTheme.colorScheme.primary,
+                                            variant = LiquidGlassVariant.FROSTED,
+                                            elevation = 2.dp
+                                        )
+                                    }
+                                )
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { activeTabName = tab.name }
                                 .testTag(tab.testTag)

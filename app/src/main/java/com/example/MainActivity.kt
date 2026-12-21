@@ -167,6 +167,7 @@ import androidx.compose.runtime.collectAsState
 import com.example.ui.components.AppOperationalPreferences
 import com.example.ui.components.ConfirmDeleteTransactionDialog
 import com.example.ui.components.GlobalSuccessBurstOverlay
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.LocalLiquidGlassButtonsEnabled
 import com.example.ui.components.LocalLongPressSuccessBurstEnabled
 import com.example.ui.components.liquidGlassIfEnabled
@@ -1609,6 +1610,12 @@ fun AuthenticatedLedgerShell(
                     LedgerTab.PAYMENT_PLAN -> "Agregar Plan de Pago"
                     else -> ""
                 }
+                val fabBaseColor = if (currentTab == LedgerTab.EXPENSES) {
+                    OutflowCopper
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+                val isLiquidGlassActive = LocalLiquidGlassButtonsEnabled.current
                 ExtendedFloatingActionButton(
                     onClick = {
                         when (currentTab) {
@@ -1630,17 +1637,14 @@ fun AuthenticatedLedgerShell(
                             fontWeight = FontWeight.Bold
                         )
                     },
-                    containerColor = if (currentTab == LedgerTab.EXPENSES) {
-                        OutflowCopper
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
+                    containerColor = fabBaseColor.copy(alpha = if (isLiquidGlassActive) 0.78f else 1f),
                     contentColor = Color.White,
                     modifier = Modifier
                         .liquidGlassIfEnabled(
                             shape = RoundedCornerShape(16.dp),
-                            tintColor = if (currentTab == LedgerTab.EXPENSES) OutflowCopper else MaterialTheme.colorScheme.primary,
-                            elevation = 8.dp
+                            tintColor = fabBaseColor,
+                            variant = LiquidGlassVariant.PRIMARY,
+                            elevation = 10.dp
                         )
                         .testTag("fab_add_entry")
                 )
@@ -1754,11 +1758,17 @@ fun AuthenticatedLedgerShell(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(13.dp),
-                                    color = primaryColor.copy(alpha = 0.15f),
-                                    border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.32f)),
+                                    color = primaryColor.copy(alpha = if (LocalLiquidGlassButtonsEnabled.current) 0.22f else 0.15f),
+                                    border = if (LocalLiquidGlassButtonsEnabled.current) null else BorderStroke(1.dp, primaryColor.copy(alpha = 0.32f)),
                                     modifier = Modifier
                                         .padding(top = 11.dp)
                                         .size(width = 50.dp, height = 30.dp)
+                                        .liquidGlassIfEnabled(
+                                            shape = RoundedCornerShape(13.dp),
+                                            tintColor = primaryColor,
+                                            variant = LiquidGlassVariant.TINTED_PILL,
+                                            elevation = 4.dp
+                                        )
                                 ) {}
                             }
 

@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import com.example.LedgerTab
 import com.example.data.model.EmployeeRecord
 import com.example.data.model.ProductionPreset
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.viewmodel.LedgerDashboardData
@@ -620,7 +621,8 @@ private fun ExecutiveFinancialPulseHero(
                             .liquidGlassIfEnabled(
                                 shape = RoundedCornerShape(16.dp),
                                 tintColor = Color(0xFF10B981),
-                                elevation = 4.dp
+                                variant = LiquidGlassVariant.TINTED_PILL,
+                                elevation = 5.dp
                             )
                     ) {
                         Row(
@@ -671,7 +673,8 @@ private fun ExecutiveFinancialPulseHero(
                             .liquidGlassIfEnabled(
                                 shape = RoundedCornerShape(16.dp),
                                 tintColor = Color(0xFFB45E3B),
-                                elevation = 4.dp
+                                variant = LiquidGlassVariant.TINTED_PILL,
+                                elevation = 5.dp
                             )
                     ) {
                         Row(

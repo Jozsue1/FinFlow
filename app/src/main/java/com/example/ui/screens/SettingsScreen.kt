@@ -117,9 +117,13 @@ import com.example.ui.components.ProductionFireTimerManager
 import com.example.ui.components.ProductionTableFontOption
 import com.example.ui.components.StopwatchAppearanceConfig
 import com.example.ui.components.StopwatchColorPreset
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.VoiceExpenseSettingsCard
+import com.example.ui.components.liquidGlassButtonColors
 import com.example.ui.components.liquidGlassIfEnabled
+import com.example.ui.components.liquidGlassOutlinedButtonColors
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.OutflowCopper
 import com.example.ui.viewmodel.LedgerViewModel
 import kotlin.math.roundToInt
 
@@ -591,26 +595,190 @@ private fun VisualEffectsConfigurationCard(
                 )
             }
 
-            // Live Interactive Preview Button
-            Button(
-                onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
-                shape = RoundedCornerShape(14.dp),
+            // Flagship Optical Liquid Glass Preview Stage
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .liquidGlassIfEnabled(
-                        shape = RoundedCornerShape(14.dp),
-                        tintColor = MaterialTheme.colorScheme.primary,
-                        elevation = 6.dp
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF0B1120),
+                                Color(0xFF1E293B),
+                                Color(0xFF0F172A)
+                            )
+                        )
                     )
-                    .testTag("preview_liquid_glass_button")
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .padding(14.dp)
             ) {
-                Text(
-                    text = if (liquidGlassEnabled) "Liquid Glass activo (toca para probar)" else "Vista previa estilo clásico (toca para activar)",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                // Subtle ambient light orbs behind buttons so optical glass refraction & Fresnel rims shine
+                Box(
+                    modifier = Modifier
+                        .size(86.dp)
+                        .align(Alignment.TopStart)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF38BDF8).copy(alpha = 0.30f),
+                                    Color.Transparent
+                                )
+                            ),
+                            shape = CircleShape
+                        )
                 )
+                Box(
+                    modifier = Modifier
+                        .size(96.dp)
+                        .align(Alignment.BottomEnd)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF10B981).copy(alpha = 0.26f),
+                                    Color.Transparent
+                                )
+                            ),
+                            shape = CircleShape
+                        )
+                )
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (liquidGlassEnabled) "ÓPTICA LIQUID GLASS ACTIVA" else "ESTILO SÓLIDO CLÁSICO",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (liquidGlassEnabled) Color(0xFF7DD3FC) else Color(0xFF94A3B8)
+                        )
+                        Text(
+                            text = "Toca para alternar",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.58f)
+                        )
+                    }
+
+                    Button(
+                        onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = liquidGlassButtonColors(
+                            containerColor = Color(0xFF2563EB),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .liquidGlassIfEnabled(
+                                shape = RoundedCornerShape(16.dp),
+                                tintColor = Color(0xFF38BDF8),
+                                variant = LiquidGlassVariant.PRIMARY,
+                                elevation = 8.dp
+                            )
+                            .testTag("preview_liquid_glass_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (liquidGlassEnabled) "Botón Primario Liquid Glass" else "Activar Liquid Glass Global",
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF10B981).copy(alpha = if (liquidGlassEnabled) 0.72f else 1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .liquidGlassIfEnabled(
+                                    shape = RoundedCornerShape(14.dp),
+                                    tintColor = Color(0xFF34D399),
+                                    variant = LiquidGlassVariant.PRIMARY,
+                                    elevation = 6.dp
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Pagado",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = OutflowCopper.copy(alpha = if (liquidGlassEnabled) 0.76f else 1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .liquidGlassIfEnabled(
+                                    shape = RoundedCornerShape(14.dp),
+                                    tintColor = Color(0xFFD98A6C),
+                                    variant = LiquidGlassVariant.PRIMARY,
+                                    elevation = 6.dp
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Gasto",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { onToggleLiquidGlass(!liquidGlassEnabled) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (liquidGlassEnabled) Color.White.copy(alpha = 0.14f) else Color(0xFF334155),
+                            border = if (liquidGlassEnabled) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .liquidGlassIfEnabled(
+                                    shape = RoundedCornerShape(14.dp),
+                                    tintColor = Color(0xFF94A3B8),
+                                    variant = LiquidGlassVariant.FROSTED,
+                                    elevation = 4.dp
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Cristal",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
@@ -654,13 +822,18 @@ private fun VisualEffectsConfigurationCard(
                     onPreviewBurst()
                 },
                 shape = RoundedCornerShape(14.dp),
+                colors = liquidGlassOutlinedButtonColors(
+                    contentColor = Color(0xFF059669),
+                    tintColor = Color(0xFF10B981)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
                     .liquidGlassIfEnabled(
                         shape = RoundedCornerShape(14.dp),
                         tintColor = Color(0xFF10B981),
-                        elevation = 3.dp
+                        variant = LiquidGlassVariant.FROSTED,
+                        elevation = 4.dp
                     )
                     .testTag("preview_success_burst_button")
             ) {

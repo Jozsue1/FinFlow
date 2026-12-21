@@ -206,6 +206,8 @@ import com.example.ui.components.LongPressSuccessBurstController
 import com.example.ui.components.SafeFormAlertDialog
 import com.example.ui.components.dismissSoftKeyboardNow
 import com.example.ui.components.isSoftKeyboardCurrentlyVisible
+import com.example.ui.components.LiquidGlassVariant
+import com.example.ui.components.LocalLiquidGlassButtonsEnabled
 import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.components.WhatsAppOriginBadge
 import com.example.ui.components.cleanWhatsAppMarker
@@ -3886,20 +3888,35 @@ private fun LongPressContributionActionButton(
         else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     }
 
+    val isGlassActive = LocalLiquidGlassButtonsEnabled.current
     Box(
         modifier = modifier
             .scale(buttonScale)
-            .clip(shape)
-            .background(baseBgColor, shape)
             .liquidGlassIfEnabled(
                 shape = shape,
                 tintColor = fillOverlayColor,
-                elevation = 4.dp
+                variant = if (isPressing || showCheckCompleted || isDeliverPaymentStyle) {
+                    LiquidGlassVariant.PRIMARY
+                } else {
+                    LiquidGlassVariant.TINTED_PILL
+                },
+                elevation = if (isPressing) 8.dp else 5.dp
             )
-            .border(
-                width = if (isPressing || showCheckCompleted) 1.5.dp else 1.dp,
-                color = borderColor,
+            .clip(shape)
+            .background(
+                color = if (isGlassActive) baseBgColor.copy(alpha = (baseBgColor.alpha * 0.85f).coerceAtLeast(0.18f)) else baseBgColor,
                 shape = shape
+            )
+            .then(
+                if (isGlassActive && !isPressing && !showCheckCompleted) {
+                    Modifier
+                } else {
+                    Modifier.border(
+                        width = if (isPressing || showCheckCompleted) 1.5.dp else 1.dp,
+                        color = borderColor,
+                        shape = shape
+                    )
+                }
             )
             .pointerInput(label) {
                 awaitEachGesture {
@@ -5803,12 +5820,13 @@ private fun LongPressMarkAsPaidButton(
 
     Box(
         modifier = modifier
-            .clip(shape)
             .liquidGlassIfEnabled(
                 shape = shape,
                 tintColor = if (isOverdueStyle) Color(0xFFA0523E) else Color(0xFF10B981),
-                elevation = 5.dp
+                variant = LiquidGlassVariant.PRIMARY,
+                elevation = 7.dp
             )
+            .clip(shape)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(

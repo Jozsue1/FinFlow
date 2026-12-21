@@ -58,8 +58,11 @@ import com.example.data.model.LedgerTransaction
 import com.example.data.model.PaymentPlan
 import com.example.data.model.TransactionType
 import com.example.ui.components.ExpandableWeekLedgerCard
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.MonthlyIncomeChart
 import com.example.ui.components.groupTransactionsByDayOfWeek
+import com.example.ui.components.liquidGlassButtonColors
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
@@ -386,11 +389,23 @@ fun EmptyLedgerCard(
             Spacer(modifier = Modifier.height(6.dp))
             Button(
                 onClick = onAction,
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(14.dp),
+                colors = liquidGlassButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .liquidGlassIfEnabled(
+                        shape = RoundedCornerShape(14.dp),
+                        tintColor = MaterialTheme.colorScheme.primary,
+                        variant = LiquidGlassVariant.PRIMARY,
+                        elevation = 6.dp
+                    )
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(actionLabel)
+                Text(actionLabel, fontWeight = FontWeight.Bold)
             }
         }
     }

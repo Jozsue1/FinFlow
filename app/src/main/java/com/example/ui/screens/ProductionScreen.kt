@@ -122,8 +122,11 @@ import com.example.ui.components.ProductionTableAppearanceConfig
 import com.example.ui.components.ProductionTableAppearanceDialog
 import com.example.ui.components.ProductionTimerCircularSelectorModal
 import com.example.ui.components.ProductionVariantAiScanCard
+import com.example.ui.components.LiquidGlassVariant
+import com.example.ui.components.LocalLiquidGlassButtonsEnabled
 import com.example.ui.components.ProductionWhatsAppNumberModule
 import com.example.ui.components.SafeModalDialog
+import com.example.ui.components.liquidGlassIfEnabled
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.util.Locale
 import java.util.UUID
@@ -906,6 +909,7 @@ fun ProductionScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isProdGlass = LocalLiquidGlassButtonsEnabled.current
             ExtendedFloatingActionButton(
                 onClick = {
                     val entriesByBatchPoint = activePointColumns.mapNotNull { col ->
@@ -926,9 +930,16 @@ fun ProductionScreen(
                         fontWeight = FontWeight.ExtraBold
                     )
                 },
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (isProdGlass) 0.78f else 1f),
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.testTag("production_load_pending_incomes_fab")
+                modifier = Modifier
+                    .liquidGlassIfEnabled(
+                        shape = RoundedCornerShape(16.dp),
+                        tintColor = MaterialTheme.colorScheme.primary,
+                        variant = LiquidGlassVariant.FROSTED,
+                        elevation = 8.dp
+                    )
+                    .testTag("production_load_pending_incomes_fab")
             )
 
             // Isolated in its own leaf Composable so timer state never recomposes ProductionScreen
@@ -944,11 +955,13 @@ private fun ProductionFireTimerFab(
     modifier: Modifier = Modifier
 ) {
     val isTimerActive = ProductionFireTimerManager.isTimerActive
+    val isGlassOn = LocalLiquidGlassButtonsEnabled.current
     val elapsedStr = if (isTimerActive) {
         ProductionFireTimerManager.formatStopwatchSeconds(ProductionFireTimerManager.elapsedSeconds)
     } else {
         ""
     }
+    val fabTint = if (isTimerActive) Color(0xFFEA580C) else MaterialTheme.colorScheme.primary
     ExtendedFloatingActionButton(
         onClick = { ProductionFireTimerManager.openSelectorModal() },
         icon = {
@@ -964,9 +977,14 @@ private fun ProductionFireTimerFab(
                 fontWeight = FontWeight.ExtraBold
             )
         },
-        containerColor = if (isTimerActive) Color(0xFFEA580C) else MaterialTheme.colorScheme.primary,
+        containerColor = fabTint.copy(alpha = if (isGlassOn) 0.78f else 1f),
         contentColor = if (isTimerActive) Color.White else MaterialTheme.colorScheme.onPrimary,
-        modifier = modifier
+        modifier = modifier.liquidGlassIfEnabled(
+            shape = RoundedCornerShape(16.dp),
+            tintColor = fabTint,
+            variant = LiquidGlassVariant.PRIMARY,
+            elevation = 10.dp
+        )
     )
 }
 
