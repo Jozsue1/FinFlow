@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.model.LedgerTransaction
+import com.example.data.model.SuautoStatementCatalog
 import com.example.data.model.VehicleRecord
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
@@ -102,6 +103,7 @@ fun VehiclesScreen(
     onOpenFuelExpenseForVehicle: (VehicleRecord) -> Unit,
     onOpenPaymentPlanDetail: (String) -> Unit,
     onSelectTransaction: (LedgerTransaction) -> Unit,
+    onSyncSuautoStatement: () -> Unit = {},
     onDetailVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     var selectedVehicleId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -168,7 +170,8 @@ fun VehiclesScreen(
                 onDeleteVehicle = { deletingVehicle = detailVehicle },
                 onAddFuelLoad = { onOpenFuelExpenseForVehicle(detailVehicle) },
                 onOpenPaymentPlan = onOpenPaymentPlanDetail,
-                onSelectFuelTransaction = onSelectTransaction
+                onSelectFuelTransaction = onSelectTransaction,
+                onSyncSuautoStatement = onSyncSuautoStatement
             )
         } else {
             VehiclesGarageList(
@@ -396,15 +399,24 @@ private fun VehicleShowcaseCard(
     val emerald = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
     val copper = if (isDark) Color(0xFFE3A174) else Color(0xFFB45E3B)
 
-    val totalFinanced = matchedPlans.sumOf { it.plan.totalAmount }
-    val totalPaid = matchedPlans.sumOf {
+    val suautoSummary = remember(vehicle, matchedPlans) {
+        if (SuautoStatementCatalog.isSuautoAveoVehicle(vehicle)) {
+            SuautoStatementCatalog.computeLiveSummary(matchedPlans)
+        } else {
+            null
+        }
+    }
+
+    val totalFinanced = suautoSummary?.totalContractCapital ?: matchedPlans.sumOf { it.plan.totalAmount }
+    val totalPaid = suautoSummary?.totalPaidCapital ?: matchedPlans.sumOf {
         val settled = it.isMarkedAsPaid || it.plan.status.equals("PAID", ignoreCase = true)
         if (settled) it.plan.totalAmount else it.paidAmount.coerceAtMost(it.plan.totalAmount)
     }
-    val paidInstallments = matchedPlans.count {
+    val paidInstallments = suautoSummary?.paidInstallmentsCount ?: matchedPlans.count {
         it.isMarkedAsPaid || it.plan.status.equals("PAID", ignoreCase = true) || it.isCompleted
     }
-    val progressFraction = if (totalFinanced > 0.0) {
+    val totalInstallmentsCount = suautoSummary?.totalInstallmentsCount ?: matchedPlans.size
+    val progressFraction = suautoSummary?.progressFraction ?: if (totalFinanced > 0.0) {
         (totalPaid / totalFinanced).toFloat().coerceIn(0f, 1f)
     } else {
         0f
@@ -610,7 +622,7 @@ private fun VehicleShowcaseCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (matchedPlans.isNotEmpty()) "${(progressFraction * 100).toInt()}%" else "--",
+                                    text = if (totalInstallmentsCount > 0) "${(progressFraction * 100).toInt()}%" else "--",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.ExtraBold,
@@ -618,8 +630,8 @@ private fun VehicleShowcaseCard(
                                 )
                             }
                             Text(
-                                text = if (matchedPlans.isNotEmpty()) {
-                                    "$paidInstallments/${matchedPlans.size} cuotas"
+                                text = if (totalInstallmentsCount > 0) {
+                                    "$paidInstallments/$totalInstallmentsCount cuotas"
                                 } else {
                                     "Sin vincular"
                                 },

@@ -36,20 +36,27 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocalGasStation
+import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +78,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.model.LedgerTransaction
+import com.example.data.model.SuautoConceptSummary
+import com.example.data.model.SuautoInstallmentLiveRow
+import com.example.data.model.SuautoStatementCatalog
+import com.example.data.model.SuautoVehicleLiveSummary
 import com.example.data.model.VehicleRecord
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
@@ -100,13 +111,17 @@ fun VehicleDetailDashboard(
     onDeleteVehicle: () -> Unit,
     onAddFuelLoad: () -> Unit,
     onOpenPaymentPlan: (String) -> Unit,
-    onSelectFuelTransaction: (LedgerTransaction) -> Unit
+    onSelectFuelTransaction: (LedgerTransaction) -> Unit,
+    onSyncSuautoStatement: () -> Unit = {}
 ) {
     val isDark = LocalFinFlowThemePreset.current.isDark
     val colorScheme = MaterialTheme.colorScheme
     val emerald = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
     val copper = if (isDark) Color(0xFFE3A174) else Color(0xFFB45E3B)
     val gold = if (isDark) Color(0xFFE5C158) else Color(0xFFD97706)
+    val cobalt = if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    val violet = if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+    val teal = if (isDark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
     val slateTrack = if (isDark) Color(0xFF26354D) else Color(0xFFE2E8F0)
 
     val currencyFormatter = remember {
@@ -131,14 +146,26 @@ fun VehicleDetailDashboard(
             )
     }
 
+    val suautoSummary = remember(vehicle, linkedPlans) {
+        if (SuautoStatementCatalog.isSuautoAveoVehicle(vehicle)) {
+            SuautoStatementCatalog.computeLiveSummary(linkedPlans)
+        } else {
+            null
+        }
+    }
+
+    var inspectedSuautoRow by remember { mutableStateOf<SuautoInstallmentLiveRow?>(null) }
+
     val fuelLoads = remember(vehicle, allExpenses, totalVehicleCount) {
         allExpenses
             .filter { VehicleRecord.matchesFuelTransaction(vehicle, it, totalVehicleCount) }
             .sortedByDescending { it.dateMillis }
     }
 
-    val totalFinanced = remember(linkedPlans) { linkedPlans.sumOf { it.plan.totalAmount } }
-    val totalPaidFinanced = remember(linkedPlans) {
+    val totalFinanced = suautoSummary?.totalContractCapital ?: remember(linkedPlans) {
+        linkedPlans.sumOf { it.plan.totalAmount }
+    }
+    val totalPaidFinanced = suautoSummary?.totalPaidCapital ?: remember(linkedPlans) {
         linkedPlans.sumOf { planUi ->
             val settled = planUi.isMarkedAsPaid || planUi.plan.status.equals("PAID", ignoreCase = true)
             if (settled) {
@@ -148,14 +175,15 @@ fun VehicleDetailDashboard(
             }
         }
     }
-    val remainingFinanced = (totalFinanced - totalPaidFinanced).coerceAtLeast(0.0)
-    val paidCount = remember(linkedPlans) {
+    val remainingFinanced = suautoSummary?.totalRemainingCapital ?: (totalFinanced - totalPaidFinanced).coerceAtLeast(0.0)
+    val paidCount = suautoSummary?.paidInstallmentsCount ?: remember(linkedPlans) {
         linkedPlans.count { it.isMarkedAsPaid || it.plan.status.equals("PAID", ignoreCase = true) || it.isCompleted }
     }
+    val totalInstallmentsCount = suautoSummary?.totalInstallmentsCount ?: linkedPlans.size
     val nextDuePlan = remember(linkedPlans) {
         linkedPlans.firstOrNull { !it.isMarkedAsPaid && !it.plan.status.equals("PAID", ignoreCase = true) }
     }
-    val paymentProgressTarget = if (totalFinanced > 0.0) {
+    val paymentProgressTarget = suautoSummary?.progressFraction ?: if (totalFinanced > 0.0) {
         (totalPaidFinanced / totalFinanced).toFloat().coerceIn(0f, 1f)
     } else {
         0f
@@ -165,6 +193,17 @@ fun VehicleDetailDashboard(
         animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
         label = "vehicle_payment_progress"
     )
+
+    val conceptColorMap = remember(emerald, cobalt, copper, gold, violet, teal) {
+        mapOf(
+            "cuota_auto" to emerald,
+            "seguro_auto" to cobalt,
+            "gastos_adm" to copper,
+            "iva" to gold,
+            "localizador" to violet,
+            "seguro_vida" to teal
+        )
+    }
 
     val totalFuelSpend = remember(fuelLoads) { fuelLoads.sumOf { it.amount } }
     val averageFuelLoad = if (fuelLoads.isNotEmpty()) totalFuelSpend / fuelLoads.size else 0.0
@@ -401,6 +440,22 @@ fun VehicleDetailDashboard(
                                     }
                                 }
                             }
+                            if (suautoSummary != null) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                                ) {
+                                    Text(
+                                        text = suautoSummary.groupIntegranteDv,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
 
                         Text(
@@ -424,8 +479,8 @@ fun VehicleDetailDashboard(
             ) {
                 VehicleKpiTile(
                     label = "AVANCE",
-                    value = "${(animatedPaymentProgress * 100).toInt()}%",
-                    subValue = if (linkedPlans.isNotEmpty()) "$paidCount/${linkedPlans.size} cuotas" else "0 planes",
+                    value = "${String.format(Locale.US, "%.1f", animatedPaymentProgress * 100f)}%",
+                    subValue = if (totalInstallmentsCount > 0) "$paidCount/$totalInstallmentsCount cuotas" else "0 planes",
                     accentColor = emerald,
                     modifier = Modifier.weight(1f)
                 )
@@ -468,7 +523,8 @@ fun VehicleDetailDashboard(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -484,32 +540,75 @@ fun VehicleDetailDashboard(
                                     )
                                 }
                             }
-                            Text(
-                                text = vehicle.financingName.ifBlank { "Financiamiento" }.uppercase(),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.6.sp
-                            )
+                            Column {
+                                Text(
+                                    text = vehicle.financingName.ifBlank { "Financiamiento" }.uppercase(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.6.sp
+                                )
+                                if (suautoSummary != null) {
+                                    Text(
+                                        text = "${suautoSummary.contractPlanName} • ${suautoSummary.vigencia}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
 
-                        Surface(
-                            onClick = onEditVehicle,
-                            shape = CircleShape,
-                            color = colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            modifier = Modifier.heightIn(min = 36.dp)
-                        ) {
-                            Text(
-                                text = if (linkedPlans.isEmpty()) "Vincular plan" else "${linkedPlans.size} mensualidades",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                        if (suautoSummary != null && suautoSummary.missingPastPlansCount > 0) {
+                            Surface(
+                                onClick = onSyncSuautoStatement,
+                                shape = CircleShape,
+                                color = emerald.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, emerald.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sync_suauto_past_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Sync,
+                                        contentDescription = "Sincronizar pagos",
+                                        tint = emerald,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Sincronizar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = emerald
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                onClick = onEditVehicle,
+                                shape = CircleShape,
+                                color = colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                modifier = Modifier.heightIn(min = 36.dp)
+                            ) {
+                                Text(
+                                    text = if (totalInstallmentsCount == 0) "Vincular plan" else "$paidCount/$totalInstallmentsCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
                         }
                     }
 
-                    if (linkedPlans.isNotEmpty()) {
+                    if (suautoSummary != null || linkedPlans.isNotEmpty()) {
                         // Donut Ring + Breakdown
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -547,14 +646,14 @@ fun VehicleDetailDashboard(
                                 }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
-                                        text = "${(animatedPaymentProgress * 100).toInt()}%",
-                                        style = MaterialTheme.typography.titleLarge,
+                                        text = "${String.format(Locale.US, "%.1f", animatedPaymentProgress * 100f)}%",
+                                        style = MaterialTheme.typography.titleMedium,
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "$paidCount/${linkedPlans.size}",
+                                        text = "$paidCount/$totalInstallmentsCount",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         color = colorScheme.onSurfaceVariant
@@ -568,30 +667,33 @@ fun VehicleDetailDashboard(
                             ) {
                                 FinanceMetricRow(
                                     label = "Pagado",
-                                    amount = currencyFormatter.format(totalPaidFinanced),
+                                    amount = preciseCurrencyFormatter.format(totalPaidFinanced),
                                     dotColor = emerald
                                 )
                                 FinanceMetricRow(
-                                    label = "Restante",
-                                    amount = currencyFormatter.format(remainingFinanced),
+                                    label = "Por pagar",
+                                    amount = preciseCurrencyFormatter.format(remainingFinanced),
                                     dotColor = copper
                                 )
                                 FinanceMetricRow(
-                                    label = "Total crédito",
-                                    amount = currencyFormatter.format(totalFinanced),
+                                    label = "Total plan",
+                                    amount = preciseCurrencyFormatter.format(totalFinanced),
                                     dotColor = colorScheme.primary
                                 )
                             }
                         }
 
                         // Next Due Installment Quick Action
-                        nextDuePlan?.let { nextPlan ->
-                            val nextProgress = if (nextPlan.plan.totalAmount > 0.0) {
-                                (nextPlan.paidAmount / nextPlan.plan.totalAmount).toFloat().coerceIn(0f, 1f)
-                            } else 0f
-
+                        val nextSuautoRow = suautoSummary?.nextDueRow
+                        if (nextSuautoRow != null) {
                             Surface(
-                                onClick = { onOpenPaymentPlan(nextPlan.plan.id) },
+                                onClick = {
+                                    if (nextSuautoRow.linkedPlanUi != null) {
+                                        onOpenPaymentPlan(nextSuautoRow.linkedPlanUi.plan.id)
+                                    } else {
+                                        inspectedSuautoRow = nextSuautoRow
+                                    }
+                                },
                                 shape = RoundedCornerShape(16.dp),
                                 color = colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.30f)),
@@ -619,7 +721,7 @@ fun VehicleDetailDashboard(
                                         )
                                         Column {
                                             Text(
-                                                text = "PRÓXIMA MENSUALIDAD • ${shortDateFormat.format(Date(nextPlan.plan.dueDateMillis))}",
+                                                text = "PRÓXIMA #${nextSuautoRow.entry.installmentNumber}/${nextSuautoRow.entry.actoNumber} • ${nextSuautoRow.entry.statementDueDateLabel}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = colorScheme.onSurfaceVariant,
@@ -631,7 +733,80 @@ fun VehicleDetailDashboard(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = preciseCurrencyFormatter.format(nextPlan.plan.totalAmount),
+                                                    text = preciseCurrencyFormatter.format(nextSuautoRow.remainingAmount),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = colorScheme.onSurface
+                                                )
+                                                if (nextSuautoRow.paidAmount > 0.0) {
+                                                    Text(
+                                                        text = "Abono ${preciseCurrencyFormatter.format(nextSuautoRow.paidAmount)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = emerald
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                        contentDescription = null,
+                                        tint = colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        } else if (nextDuePlan != null) {
+                            val nextProgress = if (nextDuePlan.plan.totalAmount > 0.0) {
+                                (nextDuePlan.paidAmount / nextDuePlan.plan.totalAmount).toFloat().coerceIn(0f, 1f)
+                            } else 0f
+
+                            Surface(
+                                onClick = { onOpenPaymentPlan(nextDuePlan.plan.id) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.30f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("vehicle_next_installment_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CalendarMonth,
+                                            contentDescription = null,
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "PRÓXIMA MENSUALIDAD • ${shortDateFormat.format(Date(nextDuePlan.plan.dueDateMillis))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = preciseCurrencyFormatter.format(nextDuePlan.plan.totalAmount),
                                                     style = MaterialTheme.typography.titleSmall,
                                                     fontFamily = JetBrainsMonoFamily,
                                                     fontWeight = FontWeight.ExtraBold,
@@ -639,7 +814,7 @@ fun VehicleDetailDashboard(
                                                 )
                                                 if (nextProgress > 0f) {
                                                     Text(
-                                                        text = "${(nextProgress * 100).toInt()}% abonado",
+                                                        text = "${(nextProgress * 100).toInt()}%",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontFamily = JetBrainsMonoFamily,
                                                         fontWeight = FontWeight.Bold,
@@ -660,7 +835,7 @@ fun VehicleDetailDashboard(
                             }
                         }
 
-                        // Installments Bar Chart
+                        // Installments Timeline Bar Chart
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -688,59 +863,102 @@ fun VehicleDetailDashboard(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 verticalAlignment = Alignment.Bottom
                             ) {
-                                linkedPlans.forEachIndexed { idx, planUi ->
-                                    val isPaid = planUi.isMarkedAsPaid || planUi.plan.status.equals("PAID", ignoreCase = true)
-                                    val pct = if (isPaid) {
-                                        1f
-                                    } else if (planUi.plan.totalAmount > 0.0) {
-                                        (planUi.paidAmount / planUi.plan.totalAmount).toFloat().coerceIn(0f, 1f)
-                                    } else 0f
-
-                                    val barColor = when {
-                                        isPaid -> emerald
-                                        pct > 0f -> gold
-                                        else -> slateTrack
-                                    }
-                                    val labelIdx = if (planUi.plan.installmentNumber > 0L) planUi.plan.installmentNumber else (idx + 1).toLong()
-
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onOpenPaymentPlan(planUi.plan.id) }
-                                            .padding(horizontal = 2.dp, vertical = 4.dp)
-                                    ) {
-                                        Box(
+                                if (suautoSummary != null) {
+                                    suautoSummary.rows.forEach { row ->
+                                        val barColor = when {
+                                            row.isPaid -> emerald
+                                            row.progressFraction > 0f -> gold
+                                            else -> slateTrack
+                                        }
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                             modifier = Modifier
-                                                .width(24.dp)
-                                                .height(64.dp)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(slateTrack.copy(alpha = 0.55f)),
-                                            contentAlignment = Alignment.BottomCenter
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { inspectedSuautoRow = row }
+                                                .padding(horizontal = 2.dp, vertical = 4.dp)
+                                                .testTag("suauto_installment_bar_${row.entry.installmentNumber}")
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height((64f * pct.coerceAtLeast(if (isPaid) 1f else 0.14f)).dp)
+                                                    .width(24.dp)
+                                                    .height(64.dp)
                                                     .clip(RoundedCornerShape(7.dp))
-                                                    .background(barColor)
+                                                    .background(slateTrack.copy(alpha = 0.55f)),
+                                                contentAlignment = Alignment.BottomCenter
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height((64f * row.progressFraction.coerceAtLeast(if (row.isPaid) 1f else 0.14f)).dp)
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(barColor)
+                                                )
+                                            }
+                                            Text(
+                                                text = "#${row.entry.installmentNumber}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (row.isPaid || row.progressFraction > 0f) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (row.isPaid) emerald else colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Text(
-                                            text = "#$labelIdx",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 10.sp,
-                                            fontWeight = if (isPaid || pct > 0f) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isPaid) emerald else colorScheme.onSurfaceVariant
-                                        )
+                                    }
+                                } else {
+                                    linkedPlans.forEachIndexed { idx, planUi ->
+                                        val isPaid = planUi.isMarkedAsPaid || planUi.plan.status.equals("PAID", ignoreCase = true)
+                                        val pct = if (isPaid) {
+                                            1f
+                                        } else if (planUi.plan.totalAmount > 0.0) {
+                                            (planUi.paidAmount / planUi.plan.totalAmount).toFloat().coerceIn(0f, 1f)
+                                        } else 0f
+
+                                        val barColor = when {
+                                            isPaid -> emerald
+                                            pct > 0f -> gold
+                                            else -> slateTrack
+                                        }
+                                        val labelIdx = if (planUi.plan.installmentNumber > 0L) planUi.plan.installmentNumber else (idx + 1).toLong()
+
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onOpenPaymentPlan(planUi.plan.id) }
+                                                .padding(horizontal = 2.dp, vertical = 4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(24.dp)
+                                                    .height(64.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(slateTrack.copy(alpha = 0.55f)),
+                                                contentAlignment = Alignment.BottomCenter
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height((64f * pct.coerceAtLeast(if (isPaid) 1f else 0.14f)).dp)
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(barColor)
+                                                )
+                                            }
+                                            Text(
+                                                text = "#$labelIdx",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (isPaid || pct > 0f) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isPaid) emerald else colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     } else {
-                        // Minimal link CTA without verbose copy
                         Surface(
                             onClick = onEditVehicle,
                             shape = RoundedCornerShape(16.dp),
@@ -776,7 +994,21 @@ fun VehicleDetailDashboard(
             }
         }
 
-        // 4. Fuel Analytics Module (Monthly Trend Chart + KPIs + Quick Add)
+        // 4. Itemized Concept Breakdown Module (Cuota Auto, Seguro Auto, Gastos Adm, IVA, Localizador, Seguro Vida)
+        if (suautoSummary != null) {
+            item(key = "vehicle_suauto_concepts_card") {
+                SuautoConceptBreakdownCard(
+                    summary = suautoSummary,
+                    conceptColorMap = conceptColorMap,
+                    trackColor = slateTrack,
+                    isDark = isDark,
+                    currencyFormatter = currencyFormatter,
+                    preciseCurrencyFormatter = preciseCurrencyFormatter
+                )
+            }
+        }
+
+        // 5. Fuel Analytics Module (Monthly Trend Chart + KPIs + Quick Add)
         item(key = "vehicle_fuel_analytics") {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -848,7 +1080,6 @@ fun VehicleDetailDashboard(
                         }
                     }
 
-                    // 3 Fuel KPI Pills
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -870,7 +1101,6 @@ fun VehicleDetailDashboard(
                         )
                     }
 
-                    // 6-Month Fuel Canvas Bar & Area Chart
                     MonthlyFuelChart(
                         buckets = monthlyFuelBuckets,
                         accentColor = copper,
@@ -882,7 +1112,7 @@ fun VehicleDetailDashboard(
             }
         }
 
-        // 5. Recent Fuel Loads List
+        // 6. Recent Fuel Loads List
         if (fuelLoads.isNotEmpty()) {
             item(key = "fuel_history_header") {
                 Row(
@@ -974,6 +1204,507 @@ fun VehicleDetailDashboard(
             }
         }
     }
+
+    // Per-Installment Itemized Concept Breakdown Dialog
+    inspectedSuautoRow?.let { row ->
+        SuautoInstallmentBreakdownDialog(
+            row = row,
+            conceptColorMap = conceptColorMap,
+            emerald = emerald,
+            preciseCurrencyFormatter = preciseCurrencyFormatter,
+            onDismiss = { inspectedSuautoRow = null },
+            onOpenInPagos = row.linkedPlanUi?.let { linked ->
+                {
+                    inspectedSuautoRow = null
+                    onOpenPaymentPlan(linked.plan.id)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SuautoConceptBreakdownCard(
+    summary: SuautoVehicleLiveSummary,
+    conceptColorMap: Map<String, Color>,
+    trackColor: Color,
+    isDark: Boolean,
+    currencyFormatter: NumberFormat,
+    preciseCurrencyFormatter: NumberFormat
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val totalAllConcepts = remember(summary.concepts) {
+        summary.concepts.sumOf { it.totalAmount }.coerceAtLeast(1.0)
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("suauto_concept_breakdown_card"),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.7f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colorScheme.primaryContainer,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PieChart,
+                                contentDescription = null,
+                                tint = colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "DESGLOSE DE CONCEPTOS",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp
+                    )
+                }
+
+                Text(
+                    text = currencyFormatter.format(summary.totalContractCapital),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Proportional Stacked Composition Bar
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(12.dp)
+                    .clip(CircleShape)
+            ) {
+                var startX = 0f
+                summary.concepts.forEach { concept ->
+                    val segWidth = ((concept.totalAmount / totalAllConcepts) * size.width).toFloat()
+                    if (segWidth > 0f) {
+                        drawRect(
+                            color = conceptColorMap[concept.key] ?: colorScheme.primary,
+                            topLeft = Offset(startX, 0f),
+                            size = Size(segWidth, size.height)
+                        )
+                        startX += segWidth
+                    }
+                }
+            }
+
+            // Concept-by-Concept Live Progress List
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                summary.concepts.forEach { concept ->
+                    val accent = conceptColorMap[concept.key] ?: colorScheme.primary
+                    SuautoConceptRow(
+                        concept = concept,
+                        accentColor = accent,
+                        trackColor = trackColor,
+                        preciseCurrencyFormatter = preciseCurrencyFormatter
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+            // Compact Contract Highlights Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ContractHighlightChip(
+                    label = "Adjudicación",
+                    value = currencyFormatter.format(summary.pagoExtraordinarioAdjudicacion)
+                )
+                ContractHighlightChip(
+                    label = "Saldo a Favor",
+                    value = currencyFormatter.format(summary.saldoAFavorFactura)
+                )
+                ContractHighlightChip(
+                    label = "Bono Seguro",
+                    value = currencyFormatter.format(summary.bonoSeguroAutomotriz)
+                )
+                ContractHighlightChip(
+                    label = "Promo Mes 1",
+                    value = "-${currencyFormatter.format(summary.bonificacionPrimeraMensualidad)}"
+                )
+                if (summary.interesesMoratoriosPagados > 0.0) {
+                    ContractHighlightChip(
+                        label = "Intereses",
+                        value = preciseCurrencyFormatter.format(summary.interesesMoratoriosPagados)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuautoConceptRow(
+    concept: SuautoConceptSummary,
+    accentColor: Color,
+    trackColor: Color,
+    preciseCurrencyFormatter: NumberFormat
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(accentColor)
+                )
+                Text(
+                    text = concept.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colorScheme.onSurface
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${(concept.progressFraction * 100f).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accentColor
+                )
+                Text(
+                    text = preciseCurrencyFormatter.format(concept.paidAmount),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colorScheme.onSurface
+                )
+            }
+        }
+
+        LinearProgressIndicator(
+            progress = { concept.progressFraction },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape),
+            color = accentColor,
+            trackColor = trackColor.copy(alpha = 0.65f)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Restante: ${preciseCurrencyFormatter.format(concept.remainingAmount)}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.sp,
+                color = colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "Total: ${preciseCurrencyFormatter.format(concept.totalAmount)}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.sp,
+                color = colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContractHighlightChip(
+    label: String,
+    value: String
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                color = colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.ExtraBold,
+                color = colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun SuautoInstallmentBreakdownDialog(
+    row: SuautoInstallmentLiveRow,
+    conceptColorMap: Map<String, Color>,
+    emerald: Color,
+    preciseCurrencyFormatter: NumberFormat,
+    onDismiss: () -> Unit,
+    onOpenInPagos: (() -> Unit)?
+) {
+    val entry = row.entry
+    val colorScheme = MaterialTheme.colorScheme
+
+    val lineItems = remember(entry) {
+        buildList {
+            if (entry.cuotaAuto > 0.0) add(Triple("Cuota Auto", entry.cuotaAuto, "cuota_auto"))
+            if (entry.seguroAuto > 0.0) add(Triple("Seguro Auto", entry.seguroAuto, "seguro_auto"))
+            if (entry.seguroVida > 0.0) add(Triple("Seguro de Vida", entry.seguroVida, "seguro_vida"))
+            if (entry.gastosAdministrativos > 0.0) add(Triple("Gastos Administrativos", entry.gastosAdministrativos, "gastos_adm"))
+            if (entry.iva > 0.0) add(Triple("IVA", entry.iva, "iva"))
+            if (entry.localizador > 0.0) add(Triple("Localizador", entry.localizador, "localizador"))
+            if (entry.interesesMoratorios > 0.0) add(Triple("Intereses Moratorios", entry.interesesMoratorios, "iva"))
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
+        containerColor = colorScheme.surface,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Mensualidad #${entry.installmentNumber} / ${entry.actoNumber}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = buildString {
+                            append("Vence ${entry.statementDueDateLabel}")
+                            if (!entry.paidDateLabel.isNullOrBlank()) {
+                                append(" • Pagada ${entry.paidDateLabel}")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = if (row.isPaid) emerald.copy(alpha = 0.16f) else colorScheme.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (row.isPaid) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = emerald,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = if (row.isPaid) "Pagada" else "Pendiente",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (row.isPaid) emerald else colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                lineItems.forEach { (label, amount, key) ->
+                    val dotColor = conceptColorMap[key] ?: colorScheme.primary
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = preciseCurrencyFormatter.format(amount),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onSurface
+                        )
+                    }
+                }
+
+                if (entry.prepaidAppliedInStatement > 0.0 && !row.isPaid) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Anticipo aplicado",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = emerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "-${preciseCurrencyFormatter.format(entry.prepaidAppliedInStatement)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = emerald
+                        )
+                    }
+                }
+
+                if (entry.saldoAFavorFactura > 0.0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Saldo a Favor Factura",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = emerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "-${preciseCurrencyFormatter.format(entry.saldoAFavorFactura)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = emerald
+                        )
+                    }
+                }
+
+                if (entry.promoTag.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = emerald.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = entry.promoTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = emerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (row.isPaid) "Total pagado" else "Total mes",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = preciseCurrencyFormatter.format(
+                            if (row.isPaid) entry.consolidatedMonthlyTotal else row.remainingAmount
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (row.isPaid) emerald else colorScheme.primary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (onOpenInPagos != null) {
+                Button(
+                    onClick = onOpenInPagos,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Abrir en Pagos", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cerrar", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = if (onOpenInPagos != null) {
+            {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cerrar")
+                }
+            }
+        } else null
+    )
 }
 
 @Composable
@@ -1154,7 +1885,6 @@ private fun MonthlyFuelChart(
                 val barWidth = (slotWidth * 0.44f).coerceIn(14.dp.toPx(), 32.dp.toPx())
                 val chartHeight = size.height - 12.dp.toPx()
 
-                // Horizontal subtle grid lines
                 listOf(0.25f, 0.6f, 1f).forEach { frac ->
                     val y = chartHeight * frac
                     drawLine(

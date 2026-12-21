@@ -2378,6 +2378,9 @@ fun AuthenticatedLedgerShell(
                                         onSelectTransaction = { tx ->
                                             selectedTransactionForEdit = tx
                                         },
+                                        onSyncSuautoStatement = {
+                                            viewModel.syncSuautoStatementPastInstallments(silent = false)
+                                        },
                                         onDetailVisibilityChanged = { visible ->
                                             isVehicleDetailOpen = visible
                                         }

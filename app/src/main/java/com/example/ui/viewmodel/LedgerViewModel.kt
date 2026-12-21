@@ -32,6 +32,7 @@ import com.example.data.model.ProductionPreset
 import com.example.data.model.AguinaldoContribution
 import com.example.data.model.TransactionType
 import com.example.data.model.EmployeeRecord
+import com.example.data.model.SuautoStatementCatalog
 import com.example.data.model.VehicleRecord
 import com.example.data.remote.VehicleImageFetcher
 import com.example.data.repository.LedgerRepository
@@ -526,6 +527,9 @@ class LedgerViewModel(
     private var optimisticUpsertedVehicles: Map<String, VehicleRecord> = emptyMap()
     private var optimisticDeletedVehicleIds: Set<String> = emptySet()
     private var hasSeededDefaultVehicle: Boolean = false
+    @Volatile private var hasLoadedPlansSnapshot: Boolean = false
+    @Volatile private var hasLoadedVehiclesSnapshot: Boolean = false
+    @Volatile private var hasAttemptedAutoSuautoSync: Boolean = false
     private val imageLookupInFlightVehicleIds = ConcurrentHashMap.newKeySet<String>()
 
     private var remoteAguinaldoContributions: List<AguinaldoContribution> = emptyList()
@@ -1555,7 +1559,9 @@ class LedgerViewModel(
                         basePlans = remoteList
                     }
                     refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                    hasLoadedPlansSnapshot = true
                 }
+                maybeAutoSyncSuautoStatement()
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1690,6 +1696,8 @@ class LedgerViewModel(
                         resolveVehiclePhotoAsync(v, forceRefresh = false)
                     }
                 }
+                hasLoadedVehiclesSnapshot = true
+                maybeAutoSyncSuautoStatement()
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1775,6 +1783,189 @@ class LedgerViewModel(
     fun refreshVehiclePhoto(vehicle: VehicleRecord) {
         postBanner("Buscando foto HD de ${vehicle.shortTitle}...")
         resolveVehiclePhotoAsync(vehicle, forceRefresh = true)
+    }
+
+    private fun maybeAutoSyncSuautoStatement() {
+        if (!hasLoadedPlansSnapshot || !hasLoadedVehiclesSnapshot) return
+        synchronized(stateLock) {
+            if (hasAttemptedAutoSuautoSync) return
+            hasAttemptedAutoSuautoSync = true
+        }
+        syncSuautoStatementPastInstallments(silent = true)
+    }
+
+    /**
+     * Backfills missing historical paid SUAUTO monthly installments (01..14) from the official
+     * statement into the user's Pagos section using the exact same series format (name, groupId,
+     * displayLabel, monthly frequency, single consolidated monthly amount) as existing SUAUTO plans,
+     * marks them as PAID (without deducting from live cash accounts), and links the vehicle to the series.
+     */
+    fun syncSuautoStatementPastInstallments(silent: Boolean = false) {
+        val currentVehicles = _vehicles.value
+        val aveoVehicle = currentVehicles.firstOrNull { SuautoStatementCatalog.isSuautoAveoVehicle(it) }
+            ?: return
+
+        val existingPlansSnapshot = synchronized(stateLock) {
+            val deletedIds = _optimisticallyDeletedPlanIds.value
+            val upserted = _optimisticallyUpsertedPlans.value
+            val merged = LinkedHashMap<String, PaymentPlan>(basePlans.size + upserted.size)
+            basePlans.forEach { p -> if (p.id !in deletedIds) merged[p.id] = p }
+            upserted.forEach { (id, p) -> if (id !in deletedIds) merged[id] = p }
+            merged.values.toList()
+        }
+
+        val directMatches = existingPlansSnapshot.filter { VehicleRecord.matchesPaymentPlan(aveoVehicle, it) }
+        val existingSuautoPlans = if (directMatches.isNotEmpty()) {
+            directMatches
+        } else {
+            existingPlansSnapshot.filter { p ->
+                val norm = normalizePatternText("${p.name} ${p.displayLabel}")
+                norm.contains("suauto") || norm.contains("aveo") || norm.contains("chevrolet")
+            }
+        }
+
+        // Mirror the exact series name, groupId, and totalInstallments already used in Pagos
+        val dominantGroupCluster = existingSuautoPlans
+            .filter { it.groupId.isNotBlank() }
+            .groupBy { it.groupId }
+            .maxByOrNull { (_, groupPlans) ->
+                val recurringWeight = if (groupPlans.any { it.isRecurring }) 100 else 0
+                recurringWeight + groupPlans.size
+            }?.value.orEmpty()
+
+        val templatePlan = dominantGroupCluster.firstOrNull { it.isRecurring }
+            ?: dominantGroupCluster.firstOrNull()
+            ?: existingSuautoPlans.firstOrNull()
+
+        val seriesName = templatePlan?.name?.trim()?.ifBlank { "SUAUTO" } ?: "SUAUTO"
+        val seriesGroupId = templatePlan?.groupId?.trim()?.ifBlank {
+            SuautoStatementCatalog.DEFAULT_SERIES_GROUP_ID
+        } ?: SuautoStatementCatalog.DEFAULT_SERIES_GROUP_ID
+
+        val seriesTotalInstallments = maxOf(
+            templatePlan?.totalInstallments?.toInt() ?: 0,
+            SuautoStatementCatalog.STANDARD_TOTAL_INSTALLMENTS
+        )
+
+        val plansToCreate = mutableListOf<PaymentPlan>()
+        val existingPlansToMarkPaid = mutableListOf<Pair<PaymentPlan, Long>>()
+
+        SuautoStatementCatalog.paidMonthlyInstallments.forEach { entry ->
+            val matchedExisting = existingSuautoPlans.firstOrNull {
+                SuautoStatementCatalog.planMatchesEntry(it, entry)
+            }
+            if (matchedExisting == null) {
+                plansToCreate.add(
+                    PaymentPlan(
+                        id = entry.deterministicPlanId,
+                        userId = currentUserId,
+                        name = seriesName,
+                        displayLabel = PaymentPlan.formatInstallmentLabel(
+                            seriesName,
+                            entry.installmentNumber,
+                            seriesTotalInstallments
+                        ),
+                        groupId = seriesGroupId,
+                        startDateMillis = entry.cycleStartDateMillis,
+                        dueDateMillis = entry.dueDateMillis,
+                        isRecurring = true,
+                        frequency = PaymentPlanFrequency.MONTHLY.name,
+                        installmentNumber = entry.installmentNumber.toLong(),
+                        totalInstallments = seriesTotalInstallments.toLong(),
+                        totalAmount = entry.consolidatedMonthlyTotal,
+                        paidAmount = entry.consolidatedMonthlyTotal,
+                        status = PaymentPlanStatus.PAID.name,
+                        paidFromAccountId = PaymentContribution.DIRECT_PAID_ACCOUNT_ID,
+                        paidFromAccountName = PaymentContribution.DIRECT_PAID_ACCOUNT_NAME,
+                        paidAtMillis = entry.paidDateMillis
+                    )
+                )
+            } else if (!matchedExisting.status.equals(PaymentPlanStatus.PAID.name, ignoreCase = true)) {
+                existingPlansToMarkPaid.add(matchedExisting to entry.paidDateMillis)
+            }
+        }
+
+        // Link vehicle directly to the SUAUTO series groupId so all past + future plans match
+        val needsVehicleLinkUpdate = aveoVehicle.linkedPlanGroupId != seriesGroupId ||
+            aveoVehicle.financingName.isBlank() ||
+            aveoVehicle.linkedPlanKeyword.isBlank()
+
+        if (needsVehicleLinkUpdate) {
+            val linkedVehicle = aveoVehicle.copy(
+                financingName = aveoVehicle.financingName.ifBlank { "SUAUTO" },
+                linkedPlanKeyword = aveoVehicle.linkedPlanKeyword.ifBlank { seriesName.lowercase() },
+                linkedPlanGroupId = seriesGroupId
+            ).normalized()
+            synchronized(stateLock) {
+                optimisticUpsertedVehicles = optimisticUpsertedVehicles + (linkedVehicle.id to linkedVehicle)
+                recomputeVehicles()
+            }
+            launchSyncTask {
+                val res = repository.saveVehicle(linkedVehicle)
+                if (res.isSuccess) {
+                    synchronized(stateLock) {
+                        optimisticUpsertedVehicles = optimisticUpsertedVehicles - linkedVehicle.id
+                        recomputeVehicles()
+                    }
+                }
+            }
+        }
+
+        if (plansToCreate.isEmpty() && existingPlansToMarkPaid.isEmpty()) {
+            if (!silent) {
+                postBanner("Mensualidades SUAUTO ya están sincronizadas")
+            }
+            return
+        }
+
+        val optimisticMap = LinkedHashMap<String, PaymentPlan>()
+        plansToCreate.forEach { optimisticMap[it.id] = it }
+        existingPlansToMarkPaid.forEach { (plan, paidMs) ->
+            optimisticMap[plan.id] = plan.copy(
+                paidAmount = maxOf(plan.paidAmount, plan.totalAmount),
+                status = PaymentPlanStatus.PAID.name,
+                paidFromAccountId = PaymentContribution.DIRECT_PAID_ACCOUNT_ID,
+                paidFromAccountName = PaymentContribution.DIRECT_PAID_ACCOUNT_NAME,
+                paidAtMillis = paidMs
+            )
+        }
+        _optimisticallyUpsertedPlans.update { it + optimisticMap }
+        refreshDashboardStateImmediate()
+
+        if (!silent) {
+            val totalSynced = plansToCreate.size + existingPlansToMarkPaid.size
+            postBanner("$totalSynced mensualidades SUAUTO sincronizadas en Pagos")
+        }
+
+        launchSyncTask {
+            var allOk = true
+            if (plansToCreate.isNotEmpty()) {
+                val createRes = repository.createPaymentPlansBatch(plansToCreate)
+                if (createRes.isFailure) {
+                    allOk = false
+                    Log.w(TAG, "Error backfilling SUAUTO paid plans", createRes.exceptionOrNull())
+                }
+            }
+            existingPlansToMarkPaid.forEach { (plan, paidMs) ->
+                val markRes = repository.markPaymentPlanAsPaid(
+                    plan = plan,
+                    paidAmount = maxOf(plan.paidAmount, plan.totalAmount),
+                    paidFromAccountId = PaymentContribution.DIRECT_PAID_ACCOUNT_ID,
+                    paidFromAccountName = PaymentContribution.DIRECT_PAID_ACCOUNT_NAME,
+                    paidAtMillis = paidMs
+                )
+                if (markRes.isFailure) {
+                    allOk = false
+                    Log.w(TAG, "Error marking past SUAUTO plan paid: ${plan.id}", markRes.exceptionOrNull())
+                }
+            }
+            if (allOk) {
+                commitAndReleaseTempPlans(upserted = optimisticMap)
+            } else {
+                _optimisticallyUpsertedPlans.update { it - optimisticMap.keys }
+                refreshDashboardStateImmediate()
+            }
+        }
     }
 
     fun deleteVehicle(vehicleId: String) {
