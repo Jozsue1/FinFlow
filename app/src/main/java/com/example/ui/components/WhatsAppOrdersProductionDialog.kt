@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -83,18 +84,21 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.BuildConfig
 import com.example.R
 import com.example.assistant.ParsedCustomerOrder
 import com.example.assistant.ParsedWhatsAppOrdersBatch
 import com.example.assistant.WhatsAppOrdersParseState
 import com.example.assistant.WhatsAppOrdersParser
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.getLocalDebugAppCheckToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -438,7 +442,7 @@ fun WhatsAppOrdersProductionDialog(
 
                             val isParsing = parseState is WhatsAppOrdersParseState.Parsing
                             Button(
-                                onClick = { runParse() },
+                                onClick = { runDirectLocalParse() },
                                 enabled = !isParsing && messageInput.isNotBlank(),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -449,19 +453,42 @@ fun WhatsAppOrdersProductionDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
+                                    .testTag("wa_orders_direct_parse_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (activeBatch != null) "Volver a procesar pedidos" else "Procesar Pedidos",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { runParse() },
+                                enabled = !isParsing && messageInput.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("wa_orders_analyze_button")
                             ) {
                                 if (isParsing) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color(0xFF052E16)
+                                        strokeWidth = 2.dp
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = (parseState as? WhatsAppOrdersParseState.Parsing)?.statusMessage
-                                            ?: "Analizando...",
-                                        fontWeight = FontWeight.ExtraBold,
+                                            ?: "Analizando con IA...",
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -473,30 +500,12 @@ fun WhatsAppOrdersProductionDialog(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (activeBatch != null) "Volver a analizar con IA" else "Analizar con IA",
-                                        fontWeight = FontWeight.ExtraBold,
+                                        text = "Analizar con IA (Gemini)",
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-
-                            OutlinedButton(
-                                onClick = { runDirectLocalParse() },
-                                enabled = !isParsing && messageInput.isNotBlank(),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("wa_orders_direct_parse_button")
-                            ) {
-                                Text(
-                                    text = "Formato directo (sin IA)",
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }
@@ -508,6 +517,15 @@ fun WhatsAppOrdersProductionDialog(
                         exit = shrinkVertically() + fadeOut()
                     ) {
                         val errMsg = (parseState as? WhatsAppOrdersParseState.Error)?.message.orEmpty()
+                        val isAppCheckError = BuildConfig.DEBUG && (
+                            errMsg.contains("App Check", ignoreCase = true) ||
+                                errMsg.contains("403")
+                            )
+                        val localDebugToken = remember(context, isAppCheckError) {
+                            if (isAppCheckError) getLocalDebugAppCheckToken(context) else null
+                        }
+                        var debugTokenCopied by remember(localDebugToken) { mutableStateOf(false) }
+
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -539,6 +557,69 @@ fun WhatsAppOrdersProductionDialog(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
+
+                                if (isAppCheckError && !localDebugToken.isNullOrBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Autorizar este teléfono en App Check (1 sola vez)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = localDebugToken,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "Firebase Console → gen-lang-client-0025093263 → App Check → Apps → FinFlow → ⋮ Manage debug tokens → Add debug token.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(localDebugToken))
+                                                    debugTokenCopied = true
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("wa_orders_copy_debug_token_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (debugTokenCopied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (debugTokenCopied) "Token copiado al portapapeles" else "Copiar token de depuración",
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)

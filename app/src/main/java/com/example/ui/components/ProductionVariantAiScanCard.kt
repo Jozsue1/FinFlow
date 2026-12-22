@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -73,8 +75,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,10 +86,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.example.BuildConfig
 import com.example.assistant.ProductionAiScanState
 import com.example.assistant.ProductionVariantAiScanner
 import com.example.assistant.ScannedProductionVariantResult
 import com.example.ui.screens.ActiveProductionPoint
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.getLocalDebugAppCheckToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
@@ -116,6 +123,7 @@ fun ProductionVariantAiScanCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     var scanState by remember { mutableStateOf<ProductionAiScanState>(ProductionAiScanState.Idle) }
@@ -500,6 +508,15 @@ fun ProductionVariantAiScanCard(
                 exit = shrinkVertically() + fadeOut()
             ) {
                 val errorText = (scanState as? ProductionAiScanState.Error)?.message.orEmpty()
+                val isAppCheckError = BuildConfig.DEBUG && (
+                    errorText.contains("App Check", ignoreCase = true) ||
+                        errorText.contains("403")
+                    )
+                val localDebugToken = remember(context, isAppCheckError) {
+                    if (isAppCheckError) getLocalDebugAppCheckToken(context) else null
+                }
+                var debugTokenCopied by remember(localDebugToken) { mutableStateOf(false) }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -511,7 +528,7 @@ fun ProductionVariantAiScanCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -530,6 +547,69 @@ fun ProductionVariantAiScanCard(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+
+                        if (isAppCheckError && !localDebugToken.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Autorizar este teléfono en App Check (1 sola vez)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = localDebugToken,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Firebase Console → gen-lang-client-0025093263 → App Check → Apps → FinFlow → ⋮ Manage debug tokens → Add debug token.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FilledTonalButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(localDebugToken))
+                                            debugTokenCopied = true
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("ai_scan_copy_debug_token_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (debugTokenCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (debugTokenCopied) "Token copiado al portapapeles" else "Copiar token de depuración",
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         lastImageUri?.let { uri ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -537,7 +617,9 @@ fun ProductionVariantAiScanCard(
                             ) {
                                 TextButton(
                                     onClick = { runAiScan(uri, cachedBitmap = previewBitmap) },
-                                    modifier = Modifier.testTag("ai_scan_retry_button")
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("ai_scan_retry_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,

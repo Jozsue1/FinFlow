@@ -269,6 +269,7 @@ object WhatsAppOrdersParser {
         val catalog = orderedComidas.ifEmpty { ProductionPreset.DEFAULT_COMIDAS }
         val waHeaderRegex = Regex("""^\[\d{1,2}:\d{2}(?:\s*[ap]\.?\s*m\.?)?,?\s*[^\]]*]\s*[^:]+:\s*""", RegexOption.IGNORE_CASE)
         val waDashHeaderRegex = Regex("""^\d{1,2}/\d{1,2}/\d{2,4},?\s*\d{1,2}:\d{2}(?:\s*[ap]\.?\s*m\.?)?\s*[-–]\s*[^:]+:\s*""", RegexOption.IGNORE_CASE)
+        val eachModifierRegex = Regex("""(?:\+|mas|más|y)?\s*(\d+)\s*(?:mas|más)?\s*(?:de\s+cada\s+un[ao]|c\s*/\s*u|por\s+cada\s+un[ao])""", RegexOption.IGNORE_CASE)
 
         val preCleanedLines = cleanedInput
             .replace("\r\n", "\n")
@@ -278,10 +279,27 @@ object WhatsAppOrdersParser {
                 line.trim()
                     .replace(waHeaderRegex, "")
                     .replace(waDashHeaderRegex, "")
-                    .replace("+", " ")
                     .trim()
             }
             .filter { it.isNotBlank() }
+
+        var globalAddEach = 0L
+        val linesWithoutGlobalModifiers = preCleanedLines.mapNotNull { line ->
+            val modMatch = eachModifierRegex.find(line)
+            if (modMatch != null) {
+                val addVal = modMatch.groupValues[1].toLongOrNull() ?: 0L
+                val stripped = line.replace(eachModifierRegex, " ").trim()
+                if (stripped.isBlank() || stripped.length <= 2) {
+                    globalAddEach += addVal
+                    null
+                } else {
+                    globalAddEach += addVal
+                    stripped
+                }
+            } else {
+                line
+            }
+        }
 
         val mergedByKey = linkedMapOf<String, MutableCustomerAccumulator>()
         var anonymousCounter = 0
@@ -290,8 +308,23 @@ object WhatsAppOrdersParser {
             "y", "e", "de", "del", "con", "para", "por", "favor", "porfavor", "porfa",
             "hola", "buenos", "buenas", "dias", "tardes", "noches", "gracias", "listo",
             "reenviado", "pedido", "pedidos", "pz", "pza", "pzas", "pieza", "piezas",
-            "gordita", "gorditas", "favor", "me", "pones", "mandas", "manda", "quiero",
-            "apunta", "anota", "son", "serian", "uno", "una"
+            "gordita", "gorditas", "me", "pones", "mandas", "manda", "quiero",
+            "apunta", "anota", "son", "serian", "otro", "otra", "mas"
+        )
+
+        val numberWords = mapOf(
+            "un" to 1L,
+            "una" to 1L,
+            "uno" to 1L,
+            "dos" to 2L,
+            "tres" to 3L,
+            "cuatro" to 4L,
+            "cinco" to 5L,
+            "seis" to 6L,
+            "siete" to 7L,
+            "ocho" to 8L,
+            "nueve" to 9L,
+            "diez" to 10L
         )
 
         val guisoAliases = buildDirectGuisoAliasMap(catalog)
@@ -326,15 +359,30 @@ object WhatsAppOrdersParser {
             }
         }
 
-        val segmentTextList = preCleanedLines.flatMap { line ->
+        val segmentTextList = linesWithoutGlobalModifiers.flatMap { line ->
             line.split(Regex("[,;]+")).map { it.trim() }.filter { it.isNotBlank() }
         }
 
         var activeCustomer: MutableCustomerAccumulator? = null
+        // IMPORTANT: Keep pendingNameTokens across comma/newline segments so formats like
+        // "Juan , 1 prensado" or "Karen , 2 de chile con queso" properly switch customers!
+        val pendingNameTokens = mutableListOf<String>()
+
+        fun flushPendingNameIfPresent() {
+            if (pendingNameTokens.isNotEmpty()) {
+                val cleanedName = pendingNameTokens
+                    .filterNot { it in noiseWords || it in numberWords }
+                    .joinToString(" ")
+                if (cleanedName.isNotBlank()) {
+                    activeCustomer = getOrCreateCustomer(cleanedName)
+                }
+                pendingNameTokens.clear()
+            }
+        }
 
         segmentTextList.forEach { segment ->
-            // Handle "Pedro: 2 queso 4 prensado"
             val normalizedSeg = segment
+                .replace("+", " ")
                 .replace(Regex("""(\d+)\s*([a-zA-ZáéíóúÁÉÍÓÚñÑ])"""), "$1 $2")
                 .replace(Regex("""([a-zA-ZáéíóúÁÉÍÓÚñÑ])\s*(\d+)"""), "$1 $2")
                 .replace(Regex("""c\s*/\s*q""", RegexOption.IGNORE_CASE), "c queso")
@@ -350,24 +398,27 @@ object WhatsAppOrdersParser {
             if (tokens.isEmpty()) return@forEach
 
             var i = 0
-            val pendingNameTokens = mutableListOf<String>()
-
             while (i < tokens.size) {
                 val tok = tokens[i]
-                val num = tok.toLongOrNull()
+                val explicitNum = tok.toLongOrNull()
+                val wordNum = if (explicitNum == null) numberWords[tok] else null
 
-                if (num != null && num > 0L) {
-                    // Flush any accumulated customer name words before this quantity
-                    if (pendingNameTokens.isNotEmpty()) {
-                        val cleanedName = pendingNameTokens
-                            .filterNot { it in noiseWords }
-                            .joinToString(" ")
-                        if (cleanedName.isNotBlank()) {
-                            activeCustomer = getOrCreateCustomer(cleanedName)
+                // Only treat a number word ("una", "dos", etc.) as a quantity if followed by a guiso (or connector + guiso)
+                val effectiveNum: Long? = when {
+                    explicitNum != null && explicitNum > 0L -> explicitNum
+                    wordNum != null -> {
+                        var probe = i + 1
+                        while (probe < tokens.size && tokens[probe] in setOf("de", "del", "con", "pz", "pza", "pzas", "pieza", "piezas")) {
+                            probe++
                         }
-                        pendingNameTokens.clear()
+                        if (probe < tokens.size && matchGuisoAt(tokens, probe) != null) wordNum else null
                     }
-                    // Look ahead for guiso name (allowing optional connector word like "de")
+                    else -> null
+                }
+
+                if (effectiveNum != null) {
+                    flushPendingNameIfPresent()
+
                     var lookIdx = i + 1
                     while (lookIdx < tokens.size && tokens[lookIdx] in setOf("de", "del", "con", "pz", "pza", "pzas", "pieza", "piezas")) {
                         lookIdx++
@@ -376,16 +427,15 @@ object WhatsAppOrdersParser {
                     if (match != null) {
                         val (comidaName, consumed) = match
                         val customer = activeCustomer ?: getOrCreateCustomer("").also { activeCustomer = it }
-                        customer.quantities[comidaName] = (customer.quantities[comidaName] ?: 0L) + num
+                        customer.quantities[comidaName] = (customer.quantities[comidaName] ?: 0L) + effectiveNum
                         i = lookIdx + consumed
                         continue
                     } else if (lookIdx < tokens.size && tokens[lookIdx].toLongOrNull() == null) {
-                        // Unknown single-word guiso right after quantity (preserve cleanly as new)
                         val unknownToken = tokens[lookIdx]
-                        if (unknownToken !in noiseWords && unknownToken.length >= 3) {
+                        if (unknownToken !in noiseWords && unknownToken !in numberWords && unknownToken.length >= 3) {
                             val customer = activeCustomer ?: getOrCreateCustomer("").also { activeCustomer = it }
                             val cleanNew = cleanNewComidaName(unknownToken)
-                            customer.quantities[cleanNew] = (customer.quantities[cleanNew] ?: 0L) + num
+                            customer.quantities[cleanNew] = (customer.quantities[cleanNew] ?: 0L) + effectiveNum
                             customer.newComidas.add(cleanNew)
                             i = lookIdx + 1
                             continue
@@ -395,13 +445,12 @@ object WhatsAppOrdersParser {
                     continue
                 }
 
-                // Skip standalone connectors/noise
                 if (tok in noiseWords) {
                     i++
                     continue
                 }
 
-                // Check for "guiso qty" pattern (e.g. "queso 2") when we have no pending customer name words
+                // Check for "guiso qty" pattern (e.g. "queso 2") when no pending customer name words exist
                 val guisoMatch = matchGuisoAt(tokens, i)
                 if (guisoMatch != null && pendingNameTokens.isEmpty()) {
                     val (comidaName, consumed) = guisoMatch
@@ -418,9 +467,20 @@ object WhatsAppOrdersParser {
                     }
                 }
 
-                // Otherwise accumulate word as part of a customer name
                 pendingNameTokens.add(tok)
                 i++
+            }
+        }
+
+        // Apply global "+N de cada una" if present
+        if (globalAddEach > 0L) {
+            mergedByKey.values.forEach { acc ->
+                acc.quantities.keys.toList().forEach { key ->
+                    val currentQty = acc.quantities[key] ?: 0L
+                    if (currentQty > 0L) {
+                        acc.quantities[key] = currentQty + globalAddEach
+                    }
+                }
             }
         }
 
@@ -457,9 +517,12 @@ object WhatsAppOrdersParser {
         }
 
         val summary = if (finalOrders.isNotEmpty()) {
-            "Lectura directa local (sin IA) • ${finalOrders.size} clientes • ${finalOrders.sumOf { it.totalPieces }} piezas."
+            buildString {
+                append("${finalOrders.size} clientes • ${finalOrders.sumOf { it.totalPieces }} piezas")
+                if (globalAddEach > 0L) append(" (incluye +$globalAddEach de cada una)")
+            }
         } else {
-            "Lectura directa local (sin IA): sin pedidos válidos detectados."
+            "Sin pedidos válidos detectados."
         }
 
         return recalculateBatch(
