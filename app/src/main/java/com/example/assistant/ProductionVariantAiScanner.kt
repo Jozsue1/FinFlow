@@ -12,8 +12,8 @@ import com.example.ui.screens.ActiveProductionPoint
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -23,6 +23,8 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -72,36 +74,43 @@ object ProductionVariantAiScanner {
     private const val PRIMARY_TIMEOUT_MS = 25_000L
     private const val FALLBACK_TIMEOUT_MS = 35_000L
     private const val MAX_IMAGE_EDGE_PX = 1600
+    private const val MAX_OUTPUT_TOKENS = 8192
 
     private val systemPromptText = """
         Eres un experto de élite en lectura óptica (OCR) y descifrado de pedidos de producción para un negocio mexicano de gorditas y guisos.
         Tu misión es analizar imágenes que pueden ser:
         1) Capturas de pantalla de WhatsApp, Messenger, SMS u otras apps de mensajería.
-        2) Fotografías de hojas de papel escritas a mano (incluso con letra cursiva difícil, rayones, tachaduras, abreviaturas extremas, marcas de conteo o correcciones).
+        2) Fotografías de hojas de papel o libretas escritas a mano (incluso con tinta roja/azul, letra cursiva difícil, rayones, manchas de tinta, tachaduras, abreviaturas extremas, marcas de conteo o notas al margen).
         3) Tablas, pizarras o notas rápidas.
 
         REGLAS ESTRICTAS DE INTELIGENCIA Y PRECISIÓN:
-        - Ignora completamente ruido de capturas de pantalla: horas (ej. 10:42 a.m., 14:35), porcentaje de batería, señal, fechas, nombres de contacto irrelevantes, saludos ("buenos días", "gracias", "listo") o números de teléfono. NUNCA confundas una hora o fecha con piezas de comida.
+        - Ignora completamente ruido visual: manchas o salpicaduras de tinta roja/azul, rayas de cuaderno, espirales, dedos, fondos oscuros, mesas, horas (ej. 10:42 a.m., 14:35), porcentaje de batería, señal, fechas, saludos ("buenos días", "gracias", "listo") o números de teléfono. NUNCA confundas una hora, fecha o mancha con piezas de comida.
         - Interpreta correctamente abreviaturas, errores ortográficos y escritura rápida mexicana:
           * "Rajas": raj, rj, rjs, r, raja, r c/q, rajas con queso
-          * "Chile": ch, chi, chil, chile rojo, chile verde, pic, ch. (distínguelo con cuidado de Choriso, Choriqueso y Chorichile)
-          * "Frijoles": frij, fr, fj, f, frijol, frj, frijoles c/q
+          * "Chile": ch, chi, chil, chile rojo, chile verde, pic, ch. (SOLO si no dice "con queso" / "c/ queso" / "c/q" y distínguelo de Choriso, Choriqueso y Chorichile)
+          * "Chile c/ queso": chile c/ queso, chile c/queso, chile con queso, chile y queso, ch c/q, ch/q, chile q (¡NO lo confundas con "Chile" simple ni con "Rajas" ni con "Choriqueso"!)
+          * "Frijoles": frij, fr, fj, f, frijol, frj, frijoles c/q, frisol, frisoles
           * "Queso": q, qso, que, qs, ques, as, asadero, q.
           * "Requesón": req, rq, requ, reque, rqsn, requeson
           * "Mixtas": mix, mx, mxt, m, mixta, combinadas, comb
           * "Prensado": pren, pr, pre, prns, chich, chicharron, chicharrón, prens, prensad
           * "Pella": pel, pella, pl, p.lla, chich pella, de pella
           * "Choriso": chor, cho, chz, chorizo, chori (respeta la ortografía del catálogo si dice "Choriso")
-          * "Choriqueso": chq, chorq, choriq, ch/q, cho/q, chorizo c/q, chorizo con queso, ch c/q, chori queso, choriq
+          * "Choriqueso": chq, chorq, choriq, cho/q, chorizo c/q, chorizo con queso, chori queso, choriq
           * "Chorichile": chch, chorch, chorich, ch/ch, cho/ch, chorizo c/ch, chorizo con chile, chori chile
-        - Cantidades: el número puede aparecer ANTES o DESPUÉS del guiso ("10 pren", "pren 10", "pren: 10", "pren - 10", "10 de prensado").
+        - Cantidades: el número puede aparecer ANTES o DESPUÉS del guiso ("15 PRENSADO", "pren 10", "pren: 10", "pren - 10", "10 de prensado").
+        - MODIFICADORES GLOBALES AL MARGEN (CRÍTICO): si en un costado, abajo o arriba aparece una nota como "+ 1 de cada una", "+1 de cada uno", "+1 c/u", "+2 c/u", "y 1 más de cada", "x2", "doble", APLÍCALE ese ajuste matemáticamente a CADA UNO de los guisos de la lista!
+          Ejemplo:
+          "15 PRENSADO, 15 REQUESON, 15 CHILE c/QUESO, 10 FRIJOLES, 5 QUESO" + "+ 1 de cada una"
+          -> Prensado: 16, Requesón: 16, Chile c/ queso: 16, Frijoles: 11, Queso: 6 (Total: 65 pz).
+          Explícalo claramente en summaryNotes.
         - Operaciones y marcas: si hay sumas ("5+5", "10 y 4"), súmalas. Si hay marcas de conteo (palitos ||||), cuéntalas.
         - Correcciones y tachaduras: si un número está tachado y reescrito al lado, o en WhatsApp un mensaje posterior corrige el anterior ("perdón, de rajas ponme 8 en vez de 6"), usa EXCLUSIVAMENTE el valor final corregido y anótalo brevemente en summaryNotes.
         - Múltiples renglones del mismo guiso (sin corrección): súmalos para obtener el total de ese guiso.
-        - Validación matemática inteligente: si la imagen muestra un total escrito (ej. "Total 80", "Josué 90", "= 64"), suma tus cantidades extraídas y compáralas con ese total. Si algún dígito manuscrito es ambiguo (ej. 3 vs 8, 1 vs 7, 5 vs 6), usa el total escrito como restricción matemática para deducir el dígito correcto. Si aun así hay diferencia real en la nota original, NO inventes cantidades falsas: reporta exactamente lo que dice la nota y agrega una advertencia clara en "warnings".
-        - Mapeo al catálogo: usa SIEMPRE el nombre exacto del catálogo de guisos provisto por el usuario cuando corresponda. Solo crea un guiso nuevo (isNewComida=true) si claramente pide un guiso que no existe en el catálogo (ej. Deshebrada, Picadillo, Papas, Asado, Discada, Verde, Rojo).
-        - Punto de venta: detecta si la imagen menciona algún punto de venta del catálogo (ej. Josué/JOSU, Colonia/COLO, Jaco/CHEV, Jacobo/HUAR/Huarache, Pedidos/PEDI, Ruth/RUTH) y devuelve su código selector exacto. Si no se menciona, deja detectedPointOfSale vacío "".
-        - Presentación sugerida: si menciona un nombre de variante o total (ej. "90", "80", "Especial 64"), devuélvelo en suggestedPresentation; si no, deja "".
+        - Validación matemática inteligente: si la imagen muestra un total escrito (ej. "Total 80", "Josué 90", "= 64"), suma tus cantidades extraídas y compáralas con ese total. Si algún dígito manuscrito es ambiguo (ej. 3 vs 8, 1 vs 7, 5 vs 6), usa el total escrito como restricción matemática para deducir el dígito correcto. Si aun así hay diferencia real, NO inventes cantidades falsas: reporta exactamente lo que dice la nota y agrega una advertencia clara en "warnings".
+        - Mapeo al catálogo: usa SIEMPRE el nombre exacto del catálogo de guisos provisto por el usuario cuando corresponda. Si aparece un guiso compuesto distinto al catálogo (por ejemplo "Chile c/ queso" cuando solo existe "Chile"), regístralo con su nombre limpio ("Chile c/ queso") y marca isNewComida=true.
+        - Punto de venta: detecta si la imagen menciona algún punto de venta del catálogo (ej. Josué/JOSU, Colonia/COLO, Jaco/CHEV, Jacobo/HUAR/Huarache, Pedidos/PEDI, Ruth/RUTH) y devuelve su código selector exacto. Si la nota trae el nombre de un negocio/cliente particular (ej. "Ferretería La Batalla - Erica"), usa "PEDI" si existe en el catálogo y coloca el nombre del cliente/negocio en suggestedPresentation!
+        - Presentación sugerida: si menciona un negocio, cliente, o nombre de variante (ej. "Ferretería La Batalla (Erica)", "Especial 64"), devuélvelo en suggestedPresentation (sin pasar de 50 caracteres). Si solo menciona un número igual al total, déjalo en "".
         - Nunca devuelvas cantidades negativas. Si un guiso aparece explícitamente con 0, puedes omitirlo o poner 0.
         - Responde SIEMPRE estrictamente en el JSON definido por el esquema, con notas en español claro y conciso.
     """.trimIndent()
@@ -110,26 +119,26 @@ object ProductionVariantAiScanner {
         Schema.obj(
             properties = mapOf(
                 "detectedPointOfSale" to Schema.string(
-                    description = "Código selector exacto del punto de venta detectado (ej. JOSU, COLO, CHEV, HUAR, PEDI, RUTH) o cadena vacía si no aparece en la imagen."
+                    description = "Código selector exacto del punto de venta detectado (ej. JOSU, COLO, CHEV, HUAR, PEDI, RUTH) o cadena vacía si no aplica."
                 ),
                 "suggestedPresentation" to Schema.string(
-                    description = "Nombre o número de presentación detectado (ej. '90', '80', 'Especial 70') o cadena vacía si no aparece."
+                    description = "Nombre del cliente/negocio/variante detectado (ej. 'Ferreteria La Batalla (Erica)', 'Especial 70') o cadena vacía si no aparece."
                 ),
                 "expectedTotalPieces" to Schema.integer(
                     description = "Total de piezas escrito explícitamente en la imagen (0 si no se escribió ningún total)."
                 ),
                 "items" to Schema.array(
-                    description = "Lista de guisos y cantidades extraídas de la imagen.",
+                    description = "Lista de guisos y cantidades FINALES (ya aplicando modificadores globales como '+1 de cada una').",
                     items = Schema.obj(
                         properties = mapOf(
                             "comidaName" to Schema.string(
-                                description = "Nombre exacto del guiso del catálogo del usuario, o nombre limpio capitalizado si es un guiso nuevo."
+                                description = "Nombre exacto del guiso del catálogo del usuario, o nombre limpio capitalizado si es un guiso nuevo o compuesto (ej. 'Chile c/ queso')."
                             ),
                             "quantity" to Schema.integer(
-                                description = "Cantidad entera no negativa de piezas para este guiso."
+                                description = "Cantidad entera final no negativa de piezas para este guiso."
                             ),
                             "rawSourceText" to Schema.string(
-                                description = "Texto o abreviatura original observada en la imagen (ej. 'chq 8', 'pren 20')."
+                                description = "Texto original observado en la imagen (ej. '15 PRENSADO (+1 c/u)')."
                             ),
                             "confidence" to Schema.string(
                                 description = "Nivel de confianza de esta línea: ALTA, MEDIA o BAJA."
@@ -144,7 +153,7 @@ object ProductionVariantAiScanner {
                     description = "Confianza global de la lectura: ALTA, MEDIA o BAJA."
                 ),
                 "summaryNotes" to Schema.string(
-                    description = "Resumen breve en español explicando lo que se descifró (especialmente abreviaturas o letra difícil)."
+                    description = "Resumen breve en español explicando lo descifrado, modificadores globales (+1 de cada una) y cliente si aplica."
                 ),
                 "warnings" to Schema.array(
                     description = "Lista de advertencias cortas en español si algún número estaba borroso, tachado o la suma no coincide con el total escrito.",
@@ -155,11 +164,11 @@ object ProductionVariantAiScanner {
     }
 
     private val primaryModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+        Firebase.ai.generativeModel(
             modelName = PRIMARY_MODEL,
             generationConfig = generationConfig {
                 temperature = 0.1f
-                maxOutputTokens = 4096
+                maxOutputTokens = MAX_OUTPUT_TOKENS
                 responseMimeType = "application/json"
                 responseSchema = this@ProductionVariantAiScanner.responseSchema
                 thinkingConfig = thinkingConfig {
@@ -171,11 +180,11 @@ object ProductionVariantAiScanner {
     }
 
     private val fallbackModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+        Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL,
             generationConfig = generationConfig {
                 temperature = 0.1f
-                maxOutputTokens = 4096
+                maxOutputTokens = MAX_OUTPUT_TOKENS
                 responseMimeType = "application/json"
                 responseSchema = this@ProductionVariantAiScanner.responseSchema
                 thinkingConfig = thinkingConfig {
@@ -301,7 +310,7 @@ object ProductionVariantAiScanner {
         }.orEmpty()
 
         val userPrompt = """
-            Analiza cuidadosamente esta imagen (puede ser captura de WhatsApp/chat o foto de papel escrito a mano con letra difícil o abreviaturas) y extrae la distribución de piezas por guiso para crear una variante de producción.
+            Analiza cuidadosamente esta imagen (puede ser captura de WhatsApp/chat o foto de libreta/papel escrito a mano con tinta roja o azul, manchas, abreviaturas o notas al margen) y extrae la distribución de piezas por guiso para crear una variante de producción.
 
             CATÁLOGO DE PUNTOS DE VENTA DISPONIBLES:
             $posContext
@@ -311,10 +320,12 @@ object ProductionVariantAiScanner {
             [$comidasContext]
 
             Instrucciones adicionales:
-            1. Examina cada línea, número, abreviatura, suma, corrección o tachadura en la imagen.
-            2. Si hay un total escrito, verifica la suma de tus ítems contra ese total para desambiguar dígitos manuscritos dudosos.
-            3. En summaryNotes, explica de forma muy breve qué abreviaturas o notas manuscritas descifraste (ej. "Descifrado: pren->Prensado 20, chq->Choriqueso 8").
-            4. Devuelve únicamente el JSON estructurado según el esquema.
+            1. Examina cada línea, número, abreviatura, suma, corrección o tachadura en la imagen. Ignora manchas de tinta o líneas de libreta.
+            2. REVISA LOS MÁRGENES: si aparece "+ 1 de cada una", "+1 c/u", "+2 a cada uno", "x2", etc., súmalo/aplícalo a CADA guiso listado y anota el cálculo en summaryNotes.
+            3. Si la nota trae un nombre de negocio/cliente (ej. "Ferretería La Batalla - Erica"), usa "PEDI" si existe en el catálogo y coloca ese nombre en suggestedPresentation.
+            4. Si hay un total escrito, verifica la suma de tus ítems contra ese total para desambiguar dígitos manuscritos dudosos.
+            5. Si aparece un guiso compuesto distinto al catálogo (ej. "Chile c/ queso" cuando solo hay "Chile"), consérvalo limpio con isNewComida=true.
+            6. Devuelve únicamente el JSON estructurado según el esquema.
         """.trimIndent()
 
         val promptContent = content {
@@ -328,18 +339,18 @@ object ProductionVariantAiScanner {
             withTimeout(PRIMARY_TIMEOUT_MS) {
                 collectStreamText(primaryModel, promptContent)
             }
-        } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) {
-                Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms, falling back to $FALLBACK_MODEL", e)
-                onStatusUpdate("Reintentando análisis rápido...")
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    collectStreamText(fallbackModel, promptContent)
-                }
-            } else {
-                throw e
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms, falling back to $FALLBACK_MODEL", e)
+            onStatusUpdate("Reintentando análisis rápido...")
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                collectStreamText(fallbackModel, promptContent)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (isTransientFallbackError(e)) {
+                currentCoroutineContext().ensureActive()
                 Log.w(TAG, "Primary model transient failure (${e.message}), falling back to $FALLBACK_MODEL", e)
                 onStatusUpdate("Reintentando con motor alterno...")
                 withTimeout(FALLBACK_TIMEOUT_MS) {
@@ -368,21 +379,55 @@ object ProductionVariantAiScanner {
     ): String {
         val sb = StringBuilder()
         model.generateContentStream(promptContent).collect { chunk ->
-            chunk.text?.let { sb.append(it) }
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                sb.append(delta)
+            }
         }
         return sb.toString().trim()
     }
 
+    private val transientHttpRegex = Regex("\\b(?:429|503|504)\\b")
+    private val nonTransientHttpRegex = Regex("\\b(?:400|401|403)\\b")
+    private val transientPhrases = listOf(
+        "unavailable",
+        "overloaded",
+        "high demand",
+        "resource exhausted",
+        "resource_exhausted",
+        "quota",
+        "rate limit",
+        "too many requests",
+        "deadline exceeded"
+    )
+
     private fun isTransientFallbackError(e: Exception): Boolean {
-        if (e is QuotaExceededException) return true
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
-            val msg = e.message.orEmpty()
-            return msg.contains("429") || msg.contains("503") || msg.contains("504") ||
-                msg.contains("overloaded", ignoreCase = true) ||
-                msg.contains("unavailable", ignoreCase = true) ||
-                msg.contains("resource exhausted", ignoreCase = true)
+            val msg = e.message.orEmpty().lowercase(Locale.ROOT)
+            if ("app check" in msg || nonTransientHttpRegex.containsMatchIn(msg)) {
+                return false
+            }
+            return transientHttpRegex.containsMatchIn(msg) ||
+                transientPhrases.any { phrase -> phrase in msg }
         }
         return false
+    }
+
+    private fun parseJsonSafely(rawJson: String): JSONObject {
+        val trimmed = rawJson.trim()
+        return try {
+            JSONObject(trimmed)
+        } catch (firstErr: Exception) {
+            // Defensive extraction if a fallback response includes stray preamble or markdown fences
+            val startIdx = trimmed.indexOf('{')
+            val endIdx = trimmed.lastIndexOf('}')
+            if (startIdx >= 0 && endIdx > startIdx) {
+                JSONObject(trimmed.substring(startIdx, endIdx + 1))
+            } else {
+                throw firstErr
+            }
+        }
     }
 
     private fun parseAndNormalizeResponse(
@@ -390,7 +435,7 @@ object ProductionVariantAiScanner {
         activePoints: List<ActiveProductionPoint>,
         orderedComidas: List<String>
     ): ScannedProductionVariantResult {
-        val json = JSONObject(rawJson)
+        val json = parseJsonSafely(rawJson)
 
         val rawPos = json.optString("detectedPointOfSale", "").trim()
         val resolvedPosCode = resolveSelectorCode(rawPos, activePoints)
@@ -509,6 +554,8 @@ object ProductionVariantAiScanner {
             "chorizo" to "choriso",
             "chori" to "choriso",
             "frijol" to "frijoles",
+            "frisol" to "frijoles",
+            "frisoles" to "frijoles",
             "frijoles con queso" to "frijoles",
             "raja" to "rajas",
             "rajas con queso" to "rajas",
@@ -527,6 +574,9 @@ object ProductionVariantAiScanner {
             "chorizo chile" to "chorichile",
             "chile rojo" to "chile",
             "chile verde" to "chile",
+            "chile con queso" to "chile c queso",
+            "chile c queso" to "chile c queso",
+            "chile y queso" to "chile c queso",
             "asadero" to "queso"
         )
         val mappedAlias = canonicalAliases[normInput]

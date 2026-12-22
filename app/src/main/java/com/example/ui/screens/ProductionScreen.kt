@@ -124,7 +124,11 @@ import com.example.ui.components.ProductionTimerCircularSelectorModal
 import com.example.ui.components.ProductionVariantAiScanCard
 import com.example.ui.components.ProductionWhatsAppNumberModule
 import com.example.ui.components.SafeModalDialog
+import com.example.ui.components.WhatsAppOrdersProductionDialog
 import com.example.ui.theme.JetBrainsMonoFamily
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
@@ -165,6 +169,7 @@ fun ProductionScreen(
     var showGeneratorSelectorDialog by rememberSaveable { mutableStateOf(false) }
     var showDatabaseDialog by rememberSaveable { mutableStateOf(false) }
     var showShareWhatsAppDialog by rememberSaveable { mutableStateOf(false) }
+    var showWhatsAppOrdersDialog by rememberSaveable { mutableStateOf(false) }
     var showAppearanceDialog by rememberSaveable { mutableStateOf(false) }
     var editingPreset by remember { mutableStateOf<ProductionPreset?>(null) }
     var cloningPreset by remember { mutableStateOf<ProductionPreset?>(null) }
@@ -673,6 +678,87 @@ fun ProductionScreen(
         )
     }
 
+    if (showWhatsAppOrdersDialog) {
+        val existingPediTotalsByBatch = remember(batchSelectionMaps, deduplicatedPresets) {
+            val byId = deduplicatedPresets.associateBy { it.id }
+            (1..6).associateWith { batchNum ->
+                val pediId = batchSelectionMaps[batchNum]?.get("PEDIDOS")
+                pediId?.let { byId[it]?.distribution?.values?.sum() } ?: 0L
+            }
+        }
+        WhatsAppOrdersProductionDialog(
+            orderedComidas = orderedComidas,
+            whatsappPhone = productionWhatsAppPhone,
+            existingPediTotalsByBatch = existingPediTotalsByBatch,
+            onApplyToProduction = { targetBatch, totalsByComida, mergeWithExistingPedi, ordersCount, _ ->
+                val byId = deduplicatedPresets.associateBy { it.id }
+                val targetMap = batchSelectionMaps[targetBatch]
+                val existingPreset = targetMap?.get("PEDIDOS")?.let { byId[it] }
+
+                val mergedDistribution = linkedMapOf<String, Long>()
+                if (mergeWithExistingPedi && existingPreset != null) {
+                    existingPreset.distribution.forEach { (k, v) ->
+                        if (v > 0L) mergedDistribution[k] = (mergedDistribution[k] ?: 0L) + v
+                    }
+                }
+                totalsByComida.forEach { (k, v) ->
+                    if (v > 0L) mergedDistribution[k] = (mergedDistribution[k] ?: 0L) + v
+                }
+
+                val totalPieces = mergedDistribution.values.sum()
+                val dateTag = SimpleDateFormat("dd/MM", Locale("es", "MX")).format(Date())
+                val presentationLabel = if (mergeWithExistingPedi && existingPreset != null) {
+                    "WA $dateTag + $ordersCount ($totalPieces pz)".take(78)
+                } else {
+                    "WA $dateTag ($ordersCount ped)".take(78)
+                }
+
+                val newPreset = ProductionPreset(
+                    id = UUID.randomUUID().toString(),
+                    userId = resolvedUserId,
+                    pointOfSale = "PEDI",
+                    pointName = "PEDI",
+                    presentationLabel = presentationLabel,
+                    presentation = presentationLabel,
+                    totalPieces = totalPieces,
+                    distribution = mergedDistribution,
+                    distributionJson = ProductionPreset.encodeDistributionLong(mergedDistribution)
+                ).normalized()
+
+                onSavePreset(newPreset)
+
+                // Immediately assign the new PEDI preset to the selected horneada and sync board config
+                if (targetMap != null) {
+                    targetMap["PEDIDOS"] = newPreset.id
+                }
+                val presetByIdWithNew = byId + (newPreset.id to newPreset)
+                val encoded = ProductionPreset.encodeBoardBatchSelections(
+                    batches = batchSelectionMaps.mapValues { it.value.toMap() },
+                    presetsById = presetByIdWithNew,
+                    whatsappPhone = productionWhatsAppPhone,
+                    whatsappName = productionWhatsAppName,
+                    styleEncoded = tableAppearanceEncoded
+                )
+                lastAppliedBoardJson = encoded
+                boardPrefs.edit().putString("board_json_$resolvedUserId", encoded).apply()
+                onSavePreset(
+                    ProductionPreset.createBoardConfigPreset(
+                        userId = resolvedUserId,
+                        encodedSelectionsJson = encoded
+                    )
+                )
+
+                Toast.makeText(
+                    context,
+                    "Pedidos sumados a H$targetBatch ($totalPieces pz)",
+                    Toast.LENGTH_SHORT
+                ).show()
+                showWhatsAppOrdersDialog = false
+            },
+            onDismiss = { showWhatsAppOrdersDialog = false }
+        )
+    }
+
     if (showShareWhatsAppDialog) {
         ProductionShareWhatsAppDialog(
             whatsappName = productionWhatsAppName,
@@ -765,27 +851,62 @@ fun ProductionScreen(
                             }
                         }
 
-                        Button(
-                            onClick = { showGeneratorSelectorDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF2E7D32),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("open_production_selector_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(19.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Generar Producción",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Button(
+                                onClick = { showGeneratorSelectorDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF2E7D32),
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp)
+                                    .testTag("open_production_selector_button")
+                            ) {
+                                Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Generar Tabla",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = { showWhatsAppOrdersDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = Color(0xFF25D366).copy(alpha = 0.18f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp)
+                                    .testTag("open_whatsapp_orders_parser_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color(0xFF16A34A),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Pedidos WA",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         // WhatsApp Contact Registration Module + "Compartir" Action Button
@@ -2936,7 +3057,7 @@ private fun ProductionPresetEditorDialog(
                                 }
 
                             if (scanResult.suggestedPresentation.isNotBlank()) {
-                                val trimmedPres = scanResult.suggestedPresentation.trim()
+                                val trimmedPres = scanResult.suggestedPresentation.trim().take(78)
                                 // Keep blank when purely equal to detected sum so auto-presentation stays reactive
                                 presentationName = if (trimmedPres == scanResult.detectedSumPieces.toString()) {
                                     ""

@@ -21,6 +21,8 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -99,6 +101,7 @@ enum class ProductionAiScanLaunchTrigger {
  * - Zoomable image viewer so the user can visually cross-check decoded handwriting right while editing
  * - Transparent loading, decoded summary/abbreviations notes, mismatch warnings, and retryable errors.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProductionVariantAiScanCard(
     activePoints: List<ActiveProductionPoint>,
@@ -585,6 +588,42 @@ fun ProductionVariantAiScanCard(
                             }
 
                             if (showDecodedDetails) {
+                                if (successResult.items.isNotEmpty()) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        successResult.items.forEach { item ->
+                                            val chipBg = if (item.isNewComida) {
+                                                MaterialTheme.colorScheme.secondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                            }
+                                            val chipFg = if (item.isNewComida) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = chipBg
+                                            ) {
+                                                Text(
+                                                    text = buildString {
+                                                        append("${item.comidaName}: ${item.quantity}")
+                                                        if (item.isNewComida) append(" (nuevo)")
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = chipFg,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if (successResult.summaryNotes.isNotBlank()) {
                                     Text(
                                         text = successResult.summaryNotes,
