@@ -652,6 +652,7 @@ fun ProductionScreen(
             onAiAutoTriggerConsumed = { presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE },
             activePoints = activeProductionPoints,
             orderedComidas = orderedComidas,
+            whatsappPhone = productionWhatsAppPhone,
             onDismiss = {
                 showCreatePresetDialog = false
                 editingPreset = null
@@ -2900,6 +2901,7 @@ private fun ProductionPresetEditorDialog(
     onAiAutoTriggerConsumed: () -> Unit = {},
     activePoints: List<ActiveProductionPoint>,
     orderedComidas: List<String>,
+    whatsappPhone: String = "",
     onDismiss: () -> Unit,
     onSave: (ProductionPreset) -> Unit,
     onDelete: (String) -> Unit
@@ -2946,6 +2948,9 @@ private fun ProductionPresetEditorDialog(
                 put(k, v.toString())
             }
         }
+    }
+    var lastScannedCustomKeys by remember(initialPreset?.id, cloneSourcePreset?.id) {
+        mutableStateOf<Set<String>>(emptySet())
     }
 
     val totalCalculated = quantitiesMap.values.sumOf { it.toLongOrNull() ?: 0L }
@@ -3047,6 +3052,7 @@ private fun ProductionPresetEditorDialog(
                         activePoints = activePoints,
                         orderedComidas = orderedComidas,
                         currentPointCode = pointOfSale,
+                        whatsappPhone = whatsappPhone,
                         initialAutoTrigger = initialAiAutoTrigger,
                         onAutoTriggerConsumed = onAiAutoTriggerConsumed,
                         onScanSuccess = { scanResult ->
@@ -3068,15 +3074,23 @@ private fun ProductionPresetEditorDialog(
                                 presentationName = ""
                             }
 
-                            if (scanResult.distribution.isNotEmpty()) {
-                                // Reset existing rows to 0 so stale values don't pollute the scanned distribution
-                                val existingKeys = quantitiesMap.keys.toList()
-                                existingKeys.forEach { key ->
-                                    quantitiesMap[key] = "0"
+                            // Remove previously scanned custom keys that were reassigned or omitted
+                            val catalogKeys = orderedComidas.toSet()
+                            val incomingDistKeys = scanResult.distribution.keys
+                            lastScannedCustomKeys.forEach { oldCustom ->
+                                if (oldCustom !in catalogKeys && oldCustom !in incomingDistKeys) {
+                                    quantitiesMap.remove(oldCustom)
                                 }
-                                scanResult.distribution.forEach { (comida, qty) ->
-                                    quantitiesMap[comida] = qty.coerceAtLeast(0L).toString()
-                                }
+                            }
+                            lastScannedCustomKeys = incomingDistKeys.filter { it !in catalogKeys }.toSet()
+
+                            // Reset existing rows to 0 so stale values don't pollute the resolved distribution
+                            val existingKeys = quantitiesMap.keys.toList()
+                            existingKeys.forEach { key ->
+                                quantitiesMap[key] = "0"
+                            }
+                            scanResult.distribution.forEach { (comida, qty) ->
+                                quantitiesMap[comida] = qty.coerceAtLeast(0L).toString()
                             }
                         }
                     )

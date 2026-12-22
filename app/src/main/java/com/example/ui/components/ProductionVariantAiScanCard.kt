@@ -38,17 +38,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SortByAlpha
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -89,7 +96,9 @@ import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.assistant.ProductionAiScanState
 import com.example.assistant.ProductionVariantAiScanner
+import com.example.assistant.ResolvedProductionScanResult
 import com.example.assistant.ScannedProductionVariantResult
+import com.example.assistant.UnknownComidaResolution
 import com.example.ui.screens.ActiveProductionPoint
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.getLocalDebugAppCheckToken
@@ -117,6 +126,7 @@ fun ProductionVariantAiScanCard(
     activePoints: List<ActiveProductionPoint>,
     orderedComidas: List<String>,
     currentPointCode: String,
+    whatsappPhone: String = "",
     initialAutoTrigger: ProductionAiScanLaunchTrigger = ProductionAiScanLaunchTrigger.NONE,
     onAutoTriggerConsumed: () -> Unit = {},
     onScanSuccess: (ScannedProductionVariantResult) -> Unit,
@@ -127,12 +137,69 @@ fun ProductionVariantAiScanCard(
     val scope = rememberCoroutineScope()
 
     var scanState by remember { mutableStateOf<ProductionAiScanState>(ProductionAiScanState.Idle) }
+    var rawScanResult by remember { mutableStateOf<ScannedProductionVariantResult?>(null) }
+    var unknownResolutions by remember { mutableStateOf<Map<String, UnknownComidaResolution>>(emptyMap()) }
+    var expandedUnknownName by remember { mutableStateOf<String?>(null) }
+    var sortCustomerOrdersAlpha by remember { mutableStateOf(true) }
+
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lastImageUri by remember { mutableStateOf<Uri?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var showZoomDialog by remember { mutableStateOf(false) }
+    var showOrdersImageZoomDialog by remember { mutableStateOf(false) }
     var showDecodedDetails by remember { mutableStateOf(true) }
     var cameraPermissionDeniedMsg by remember { mutableStateOf<String?>(null) }
+
+    val resolvedScan: ResolvedProductionScanResult? = remember(rawScanResult, unknownResolutions, orderedComidas) {
+        rawScanResult?.let { raw ->
+            ProductionVariantAiScanner.applyComidaResolutions(
+                rawResult = raw,
+                resolutions = unknownResolutions,
+                orderedComidas = orderedComidas
+            )
+        }
+    }
+
+    val generatedOrdersBitmap: Bitmap? = remember(resolvedScan, sortCustomerOrdersAlpha, currentPointCode) {
+        val current = resolvedScan ?: return@remember null
+        val orders = current.resolvedResult.customerOrders
+        if (orders.isEmpty()) return@remember null
+        val totals = current.resolvedResult.distribution.ifEmpty {
+            linkedMapOf<String, Long>().apply {
+                orders.forEach { order ->
+                    order.items.forEach { line ->
+                        this[line.comidaName] = (this[line.comidaName] ?: 0L) + line.quantity
+                    }
+                }
+            }
+        }
+        val label = current.resolvedResult.suggestedPresentation
+            .ifBlank { current.resolvedResult.detectedPointSelectorCode ?: currentPointCode }
+        renderOrganizedOrdersBitmap(
+            orders = orders,
+            totalsByComida = totals,
+            batchLabel = label,
+            sortAlphabetically = sortCustomerOrdersAlpha,
+            headerTitle = "LISTA PARA EMBOLSAR",
+            appliedReplacements = current.appliedReplacements
+        )
+    }
+
+    fun applyUnknownResolution(comidaName: String, resolution: UnknownComidaResolution) {
+        val raw = rawScanResult ?: return
+        val nextMap = unknownResolutions.toMutableMap().apply {
+            this[comidaName] = resolution
+        }
+        unknownResolutions = nextMap
+        val nextResolved = ProductionVariantAiScanner.applyComidaResolutions(
+            rawResult = raw,
+            resolutions = nextMap,
+            orderedComidas = orderedComidas
+        )
+        expandedUnknownName = nextResolved.pendingUnknownNames.firstOrNull()
+        scanState = ProductionAiScanState.Success(nextResolved.resolvedResult)
+        onScanSuccess(nextResolved.resolvedResult)
+    }
 
     fun runAiScan(imageUri: Uri, cachedBitmap: Bitmap? = null) {
         val isNewSelection = imageUri != lastImageUri
@@ -156,9 +223,21 @@ fun ProductionVariantAiScanCard(
                         scanState = ProductionAiScanState.Scanning(statusMsg)
                     }
                 )
-                scanState = ProductionAiScanState.Success(result)
+                rawScanResult = result
+                val initialUnknowns = result.items
+                    .filter { it.isNewComida && it.quantity > 0L }
+                    .associate { it.comidaName to (UnknownComidaResolution.Pending as UnknownComidaResolution) }
+                unknownResolutions = initialUnknowns
+                expandedUnknownName = initialUnknowns.keys.firstOrNull()
+
+                val initialResolved = ProductionVariantAiScanner.applyComidaResolutions(
+                    rawResult = result,
+                    resolutions = initialUnknowns,
+                    orderedComidas = orderedComidas
+                )
+                scanState = ProductionAiScanState.Success(initialResolved.resolvedResult)
                 showDecodedDetails = true
-                onScanSuccess(result)
+                onScanSuccess(initialResolved.resolvedResult)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -257,6 +336,14 @@ fun ProductionVariantAiScanCard(
         ZoomableScannedImageDialog(
             bitmap = previewBitmap!!,
             onDismiss = { showZoomDialog = false }
+        )
+    }
+
+    // Zoomable fullscreen viewer for the generated per-person bagging sheet image
+    if (showOrdersImageZoomDialog && generatedOrdersBitmap != null) {
+        ZoomableScannedImageDialog(
+            bitmap = generatedOrdersBitmap,
+            onDismiss = { showOrdersImageZoomDialog = false }
         )
     }
 
@@ -635,15 +722,20 @@ fun ProductionVariantAiScanCard(
                 }
             }
 
-            // Decoded AI Summary & Warnings Panel
+            // Decoded AI Summary, Unknown-Variant Resolution & Per-Person Bagging Image
             AnimatedVisibility(
                 visible = scanState is ProductionAiScanState.Success,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
-                val successResult = (scanState as? ProductionAiScanState.Success)?.result
+                val successResult = resolvedScan?.resolvedResult
+                    ?: (scanState as? ProductionAiScanState.Success)?.result
+                val unknownItems = resolvedScan?.unknownItems.orEmpty()
+                val pendingUnknowns = resolvedScan?.pendingUnknownNames.orEmpty()
+                val appliedReplacements = resolvedScan?.appliedReplacements.orEmpty()
+
                 if (successResult != null) {
-                    val hasWarnings = successResult.warnings.isNotEmpty()
+                    val hasWarnings = successResult.warnings.isNotEmpty() || pendingUnknowns.isNotEmpty()
                     val badgeColor = when {
                         hasWarnings || successResult.confidenceLevel == "BAJA" ->
                             MaterialTheme.colorScheme.tertiaryContainer
@@ -660,156 +752,615 @@ fun ProductionVariantAiScanCard(
                         else ->
                             MaterialTheme.colorScheme.onSecondaryContainer
                     }
+                    val emerald = Color(0xFF10B981)
+                    val whatsAppGreen = Color(0xFF25D366)
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ai_scan_success_summary")
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = if (hasWarnings) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = if (hasWarnings) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Formulario rellenado (${successResult.detectedSumPieces} pz)",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                        // 1. Interactive Unknown-Variant Resolution Cards (e.g. "Barbacoa" not in catalog)
+                        if (unknownItems.isNotEmpty()) {
+                            unknownItems.forEach { unknownItem ->
+                                val resolution = unknownResolutions[unknownItem.comidaName]
+                                    ?: UnknownComidaResolution.Pending
+                                val isExpanded = resolution is UnknownComidaResolution.Pending ||
+                                    expandedUnknownName == unknownItem.comidaName
 
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = badgeColor
-                                ) {
-                                    Text(
-                                        text = "Confianza ${successResult.confidenceLevel}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = badgeTextColor,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            if (showDecodedDetails) {
-                                if (successResult.items.isNotEmpty()) {
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                if (isExpanded) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                        border = BorderStroke(
+                                            1.5.dp,
+                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.75f)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("ai_scan_unknown_resolution_${unknownItem.comidaName}")
                                     ) {
-                                        successResult.items.forEach { item ->
-                                            val chipBg = if (item.isNewComida) {
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                            }
-                                            val chipFg = if (item.isNewComida) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = chipBg
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.Top
                                             ) {
-                                                Text(
-                                                    text = buildString {
-                                                        append("${item.comidaName}: ${item.quantity}")
-                                                        if (item.isNewComida) append(" (nuevo)")
+                                                Icon(
+                                                    imageVector = Icons.Default.WarningAmber,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.tertiary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "En la lista hay \"${unknownItem.comidaName}\" (${unknownItem.quantity} pz)",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                                    )
+                                                    Text(
+                                                        text = "Esta variante no está en tu lista. ¿La agrego o se asignará a otra variante esa cantidad?",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f)
+                                                    )
+                                                }
+                                            }
+
+                                            // Option A: Reassign / merge into an existing catalog variant
+                                            if (orderedComidas.isNotEmpty()) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.SwapHoriz,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Text(
+                                                            text = "Asignar y sumar a otra presentación:",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+
+                                                    FlowRow(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        orderedComidas.forEach { targetComida ->
+                                                            val isSelectedTarget =
+                                                                (resolution as? UnknownComidaResolution.MapToExisting)?.targetComida == targetComida
+                                                            val currentTargetQty = rawScanResult?.distribution?.get(targetComida) ?: 0L
+                                                            Surface(
+                                                                onClick = {
+                                                                    applyUnknownResolution(
+                                                                        unknownItem.comidaName,
+                                                                        UnknownComidaResolution.MapToExisting(targetComida)
+                                                                    )
+                                                                },
+                                                                shape = RoundedCornerShape(10.dp),
+                                                                color = if (isSelectedTarget) {
+                                                                    emerald
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.surface
+                                                                },
+                                                                border = BorderStroke(
+                                                                    1.dp,
+                                                                    if (isSelectedTarget) emerald else MaterialTheme.colorScheme.outlineVariant
+                                                                ),
+                                                                modifier = Modifier
+                                                                    .heightIn(min = 48.dp)
+                                                                    .testTag("ai_scan_map_${unknownItem.comidaName}_to_$targetComida")
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = targetComida,
+                                                                        style = MaterialTheme.typography.labelMedium,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = if (isSelectedTarget) {
+                                                                            Color(0xFF052E16)
+                                                                        } else {
+                                                                            MaterialTheme.colorScheme.onSurface
+                                                                        }
+                                                                    )
+                                                                    if (currentTargetQty > 0L) {
+                                                                        Text(
+                                                                            text = "(+${unknownItem.quantity} → ${currentTargetQty + unknownItem.quantity})",
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontFamily = JetBrainsMonoFamily,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = if (isSelectedTarget) {
+                                                                                Color(0xFF052E16)
+                                                                            } else {
+                                                                                emerald
+                                                                            }
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Option B & C: Add as new variant OR Omit
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        applyUnknownResolution(
+                                                            unknownItem.comidaName,
+                                                            UnknownComidaResolution.AddAsNew
+                                                        )
                                                     },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                    modifier = Modifier
+                                                        .weight(1.3f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("ai_scan_add_new_${unknownItem.comidaName}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Add,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "Agregar nueva",
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        applyUnknownResolution(
+                                                            unknownItem.comidaName,
+                                                            UnknownComidaResolution.Omit
+                                                        )
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                    modifier = Modifier
+                                                        .weight(0.9f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("ai_scan_omit_${unknownItem.comidaName}")
+                                                ) {
+                                                    Text(
+                                                        text = "Omitir",
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    // Compact resolved summary pill with 1-tap "Cambiar"
+                                    val resolutionLabel = when (resolution) {
+                                        is UnknownComidaResolution.MapToExisting ->
+                                            "\"${unknownItem.comidaName}\" (${unknownItem.quantity} pz) → sumado a ${resolution.targetComida}"
+                                        is UnknownComidaResolution.AddAsNew ->
+                                            "\"${unknownItem.comidaName}\" (${unknownItem.quantity} pz) agregada como nueva"
+                                        is UnknownComidaResolution.Omit ->
+                                            "\"${unknownItem.comidaName}\" (${unknownItem.quantity} pz) omitida"
+                                        is UnknownComidaResolution.Pending -> ""
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = emerald.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, emerald.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = emerald,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = resolutionLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(
+                                                onClick = { expandedUnknownName = unknownItem.comidaName },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Cambiar",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = chipFg,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    fontWeight = FontWeight.Bold
                                                 )
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
 
-                                if (successResult.summaryNotes.isNotBlank()) {
-                                    Text(
-                                        text = successResult.summaryNotes,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                        // 2. Decoded Totals & Notes Card
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_scan_success_summary")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (hasWarnings) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = if (hasWarnings) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (pendingUnknowns.isNotEmpty()) {
+                                                "Pendiente confirmar ${pendingUnknowns.size} variante(s)"
+                                            } else {
+                                                "Formulario rellenado (${successResult.detectedSumPieces} pz)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
 
-                                successResult.warnings.forEach { warning ->
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
-                                        modifier = Modifier.fillMaxWidth()
+                                        color = badgeColor
                                     ) {
                                         Text(
-                                            text = "⚠ $warning",
+                                            text = "Confianza ${successResult.confidenceLevel}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeTextColor,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            maxLines = 1
                                         )
                                     }
                                 }
-                            }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(
-                                    onClick = { showDecodedDetails = !showDecodedDetails },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = if (showDecodedDetails) "Ocultar notas" else "Ver notas IA",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                if (showDecodedDetails) {
+                                    if (successResult.items.isNotEmpty()) {
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            successResult.items.forEach { item ->
+                                                val chipBg = if (item.isNewComida) {
+                                                    MaterialTheme.colorScheme.secondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                                }
+                                                val chipFg = if (item.isNewComida) {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = chipBg
+                                                ) {
+                                                    Text(
+                                                        text = buildString {
+                                                            append("${item.comidaName}: ${item.quantity}")
+                                                            if (item.isNewComida) append(" (nueva)")
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = chipFg,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (successResult.summaryNotes.isNotBlank()) {
+                                        Text(
+                                            text = successResult.summaryNotes,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    successResult.warnings.forEach { warning ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "⚠ $warning",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
                                 }
 
-                                if (previewBitmap != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     TextButton(
-                                        onClick = { showZoomDialog = true },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                        onClick = { showDecodedDetails = !showDecodedDetails },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ZoomIn,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "Ver imagen",
+                                            text = if (showDecodedDetails) "Ocultar notas" else "Ver notas IA",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold
                                         )
+                                    }
+
+                                    if (previewBitmap != null) {
+                                        TextButton(
+                                            onClick = { showZoomDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ZoomIn,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Ver foto original",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Per-Person Bagging List & High-Readability Generated Image (when names appear in the image)
+                        if (successResult.customerOrders.isNotEmpty() && generatedOrdersBitmap != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.2.dp, emerald.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_scan_customer_orders_panel")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Lista para embolsar (${successResult.customerOrders.size} personas)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (appliedReplacements.isNotEmpty()) {
+                                                    "Reemplazos aplicados automáticamente"
+                                                } else {
+                                                    "Toca la imagen para verla en pantalla completa"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Surface(
+                                            onClick = { sortCustomerOrdersAlpha = !sortCustomerOrdersAlpha },
+                                            shape = CircleShape,
+                                            color = if (sortCustomerOrdersAlpha) {
+                                                emerald.copy(alpha = 0.16f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerLow
+                                            },
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (sortCustomerOrdersAlpha) emerald.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
+                                            ),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.SortByAlpha,
+                                                    contentDescription = null,
+                                                    tint = if (sortCustomerOrdersAlpha) emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = if (sortCustomerOrdersAlpha) "A–Z" else "Lista",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (sortCustomerOrdersAlpha) emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Clean generated packing sheet preview (tap to zoom fullscreen while bagging)
+                                    Surface(
+                                        onClick = { showOrdersImageZoomDialog = true },
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("ai_scan_orders_image_preview")
+                                    ) {
+                                        Image(
+                                            bitmap = generatedOrdersBitmap.asImageBitmap(),
+                                            contentDescription = "Imagen limpia con lista de personas y gorditas para embolsar",
+                                            contentScale = ContentScale.FillWidth,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 360.dp)
+                                        )
+                                    }
+
+                                    // Fullscreen / Save / Share WhatsApp actions
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { showOrdersImageZoomDialog = true },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("ai_scan_zoom_orders_image_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ZoomIn,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Ampliar",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { saveOrganizedOrdersToGallery(context, generatedOrdersBitmap) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("ai_scan_save_orders_image_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Guardar",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        FilledTonalButton(
+                                            onClick = {
+                                                shareOrganizedOrdersViaWhatsApp(
+                                                    context = context,
+                                                    bitmap = generatedOrdersBitmap,
+                                                    rawPhone = whatsappPhone
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = whatsAppGreen.copy(alpha = 0.2f),
+                                                contentColor = Color(0xFF15803D)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1.1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("ai_scan_share_orders_image_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Share,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "WhatsApp",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }

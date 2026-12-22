@@ -53,6 +53,7 @@ data class ScannedProductionVariantResult(
     val expectedTotalPieces: Long?,
     val distribution: Map<String, Long>,
     val items: List<ScannedComidaItem>,
+    val customerOrders: List<ParsedCustomerOrder> = emptyList(),
     val confidenceLevel: String,
     val summaryNotes: String,
     val warnings: List<String>
@@ -60,6 +61,20 @@ data class ScannedProductionVariantResult(
     val detectedSumPieces: Long
         get() = distribution.values.sum()
 }
+
+sealed interface UnknownComidaResolution {
+    data object Pending : UnknownComidaResolution
+    data object AddAsNew : UnknownComidaResolution
+    data class MapToExisting(val targetComida: String) : UnknownComidaResolution
+    data object Omit : UnknownComidaResolution
+}
+
+data class ResolvedProductionScanResult(
+    val resolvedResult: ScannedProductionVariantResult,
+    val unknownItems: List<ScannedComidaItem>,
+    val pendingUnknownNames: List<String>,
+    val appliedReplacements: List<Pair<String, String>>
+)
 
 sealed interface ProductionAiScanState {
     data object Idle : ProductionAiScanState
@@ -115,7 +130,8 @@ object ProductionVariantAiScanner {
         - Correcciones y tachaduras: si un número está tachado y reescrito al lado, o en WhatsApp un mensaje posterior corrige el anterior ("perdón, de rajas ponme 8 en vez de 6"), usa EXCLUSIVAMENTE el valor final corregido y anótalo brevemente en summaryNotes.
         - Múltiples renglones del mismo guiso (sin corrección): súmalos para obtener el total de ese guiso.
         - Validación matemática inteligente: si la imagen muestra un total escrito (ej. "Total 80", "Josué 90", "= 64"), suma tus cantidades extraídas y compáralas con ese total. Si algún dígito manuscrito es ambiguo (ej. 3 vs 8, 1 vs 7, 5 vs 6), usa el total escrito como restricción matemática para deducir el dígito correcto. Si aun así hay diferencia real, NO inventes cantidades falsas: reporta exactamente lo que dice la nota y agrega una advertencia clara en "warnings".
-        - Mapeo al catálogo: usa SIEMPRE el nombre exacto del catálogo de guisos provisto por el usuario cuando corresponda. Si aparece un guiso compuesto distinto al catálogo (por ejemplo "Chile c/ queso" cuando solo existe "Chile"), regístralo con su nombre limpio ("Chile c/ queso") y marca isNewComida=true.
+        - Mapeo al catálogo (CRÍTICO): usa SIEMPRE el nombre exacto del catálogo de guisos provisto por el usuario cuando corresponda. Si aparece un guiso o presentación que NO existe en el catálogo (por ejemplo "Barbacoa", "Deshebrada", "Chicharrón verde" o un guiso compuesto como "Chile c/ queso" si no está en el catálogo), NUNCA lo sustituyas por tu cuenta por otro guiso del catálogo: consérvalo con su nombre limpio capitalizado (ej. "Barbacoa") y marca isNewComida=true para que el usuario decida si lo agrega o lo reasigna a otra presentación.
+        - LISTA DE PEDIDOS POR PERSONA (customerOrders): si la imagen muestra nombres de personas/clientes con las gorditas que pidió cada quien (ej. "Pedro: 2 queso, 4 prensado", "María 4 queso", listas de WhatsApp o libreta separadas por nombre de persona), extrae CADA persona en "customerOrders" con su nombre limpio capitalizado y sus guisos exactos (usando EXACTAMENTE los mismos nombres de comida que en "items", incluyendo guisos nuevos como "Barbacoa" sin sustituirlos). La suma por guiso de todas las personas debe coincidir con "items". Si la imagen es solo una lista general de producción sin nombres de personas individuales (o solo el nombre de un negocio/punto de venta global), devuelve customerOrders como arreglo vacío [].
         - Punto de venta: detecta si la imagen menciona algún punto de venta del catálogo (ej. Josué/JOSU, Colonia/COLO, Jaco/CHEV, Jacobo/HUAR/Huarache, Pedidos/PEDI, Ruth/RUTH) y devuelve su código selector exacto. Si la nota trae el nombre de un negocio/cliente particular (ej. "Ferretería La Batalla - Erica"), usa "PEDI" si existe en el catálogo y coloca el nombre del cliente/negocio en suggestedPresentation!
         - Presentación sugerida: si menciona un negocio, cliente, o nombre de variante (ej. "Ferretería La Batalla (Erica)", "Especial 64"), devuélvelo en suggestedPresentation (sin pasar de 50 caracteres). Si solo menciona un número igual al total, déjalo en "".
         - Nunca devuelvas cantidades negativas. Si un guiso aparece explícitamente con 0, puedes omitirlo o poner 0.
@@ -156,6 +172,32 @@ object ProductionVariantAiScanner {
                         )
                     )
                 ),
+                "customerOrders" to Schema.array(
+                    description = "Lista de pedidos por persona SOLO si la imagen incluye nombres de personas con sus gorditas; si es una lista general sin nombres de personas, devolver arreglo vacío [].",
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "customerName" to Schema.string(
+                                description = "Nombre limpio y capitalizado de la persona (ej. 'Pedro', 'María', 'Ana')."
+                            ),
+                            "note" to Schema.string(
+                                description = "Nota opcional breve de esa persona (ej. 'sin picante', 'aparte') o cadena vacía."
+                            ),
+                            "items" to Schema.array(
+                                description = "Guisos y cantidades exactas que pidió esta persona.",
+                                items = Schema.obj(
+                                    properties = mapOf(
+                                        "comidaName" to Schema.string(
+                                            description = "Nombre exacto del guiso (mismo nombre usado en items)."
+                                        ),
+                                        "quantity" to Schema.integer(
+                                            description = "Cantidad entera positiva de piezas para esta persona."
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                ),
                 "confidenceLevel" to Schema.string(
                     description = "Confianza global de la lectura: ALTA, MEDIA o BAJA."
                 ),
@@ -166,7 +208,8 @@ object ProductionVariantAiScanner {
                     description = "Lista de advertencias cortas en español si algún número estaba borroso, tachado o la suma no coincide con el total escrito.",
                     items = Schema.string()
                 )
-            )
+            ),
+            optionalProperties = listOf("customerOrders")
         )
     }
 
@@ -586,10 +629,11 @@ object ProductionVariantAiScanner {
             Instrucciones adicionales:
             1. Examina cada línea, número, abreviatura, suma, corrección o tachadura en la imagen. Ignora manchas de tinta o líneas de libreta.
             2. REVISA LOS MÁRGENES: si aparece "+ 1 de cada una", "+1 c/u", "+2 a cada uno", "x2", etc., súmalo/aplícalo a CADA guiso listado y anota el cálculo en summaryNotes.
-            3. Si la nota trae un nombre de negocio/cliente (ej. "Ferretería La Batalla - Erica"), usa "PEDI" si existe en el catálogo y coloca ese nombre en suggestedPresentation.
-            4. Si hay un total escrito, verifica la suma de tus ítems contra ese total para desambiguar dígitos manuscritos dudosos.
-            5. Si aparece un guiso compuesto distinto al catálogo (ej. "Chile c/ queso" cuando solo hay "Chile"), consérvalo limpio con isNewComida=true.
-            6. Devuelve únicamente el JSON estructurado según el esquema.
+            3. Si la imagen trae nombres de personas con las gorditas que quiere cada quien (ej. Pedro, María, Ana, etc.), extrae cada persona con sus piezas exactas en "customerOrders" y además suma los totales en "items".
+            4. Si la nota trae un nombre de negocio/cliente (ej. "Ferretería La Batalla - Erica"), usa "PEDI" si existe en el catálogo y coloca ese nombre en suggestedPresentation.
+            5. Si hay un total escrito, verifica la suma de tus ítems contra ese total para desambiguar dígitos manuscritos dudosos.
+            6. Si aparece un guiso que NO está en el catálogo (ej. "Barbacoa", "Deshebrada" o "Chile c/ queso" cuando solo hay "Chile"), consérvalo con su nombre limpio y isNewComida=true sin sustituirlo por otro guiso.
+            7. Devuelve únicamente el JSON estructurado según el esquema.
         """.trimIndent()
 
         val promptContent = content {
@@ -752,6 +796,89 @@ object ProductionVariantAiScanner {
             }
         }
 
+        val parsedCustomerOrders = mutableListOf<ParsedCustomerOrder>()
+        val customerOrdersArray = json.optJSONArray("customerOrders") ?: JSONArray()
+        for (i in 0 until customerOrdersArray.length()) {
+            val orderObj = customerOrdersArray.optJSONObject(i) ?: continue
+            val rawCustomerName = orderObj.optString("customerName", "").trim()
+            if (rawCustomerName.isBlank()) continue
+            val customerNote = orderObj.optString("note", "").trim()
+            val cItemsArray = orderObj.optJSONArray("items") ?: JSONArray()
+            val mergedOrderLines = linkedMapOf<String, Pair<Long, Boolean>>()
+            for (j in 0 until cItemsArray.length()) {
+                val cItemObj = cItemsArray.optJSONObject(j) ?: continue
+                val rawItemName = cItemObj.optString("comidaName", "").trim()
+                val qty = cItemObj.optLong("quantity", 0L).coerceAtLeast(0L)
+                if (rawItemName.isBlank() || qty <= 0L) continue
+                val catalogMatch = matchComidaToCatalog(rawItemName, orderedComidas)
+                val finalName = catalogMatch ?: cleanNewComidaName(rawItemName)
+                val isNew = catalogMatch == null
+                val prev = mergedOrderLines[finalName]
+                mergedOrderLines[finalName] = ((prev?.first ?: 0L) + qty) to (prev?.second ?: isNew)
+            }
+            if (mergedOrderLines.isNotEmpty()) {
+                val cleanCustomerName = rawCustomerName.split(Regex("\\s+")).joinToString(" ") { part ->
+                    part.replaceFirstChar { ch ->
+                        if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
+                    }
+                }.take(48)
+                parsedCustomerOrders.add(
+                    ParsedCustomerOrder(
+                        id = "img_order_${i}_${cleanCustomerName.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }}",
+                        customerName = cleanCustomerName,
+                        items = mergedOrderLines.entries.map { (name, pair) ->
+                            ParsedOrderLine(
+                                comidaName = name,
+                                quantity = pair.first,
+                                isNewComida = pair.second
+                            )
+                        },
+                        note = customerNote
+                    )
+                )
+            }
+        }
+
+        // If Gemini populated customerOrders with non-empty totals while items was empty, derive items from customerOrders
+        if (normalizedDistribution.isEmpty() && parsedCustomerOrders.isNotEmpty()) {
+            parsedCustomerOrders.forEach { order ->
+                order.items.forEach { line ->
+                    normalizedDistribution[line.comidaName] =
+                        (normalizedDistribution[line.comidaName] ?: 0L) + line.quantity
+                }
+            }
+            normalizedDistribution.forEach { (name, qty) ->
+                val isNew = matchComidaToCatalog(name, orderedComidas) == null
+                parsedItems.add(
+                    ScannedComidaItem(
+                        comidaName = name,
+                        quantity = qty,
+                        rawSourceText = "",
+                        confidence = confidenceLevel,
+                        isNewComida = isNew
+                    )
+                )
+            }
+        }
+
+        // Consolidate duplicate parsedItems by comidaName so each unknown/known item appears cleanly once
+        val consolidatedItems = linkedMapOf<String, ScannedComidaItem>()
+        parsedItems.forEach { item ->
+            val existing = consolidatedItems[item.comidaName]
+            if (existing == null) {
+                consolidatedItems[item.comidaName] = item
+            } else {
+                consolidatedItems[item.comidaName] = existing.copy(
+                    quantity = existing.quantity + item.quantity,
+                    isNewComida = existing.isNewComida || item.isNewComida,
+                    rawSourceText = listOf(existing.rawSourceText, item.rawSourceText)
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .joinToString(" + ")
+                )
+            }
+        }
+
         val sumPieces = normalizedDistribution.values.sum()
         if (expectedTotal != null && expectedTotal > 0L && sumPieces > 0L && sumPieces != expectedTotal) {
             val diffMsg = "El total escrito en la imagen ($expectedTotal pz) difiere de la suma detectada ($sumPieces pz). Revisa las cantidades antes de guardar."
@@ -760,7 +887,7 @@ object ProductionVariantAiScanner {
             }
         }
 
-        if (parsedItems.isEmpty()) {
+        if (consolidatedItems.isEmpty()) {
             warnings.add("No se detectaron cantidades claras de guisos en la imagen. Prueba acercando más la cámara o mejorando la luz.")
         }
 
@@ -769,16 +896,138 @@ object ProductionVariantAiScanner {
             suggestedPresentation = rawPresentation,
             expectedTotalPieces = expectedTotal,
             distribution = normalizedDistribution,
-            items = parsedItems,
+            items = consolidatedItems.values.toList(),
+            customerOrders = parsedCustomerOrders,
             confidenceLevel = confidenceLevel,
             summaryNotes = summaryNotes.ifBlank {
-                if (parsedItems.isNotEmpty()) {
-                    "Se detectaron ${parsedItems.size} guisos con un total de $sumPieces pz."
+                if (consolidatedItems.isNotEmpty()) {
+                    val customerSuffix = if (parsedCustomerOrders.isNotEmpty()) {
+                        " (${parsedCustomerOrders.size} personas)"
+                    } else {
+                        ""
+                    }
+                    "Se detectaron ${consolidatedItems.size} guisos con un total de $sumPieces pz$customerSuffix."
                 } else {
                     "No se encontraron guisos legibles en la imagen."
                 }
             },
             warnings = warnings
+        )
+    }
+
+    /**
+     * Applies user-chosen resolutions for unknown/unregistered comidas (e.g. "Barbacoa" -> "Requesón",
+     * add as new, or omit) consistently across BOTH the variant distribution AND every per-person
+     * customer order, merging quantities cleanly when mapped onto an existing catalog comida.
+     */
+    fun applyComidaResolutions(
+        rawResult: ScannedProductionVariantResult,
+        resolutions: Map<String, UnknownComidaResolution>,
+        orderedComidas: List<String>
+    ): ResolvedProductionScanResult {
+        val unknownItems = rawResult.items.filter { it.isNewComida && it.quantity > 0L }
+        val pendingNames = mutableListOf<String>()
+        val appliedReplacements = mutableListOf<Pair<String, String>>()
+
+        unknownItems.forEach { item ->
+            when (val res = resolutions[item.comidaName] ?: UnknownComidaResolution.Pending) {
+                is UnknownComidaResolution.Pending -> pendingNames.add(item.comidaName)
+                is UnknownComidaResolution.MapToExisting -> {
+                    appliedReplacements.add(item.comidaName to res.targetComida)
+                }
+                is UnknownComidaResolution.AddAsNew,
+                is UnknownComidaResolution.Omit -> Unit
+            }
+        }
+
+        fun resolveNameAndFlag(originalName: String, isNew: Boolean): Pair<String, Boolean>? {
+            if (!isNew) return originalName to false
+            return when (val res = resolutions[originalName] ?: UnknownComidaResolution.Pending) {
+                is UnknownComidaResolution.Pending,
+                is UnknownComidaResolution.Omit -> null
+                is UnknownComidaResolution.AddAsNew -> originalName to true
+                is UnknownComidaResolution.MapToExisting -> res.targetComida to false
+            }
+        }
+
+        // 1. Rebuild distribution & summary items in catalog order + explicitly added new comidas
+        val mergedDistribution = linkedMapOf<String, Long>()
+        val mergedItemsMap = linkedMapOf<String, ScannedComidaItem>()
+        rawResult.items.forEach { item ->
+            if (item.quantity <= 0L) return@forEach
+            val resolved = resolveNameAndFlag(item.comidaName, item.isNewComida) ?: return@forEach
+            val (targetName, targetIsNew) = resolved
+            mergedDistribution[targetName] = (mergedDistribution[targetName] ?: 0L) + item.quantity
+            val prev = mergedItemsMap[targetName]
+            if (prev == null) {
+                mergedItemsMap[targetName] = item.copy(
+                    comidaName = targetName,
+                    isNewComida = targetIsNew
+                )
+            } else {
+                mergedItemsMap[targetName] = prev.copy(
+                    quantity = prev.quantity + item.quantity,
+                    isNewComida = prev.isNewComida && targetIsNew
+                )
+            }
+        }
+
+        // Order distribution respecting catalog order first, then any newly approved comidas
+        val orderedDist = linkedMapOf<String, Long>()
+        orderedComidas.forEach { catalogComida ->
+            val v = mergedDistribution[catalogComida]
+            if (v != null && v > 0L) orderedDist[catalogComida] = v
+        }
+        mergedDistribution.forEach { (k, v) ->
+            if (v > 0L && !orderedDist.containsKey(k)) {
+                orderedDist[k] = v
+            }
+        }
+
+        val orderedItems = orderedDist.keys.mapNotNull { key -> mergedItemsMap[key] }
+
+        // 2. Rebuild customerOrders applying the exact same replacements and merging duplicate lines per person
+        val resolvedOrders = rawResult.customerOrders.mapNotNull { order ->
+            val perCustomerMerged = linkedMapOf<String, Pair<Long, Boolean>>()
+            order.items.forEach { line ->
+                if (line.quantity <= 0L) return@forEach
+                val resolved = resolveNameAndFlag(line.comidaName, line.isNewComida) ?: return@forEach
+                val (targetName, targetIsNew) = resolved
+                val prev = perCustomerMerged[targetName]
+                perCustomerMerged[targetName] =
+                    ((prev?.first ?: 0L) + line.quantity) to ((prev?.second ?: targetIsNew) && targetIsNew)
+            }
+            if (perCustomerMerged.isEmpty()) {
+                null
+            } else {
+                // Sort customer's lines respecting catalog order first
+                val orderedLines = mutableListOf<ParsedOrderLine>()
+                orderedComidas.forEach { c ->
+                    val entry = perCustomerMerged[c]
+                    if (entry != null && entry.first > 0L) {
+                        orderedLines.add(ParsedOrderLine(comidaName = c, quantity = entry.first, isNewComida = false))
+                    }
+                }
+                perCustomerMerged.forEach { (name, pair) ->
+                    if (pair.first > 0L && orderedLines.none { it.comidaName == name }) {
+                        orderedLines.add(ParsedOrderLine(comidaName = name, quantity = pair.first, isNewComida = pair.second))
+                    }
+                }
+                order.copy(items = orderedLines)
+            }
+        }
+
+        val resolvedResult = rawResult.copy(
+            distribution = orderedDist,
+            items = orderedItems,
+            customerOrders = resolvedOrders
+        )
+
+        return ResolvedProductionScanResult(
+            resolvedResult = resolvedResult,
+            unknownItems = unknownItems,
+            pendingUnknownNames = pendingNames,
+            appliedReplacements = appliedReplacements
         )
     }
 
