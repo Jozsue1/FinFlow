@@ -2,6 +2,7 @@ package com.example.assistant
 
 import android.util.Log
 import com.example.data.model.ProductionPreset
+import com.example.util.activeAppCheckDiagnosticMode
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -247,6 +248,267 @@ object WhatsAppOrdersParser {
             orderedComidas = orderedComidas,
             rawSourceText = cleanedInput
         )
+    }
+
+    /**
+     * Deterministic, offline local parser for standard WhatsApp order messages such as:
+     * "pedro 2 queso 4 prensado, maria 4 queso ana 4 prensado y 3 queso"
+     *
+     * Clearly labeled as non-AI local parsing ("sin IA") so users always know whether AI or
+     * direct format parsing produced the result.
+     */
+    fun parseOrdersDirect(
+        rawMessage: String,
+        orderedComidas: List<String>
+    ): ParsedWhatsAppOrdersBatch {
+        val cleanedInput = rawMessage.trim()
+        if (cleanedInput.isBlank()) {
+            throw IllegalArgumentException("Pega primero el mensaje de WhatsApp con los pedidos.")
+        }
+
+        val catalog = orderedComidas.ifEmpty { ProductionPreset.DEFAULT_COMIDAS }
+        val waHeaderRegex = Regex("""^\[\d{1,2}:\d{2}(?:\s*[ap]\.?\s*m\.?)?,?\s*[^\]]*]\s*[^:]+:\s*""", RegexOption.IGNORE_CASE)
+        val waDashHeaderRegex = Regex("""^\d{1,2}/\d{1,2}/\d{2,4},?\s*\d{1,2}:\d{2}(?:\s*[ap]\.?\s*m\.?)?\s*[-–]\s*[^:]+:\s*""", RegexOption.IGNORE_CASE)
+
+        val preCleanedLines = cleanedInput
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split('\n')
+            .map { line ->
+                line.trim()
+                    .replace(waHeaderRegex, "")
+                    .replace(waDashHeaderRegex, "")
+                    .replace("+", " ")
+                    .trim()
+            }
+            .filter { it.isNotBlank() }
+
+        val mergedByKey = linkedMapOf<String, MutableCustomerAccumulator>()
+        var anonymousCounter = 0
+
+        val noiseWords = setOf(
+            "y", "e", "de", "del", "con", "para", "por", "favor", "porfavor", "porfa",
+            "hola", "buenos", "buenas", "dias", "tardes", "noches", "gracias", "listo",
+            "reenviado", "pedido", "pedidos", "pz", "pza", "pzas", "pieza", "piezas",
+            "gordita", "gorditas", "favor", "me", "pones", "mandas", "manda", "quiero",
+            "apunta", "anota", "son", "serian", "uno", "una"
+        )
+
+        val guisoAliases = buildDirectGuisoAliasMap(catalog)
+        val maxAliasWords = guisoAliases.keys.maxOfOrNull { it.split(" ").size } ?: 3
+
+        fun matchGuisoAt(tokens: List<String>, startIdx: Int): Pair<String, Int>? {
+            val maxLen = minOf(maxAliasWords, tokens.size - startIdx)
+            for (len in maxLen downTo 1) {
+                val phrase = tokens.subList(startIdx, startIdx + len).joinToString(" ")
+                val hit = guisoAliases[phrase]
+                if (hit != null) {
+                    return hit to len
+                }
+            }
+            return null
+        }
+
+        fun getOrCreateCustomer(rawName: String): MutableCustomerAccumulator {
+            val cleaned = cleanCustomerName(rawName).ifBlank {
+                anonymousCounter += 1
+                "Cliente $anonymousCounter"
+            }
+            val key = normalizeToken(cleaned).ifBlank {
+                anonymousCounter += 1
+                "cliente_$anonymousCounter"
+            }
+            return mergedByKey.getOrPut(key) {
+                MutableCustomerAccumulator(
+                    id = "wa_local_${key.replace(" ", "_")}_${mergedByKey.size}",
+                    displayName = cleaned
+                )
+            }
+        }
+
+        val segmentTextList = preCleanedLines.flatMap { line ->
+            line.split(Regex("[,;]+")).map { it.trim() }.filter { it.isNotBlank() }
+        }
+
+        var activeCustomer: MutableCustomerAccumulator? = null
+
+        segmentTextList.forEach { segment ->
+            // Handle "Pedro: 2 queso 4 prensado"
+            val normalizedSeg = segment
+                .replace(Regex("""(\d+)\s*([a-zA-ZáéíóúÁÉÍÓÚñÑ])"""), "$1 $2")
+                .replace(Regex("""([a-zA-ZáéíóúÁÉÍÓÚñÑ])\s*(\d+)"""), "$1 $2")
+                .replace(Regex("""c\s*/\s*q""", RegexOption.IGNORE_CASE), "c queso")
+                .replace(Regex("""ch\s*/\s*q""", RegexOption.IGNORE_CASE), "ch queso")
+                .replace(Regex("""ch\s*/\s*ch""", RegexOption.IGNORE_CASE), "ch chile")
+                .replace(Regex("""[:\-–•]+"""), " ")
+
+            val tokens = normalizedSeg
+                .split(Regex("\\s+"))
+                .map { normalizeToken(it) }
+                .filter { it.isNotBlank() }
+
+            if (tokens.isEmpty()) return@forEach
+
+            var i = 0
+            val pendingNameTokens = mutableListOf<String>()
+
+            while (i < tokens.size) {
+                val tok = tokens[i]
+                val num = tok.toLongOrNull()
+
+                if (num != null && num > 0L) {
+                    // Flush any accumulated customer name words before this quantity
+                    if (pendingNameTokens.isNotEmpty()) {
+                        val cleanedName = pendingNameTokens
+                            .filterNot { it in noiseWords }
+                            .joinToString(" ")
+                        if (cleanedName.isNotBlank()) {
+                            activeCustomer = getOrCreateCustomer(cleanedName)
+                        }
+                        pendingNameTokens.clear()
+                    }
+                    // Look ahead for guiso name (allowing optional connector word like "de")
+                    var lookIdx = i + 1
+                    while (lookIdx < tokens.size && tokens[lookIdx] in setOf("de", "del", "con", "pz", "pza", "pzas", "pieza", "piezas")) {
+                        lookIdx++
+                    }
+                    val match = if (lookIdx < tokens.size) matchGuisoAt(tokens, lookIdx) else null
+                    if (match != null) {
+                        val (comidaName, consumed) = match
+                        val customer = activeCustomer ?: getOrCreateCustomer("").also { activeCustomer = it }
+                        customer.quantities[comidaName] = (customer.quantities[comidaName] ?: 0L) + num
+                        i = lookIdx + consumed
+                        continue
+                    } else if (lookIdx < tokens.size && tokens[lookIdx].toLongOrNull() == null) {
+                        // Unknown single-word guiso right after quantity (preserve cleanly as new)
+                        val unknownToken = tokens[lookIdx]
+                        if (unknownToken !in noiseWords && unknownToken.length >= 3) {
+                            val customer = activeCustomer ?: getOrCreateCustomer("").also { activeCustomer = it }
+                            val cleanNew = cleanNewComidaName(unknownToken)
+                            customer.quantities[cleanNew] = (customer.quantities[cleanNew] ?: 0L) + num
+                            customer.newComidas.add(cleanNew)
+                            i = lookIdx + 1
+                            continue
+                        }
+                    }
+                    i++
+                    continue
+                }
+
+                // Skip standalone connectors/noise
+                if (tok in noiseWords) {
+                    i++
+                    continue
+                }
+
+                // Check for "guiso qty" pattern (e.g. "queso 2") when we have no pending customer name words
+                val guisoMatch = matchGuisoAt(tokens, i)
+                if (guisoMatch != null && pendingNameTokens.isEmpty()) {
+                    val (comidaName, consumed) = guisoMatch
+                    var afterIdx = i + consumed
+                    while (afterIdx < tokens.size && tokens[afterIdx] in setOf("de", "pz", "pza", "pzas")) {
+                        afterIdx++
+                    }
+                    val trailingQty = tokens.getOrNull(afterIdx)?.toLongOrNull()
+                    if (trailingQty != null && trailingQty > 0L) {
+                        val customer = activeCustomer ?: getOrCreateCustomer("").also { activeCustomer = it }
+                        customer.quantities[comidaName] = (customer.quantities[comidaName] ?: 0L) + trailingQty
+                        i = afterIdx + 1
+                        continue
+                    }
+                }
+
+                // Otherwise accumulate word as part of a customer name
+                pendingNameTokens.add(tok)
+                i++
+            }
+        }
+
+        val finalOrders = mergedByKey.values.mapNotNull { acc ->
+            val items = acc.quantities.entries
+                .filter { it.value > 0L }
+                .sortedWith(
+                    compareBy<Map.Entry<String, Long>> { entry ->
+                        val idx = catalog.indexOfFirst { it.equals(entry.key, ignoreCase = true) }
+                        if (idx >= 0) idx else Int.MAX_VALUE
+                    }.thenBy { it.key.lowercase(Locale.getDefault()) }
+                )
+                .map { (name, qty) ->
+                    ParsedOrderLine(
+                        comidaName = name,
+                        quantity = qty,
+                        isNewComida = name in acc.newComidas
+                    )
+                }
+            if (items.isEmpty()) {
+                null
+            } else {
+                ParsedCustomerOrder(
+                    id = acc.id,
+                    customerName = acc.displayName,
+                    items = items
+                )
+            }
+        }
+
+        val warnings = mutableListOf<String>()
+        if (finalOrders.isEmpty()) {
+            warnings.add("No se detectaron pares cantidad + guiso. Ejemplo válido: pedro 2 queso 4 prensado, maria 3 frijoles.")
+        }
+
+        val summary = if (finalOrders.isNotEmpty()) {
+            "Lectura directa local (sin IA) • ${finalOrders.size} clientes • ${finalOrders.sumOf { it.totalPieces }} piezas."
+        } else {
+            "Lectura directa local (sin IA): sin pedidos válidos detectados."
+        }
+
+        return recalculateBatch(
+            orders = finalOrders,
+            orderedComidas = catalog,
+            summaryNotes = summary,
+            warnings = warnings,
+            rawSourceText = cleanedInput
+        )
+    }
+
+    private fun buildDirectGuisoAliasMap(catalog: List<String>): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        // Exact catalog entries first
+        catalog.forEach { entry ->
+            val norm = normalizeToken(entry)
+            if (norm.isNotBlank()) {
+                map[norm] = entry
+                if (norm.endsWith("s") && norm.length >= 5) {
+                    map.putIfAbsent(norm.removeSuffix("s"), entry)
+                }
+            }
+        }
+
+        fun resolveCatalogOrClean(targetNorm: String, fallbackLabel: String): String {
+            return catalog.firstOrNull { normalizeToken(it) == targetNorm } ?: fallbackLabel
+        }
+
+        val aliasGroups = listOf(
+            listOf("rajas", "raja", "raj", "rj", "rjs", "rajas con queso", "r c queso") to resolveCatalogOrClean("rajas", "Rajas"),
+            listOf("chile c queso", "chile con queso", "chile y queso", "ch c queso", "ch queso", "chile q") to resolveCatalogOrClean("chile c queso", "Chile c/ queso"),
+            listOf("chile", "ch", "chi", "chil", "chile rojo", "chile verde") to resolveCatalogOrClean("chile", "Chile"),
+            listOf("frijoles", "frijol", "frij", "frj", "fr", "fj", "frisol", "frisoles", "frijoles con queso") to resolveCatalogOrClean("frijoles", "Frijoles"),
+            listOf("queso", "qso", "que", "qs", "ques", "q", "asadero") to resolveCatalogOrClean("queso", "Queso"),
+            listOf("requeson", "req", "rq", "requ", "reque", "rqsn") to resolveCatalogOrClean("requeson", "Requesón"),
+            listOf("mixtas", "mixta", "mix", "mx", "mxt", "combinada", "combinadas", "comb") to resolveCatalogOrClean("mixtas", "Mixtas"),
+            listOf("prensado", "prens", "pren", "pre", "prns", "pr", "chich", "chicharron", "chicharron prensado") to resolveCatalogOrClean("prensado", "Prensado"),
+            listOf("pella", "pel", "pl", "chich pella", "chicharron de pella") to resolveCatalogOrClean("pella", "Pella"),
+            listOf("choriqueso", "chq", "chorq", "choriq", "cho q", "chorizo con queso", "chori queso", "chorizo queso") to resolveCatalogOrClean("choriqueso", "Choriqueso"),
+            listOf("chorichile", "chch", "chorch", "chorich", "cho ch", "ch chile", "chorizo con chile", "chori chile", "chorizo chile") to resolveCatalogOrClean("chorichile", "Chorichile"),
+            listOf("choriso", "chorizo", "chor", "cho", "chz", "chori") to resolveCatalogOrClean("choriso", "Choriso")
+        )
+
+        aliasGroups.forEach { (aliases, targetName) ->
+            aliases.forEach { alias ->
+                map.putIfAbsent(normalizeToken(alias), targetName)
+            }
+        }
+        return map
     }
 
     /**
@@ -541,12 +803,14 @@ object WhatsAppOrdersParser {
                 "El análisis tardó demasiado. Revisa tu conexión e intenta de nuevo."
             error is QuotaExceededException || rawMsg.contains("429") ->
                 "El servicio de IA está ocupado en este momento. Espera unos segundos y reintenta."
-            rawMsg.contains("403") || rawMsg.contains("App Check", ignoreCase = true) ->
-                "No se pudo verificar el acceso al servicio de IA (App Check). Intenta nuevamente."
+            rawMsg.contains("403") || rawMsg.contains("App Check", ignoreCase = true) -> {
+                val compact = rawMsg.replace(Regex("\\s+"), " ").take(180)
+                "No se pudo verificar el acceso al servicio de IA (App Check • $activeAppCheckDiagnosticMode). Detalle: $compact"
+            }
             rawMsg.contains("Unable to resolve host", ignoreCase = true) ||
                 rawMsg.contains("network", ignoreCase = true) ||
                 rawMsg.contains("offline", ignoreCase = true) ->
-                "Se requiere conexión a internet para analizar los pedidos con IA."
+                "Se requiere conexión a internet para analizar con IA. Puedes usar 'Formato directo (sin IA)'."
             rawMsg.isNotBlank() ->
                 "No se pudieron analizar los pedidos: $rawMsg"
             else ->

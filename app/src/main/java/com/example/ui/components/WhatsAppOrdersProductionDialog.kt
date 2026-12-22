@@ -182,6 +182,34 @@ fun WhatsAppOrdersProductionDialog(
         }
     }
 
+    fun runDirectLocalParse() {
+        val text = messageInput.trim()
+        if (text.isBlank()) {
+            parseState = WhatsAppOrdersParseState.Error("Pega primero el mensaje de WhatsApp con los pedidos.")
+            return
+        }
+        try {
+            val parsed = WhatsAppOrdersParser.parseOrdersDirect(
+                rawMessage = text,
+                orderedComidas = orderedComidas
+            )
+            if (parsed.orders.isEmpty()) {
+                activeBatch = null
+                parseState = WhatsAppOrdersParseState.Error(
+                    parsed.warnings.firstOrNull()
+                        ?: "No se detectaron pedidos con cantidades en formato directo."
+                )
+            } else {
+                activeBatch = parsed
+                parseState = WhatsAppOrdersParseState.Success(parsed)
+            }
+        } catch (e: Exception) {
+            parseState = WhatsAppOrdersParseState.Error(
+                WhatsAppOrdersParser.formatUserFriendlyError(e)
+            )
+        }
+    }
+
     fun updateCustomerItemQuantity(orderId: String, comidaName: String, delta: Long) {
         val current = activeBatch ?: return
         val nextOrders = current.orders.mapNotNull { order ->
@@ -445,12 +473,30 @@ fun WhatsAppOrdersProductionDialog(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (activeBatch != null) "Volver a analizar" else "Analizar Pedidos",
+                                        text = if (activeBatch != null) "Volver a analizar con IA" else "Analizar con IA",
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = { runDirectLocalParse() },
+                                enabled = !isParsing && messageInput.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("wa_orders_direct_parse_button")
+                            ) {
+                                Text(
+                                    text = "Formato directo (sin IA)",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -469,31 +515,70 @@ fun WhatsAppOrdersProductionDialog(
                                 .fillMaxWidth()
                                 .testTag("wa_orders_error_banner")
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = errMsg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { runParse() }) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Reintentar",
-                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    Text(
+                                        text = errMsg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { runParse() },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Reintentar IA",
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { runDirectLocalParse() },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text(
+                                            text = "Usar directo",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }

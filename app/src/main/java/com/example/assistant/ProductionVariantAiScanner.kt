@@ -6,9 +6,16 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.util.Log
+import androidx.core.graphics.drawable.toBitmap
+import coil.ImageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.size.Scale
 import com.example.data.model.ProductionPreset
 import com.example.ui.screens.ActiveProductionPoint
+import com.example.util.activeAppCheckDiagnosticMode
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -203,9 +210,12 @@ object ProductionVariantAiScanner {
      * sampled pixels, EXIF orientation) and Retry actions never hit expired content URI streams.
      */
     suspend fun loadOrientedBitmap(context: Context, imageUri: Uri): Bitmap = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val cacheDir = java.io.File(context.cacheDir, "ai_scan_captures").apply { mkdirs() }
+        val appContext = context.applicationContext ?: context
+        val resolver = appContext.contentResolver
+        val cacheDir = java.io.File(appContext.cacheDir, "ai_scan_captures").apply { mkdirs() }
         pruneOldTempFiles(cacheDir)
+        val diagErrors = mutableListOf<String>()
+
         val localFile = if (imageUri.scheme == "file" && !imageUri.path.isNullOrBlank()) {
             java.io.File(imageUri.path!!)
         } else {
@@ -216,7 +226,7 @@ object ProductionVariantAiScanner {
         val copiedTempFile = if (localFile != null && localFile.exists() && localFile.length() > 0L) {
             null
         } else {
-            copyUriToTempFile(context, imageUri, cacheDir)
+            copyUriToTempFile(appContext, imageUri, cacheDir, diagErrors)
         }
         val workingFile: java.io.File? = copiedTempFile ?: localFile?.takeIf { it.exists() && it.length() > 0L }
 
@@ -224,6 +234,7 @@ object ProductionVariantAiScanner {
             try {
                 return@withContext decodeOrientedFromFile(workingFile)
             } catch (e: Exception) {
+                diagErrors.add("file:${e.javaClass.simpleName}")
                 Log.w(TAG, "Strategy 1 file decode failed for $imageUri: ${e.message}", e)
             } finally {
                 if (copiedTempFile != null) {
@@ -238,6 +249,7 @@ object ProductionVariantAiScanner {
                 val source = android.graphics.ImageDecoder.createSource(resolver, imageUri)
                 val decoded = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = false
                     val w = info.size.width
                     val h = info.size.height
                     val longest = maxOf(w, h)
@@ -251,11 +263,33 @@ object ProductionVariantAiScanner {
                 }
                 return@withContext ensureSoftwareArgb8888(decoded)
             } catch (e: Exception) {
+                diagErrors.add("imgDec:${e.javaClass.simpleName}")
                 Log.w(TAG, "ImageDecoder fallback failed for $imageUri: ${e.message}", e)
             }
         }
 
-        // Strategy 3: Direct ParcelFileDescriptor decoding
+        // Strategy 3: Coil ImageLoader (handles unusual MediaStore, FileProvider, HEIC, WebP & virtual URIs)
+        try {
+            val loader = ImageLoader(appContext)
+            val request = ImageRequest.Builder(appContext)
+                .data(imageUri)
+                .allowHardware(false)
+                .size(MAX_IMAGE_EDGE_PX, MAX_IMAGE_EDGE_PX)
+                .scale(Scale.FIT)
+                .build()
+            val result = loader.execute(request)
+            if (result is SuccessResult) {
+                val bmp = result.drawable.toBitmap(config = Bitmap.Config.ARGB_8888)
+                return@withContext downscaleIfNeeded(ensureSoftwareArgb8888(bmp))
+            } else {
+                diagErrors.add("coil:empty")
+            }
+        } catch (e: Exception) {
+            diagErrors.add("coil:${e.javaClass.simpleName}")
+            Log.w(TAG, "Coil fallback failed for $imageUri: ${e.message}", e)
+        }
+
+        // Strategy 4: Direct ParcelFileDescriptor decoding
         try {
             resolver.openFileDescriptor(imageUri, "r")?.use { pfd ->
                 val fd = pfd.fileDescriptor
@@ -272,15 +306,16 @@ object ProductionVariantAiScanner {
                     }
                     val bmp = BitmapFactory.decodeFileDescriptor(fd, null, opts)
                     if (bmp != null) {
-                        return@withContext downscaleIfNeeded(bmp)
+                        return@withContext downscaleIfNeeded(ensureSoftwareArgb8888(bmp))
                     }
                 }
             }
         } catch (e: Exception) {
+            diagErrors.add("pfd:${e.javaClass.simpleName}")
             Log.w(TAG, "ParcelFileDescriptor fallback failed for $imageUri: ${e.message}", e)
         }
 
-        // Strategy 4: Legacy MediaStore bitmap helper fallback
+        // Strategy 5: Legacy MediaStore bitmap helper fallback
         try {
             @Suppress("DEPRECATION")
             val legacyBmp = android.provider.MediaStore.Images.Media.getBitmap(resolver, imageUri)
@@ -288,23 +323,36 @@ object ProductionVariantAiScanner {
                 return@withContext downscaleIfNeeded(ensureSoftwareArgb8888(legacyBmp))
             }
         } catch (e: Exception) {
+            diagErrors.add("media:${e.javaClass.simpleName}")
             Log.w(TAG, "MediaStore legacy fallback failed for $imageUri: ${e.message}", e)
         }
 
+        val diagSuffix = buildString {
+            append(" [")
+            append(imageUri.scheme ?: "?")
+            append("://")
+            append(imageUri.authority ?: "?")
+            if (diagErrors.isNotEmpty()) {
+                append(" • ")
+                append(diagErrors.distinct().take(4).joinToString(", "))
+            }
+            append("]")
+        }
         throw IllegalArgumentException(
-            "No se pudo abrir la imagen seleccionada. Intenta guardarla primero en tu galería o tomar una foto nueva."
+            "No se pudo abrir la imagen seleccionada. Prueba el botón 'Archivos' o toma una foto nueva.$diagSuffix"
         )
     }
 
     private fun copyUriToTempFile(
         context: Context,
         imageUri: Uri,
-        cacheDir: java.io.File
+        cacheDir: java.io.File,
+        diagErrors: MutableList<String>
     ): java.io.File? {
         val resolver = context.contentResolver
         val tempFile = java.io.File(cacheDir, "scan_src_${System.currentTimeMillis()}.tmp")
 
-        // Try openInputStream first
+        // 1a. openInputStream
         try {
             val stream = resolver.openInputStream(imageUri)
             if (stream != null) {
@@ -318,13 +366,14 @@ object ProductionVariantAiScanner {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "openInputStream failed for $imageUri (${e.message}), trying openFileDescriptor", e)
+            diagErrors.add("in:${e.javaClass.simpleName}")
+            Log.w(TAG, "openInputStream failed for $imageUri (${e.message})", e)
         }
 
-        // Try openFileDescriptor second (handles providers that reject openInputStream)
+        // 1b. openAssetFileDescriptor (handles assets/content providers returning AFD only)
         try {
-            resolver.openFileDescriptor(imageUri, "r")?.use { pfd ->
-                java.io.FileInputStream(pfd.fileDescriptor).use { input ->
+            resolver.openAssetFileDescriptor(imageUri, "r")?.use { afd ->
+                afd.createInputStream()?.use { input ->
                     java.io.FileOutputStream(tempFile).use { output ->
                         input.copyTo(output, bufferSize = 16 * 1024)
                     }
@@ -334,6 +383,42 @@ object ProductionVariantAiScanner {
                 }
             }
         } catch (e: Exception) {
+            diagErrors.add("afd:${e.javaClass.simpleName}")
+            Log.w(TAG, "openAssetFileDescriptor failed for $imageUri (${e.message})", e)
+        }
+
+        // 1c. openTypedAssetFileDescriptor (critical for cloud/virtual Google Photos/Drive items)
+        try {
+            resolver.openTypedAssetFileDescriptor(imageUri, "image/*", null)?.use { afd ->
+                afd.createInputStream()?.use { input ->
+                    java.io.FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output, bufferSize = 16 * 1024)
+                    }
+                }
+                if (tempFile.exists() && tempFile.length() > 0L) {
+                    return tempFile
+                }
+            }
+        } catch (e: Exception) {
+            diagErrors.add("tafd:${e.javaClass.simpleName}")
+            Log.w(TAG, "openTypedAssetFileDescriptor failed for $imageUri (${e.message})", e)
+        }
+
+        // 1d. openFileDescriptor with AutoCloseInputStream
+        try {
+            val pfd = resolver.openFileDescriptor(imageUri, "r")
+            if (pfd != null) {
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                    java.io.FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output, bufferSize = 16 * 1024)
+                    }
+                }
+                if (tempFile.exists() && tempFile.length() > 0L) {
+                    return tempFile
+                }
+            }
+        } catch (e: Exception) {
+            diagErrors.add("pfdCopy:${e.javaClass.simpleName}")
             Log.w(TAG, "openFileDescriptor copy failed for $imageUri: ${e.message}", e)
         }
 
@@ -793,12 +878,15 @@ object ProductionVariantAiScanner {
         val rawMsg = error.message.orEmpty()
         Log.e(TAG, "Production variant image scan failed: $rawMsg", error)
         return when {
+            error is IllegalArgumentException -> rawMsg
             error is TimeoutCancellationException ->
                 "El análisis tardó demasiado. Verifica tu conexión a internet e intenta de nuevo."
             error is QuotaExceededException || rawMsg.contains("429") ->
                 "El servicio de IA está ocupado en este momento. Espera unos segundos y vuelve a intentar."
-            rawMsg.contains("403") || rawMsg.contains("App Check", ignoreCase = true) ->
-                "No se pudo verificar el acceso al servicio de IA (App Check). Intenta nuevamente."
+            rawMsg.contains("403") || rawMsg.contains("App Check", ignoreCase = true) -> {
+                val compact = rawMsg.replace(Regex("\\s+"), " ").take(180)
+                "No se pudo verificar el acceso al servicio de IA (App Check • $activeAppCheckDiagnosticMode). Detalle: $compact"
+            }
             rawMsg.contains("Unable to resolve host", ignoreCase = true) ||
                 rawMsg.contains("network", ignoreCase = true) ||
                 rawMsg.contains("offline", ignoreCase = true) ->

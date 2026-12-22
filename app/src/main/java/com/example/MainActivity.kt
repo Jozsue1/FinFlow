@@ -227,6 +227,7 @@ import com.example.ui.viewmodel.PaymentPlanUiModel
 import com.example.ui.viewmodel.UiState
 import com.example.util.SecurityIntegrityGuard
 import com.example.util.configureAppCheck
+import com.example.util.persistAppCheckDebugTokenFromIntent
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -305,6 +306,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        persistAppCheckDebugTokenFromIntent(this, intent)
         if (intent.getBooleanExtra(VoiceExpenseLauncherHelper.EXTRA_BYPASS_CAR_MODE, false)) {
             VoiceExpenseLauncherHelper.bypassCarModeInSession = true
             wasStoppedInBackground = false
