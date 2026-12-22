@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -232,23 +233,25 @@ fun WhatsAppOrdersProductionDialog(
 
     SafeModalDialog(
         onDismissRequest = onDismiss,
-        maxWidth = 580.dp
+        maxWidth = 560.dp,
+        horizontalMargin = 16.dp,
+        verticalMargin = 24.dp
     ) { maxAvailableHeight ->
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(maxAvailableHeight)
+                .heightIn(max = maxAvailableHeight)
                 .testTag("whatsapp_orders_production_dialog"),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                        .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -302,7 +305,7 @@ fun WhatsAppOrdersProductionDialog(
                 // Scrollable Body
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1f, fill = false)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -321,25 +324,33 @@ fun WhatsAppOrdersProductionDialog(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "Mensaje de pedidos",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilledTonalButton(
                                         onClick = {
                                             val clipText = clipboard.getText()?.text.orEmpty()
                                             if (clipText.isNotBlank()) {
                                                 messageInput = clipText
                                             }
                                         },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         modifier = Modifier
+                                            .weight(1f)
                                             .heightIn(min = 48.dp)
                                             .testTag("wa_orders_paste_button")
                                     ) {
@@ -348,19 +359,33 @@ fun WhatsAppOrdersProductionDialog(
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Pegar", fontWeight = FontWeight.Bold)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Pegar",
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     if (messageInput.isNotBlank()) {
-                                        TextButton(
+                                        OutlinedButton(
                                             onClick = {
                                                 messageInput = ""
                                                 activeBatch = null
                                                 parseState = WhatsAppOrdersParseState.Idle
                                             },
-                                            modifier = Modifier.heightIn(min = 48.dp)
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
                                         ) {
-                                            Text("Limpiar", fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = "Limpiar",
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                 }
@@ -388,13 +413,14 @@ fun WhatsAppOrdersProductionDialog(
                                 onClick = { runParse() },
                                 enabled = !isParsing && messageInput.isNotBlank(),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = emerald,
                                     contentColor = Color(0xFF052E16)
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("wa_orders_analyze_button")
                             ) {
                                 if (isParsing) {
@@ -407,7 +433,9 @@ fun WhatsAppOrdersProductionDialog(
                                     Text(
                                         text = (parseState as? WhatsAppOrdersParseState.Parsing)?.statusMessage
                                             ?: "Analizando...",
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 } else {
                                     Icon(
@@ -418,7 +446,9 @@ fun WhatsAppOrdersProductionDialog(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = if (activeBatch != null) "Volver a analizar" else "Analizar Pedidos",
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -494,7 +524,8 @@ fun WhatsAppOrdersProductionDialog(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
@@ -505,9 +536,12 @@ fun WhatsAppOrdersProductionDialog(
                                         Text(
                                             text = "SUMA TOTAL (${batch.orders.size} clientes)",
                                             style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.ExtraBold
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Surface(
                                         shape = CircleShape,
                                         color = emerald
@@ -518,6 +552,7 @@ fun WhatsAppOrdersProductionDialog(
                                             fontFamily = JetBrainsMonoFamily,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = Color(0xFF052E16),
+                                            maxLines = 1,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
@@ -647,14 +682,15 @@ fun WhatsAppOrdersProductionDialog(
                                         ) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(horizontal = 8.dp)
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                                             ) {
                                                 Text(
                                                     text = "Sumar (+$existingPediInSelectedBatch)",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     color = if (mergeWithExisting) emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
@@ -669,14 +705,15 @@ fun WhatsAppOrdersProductionDialog(
                                         ) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(horizontal = 8.dp)
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                                             ) {
                                                 Text(
                                                     text = "Reemplazar",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     color = if (!mergeWithExisting) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
@@ -695,8 +732,12 @@ fun WhatsAppOrdersProductionDialog(
                                 text = "PEDIDOS ORDENADOS",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Surface(
                                 onClick = { sortAlphabetically = !sortAlphabetically },
                                 shape = CircleShape,
@@ -721,6 +762,7 @@ fun WhatsAppOrdersProductionDialog(
                                         text = if (sortAlphabetically) "Orden A–Z" else "Orden chat",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
                                         color = if (sortAlphabetically) emerald else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -753,10 +795,14 @@ fun WhatsAppOrdersProductionDialog(
                                         text = "IMAGEN GENERADA",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
                                     TextButton(
                                         onClick = { showZoomImage = true },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(
@@ -765,7 +811,11 @@ fun WhatsAppOrdersProductionDialog(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Ampliar", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "Ampliar",
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
 
@@ -789,14 +839,15 @@ fun WhatsAppOrdersProductionDialog(
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     OutlinedButton(
                                         onClick = { saveOrganizedOrdersToGallery(context, bmp) },
                                         shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("wa_orders_save_image_button")
                                     ) {
                                         Icon(
@@ -805,7 +856,12 @@ fun WhatsAppOrdersProductionDialog(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Guardar", fontWeight = FontWeight.Bold, maxLines = 1)
+                                        Text(
+                                            text = "Guardar",
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
 
                                     FilledTonalButton(
@@ -817,13 +873,14 @@ fun WhatsAppOrdersProductionDialog(
                                             )
                                         },
                                         shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         colors = ButtonDefaults.filledTonalButtonColors(
                                             containerColor = whatsAppGreen.copy(alpha = 0.2f),
                                             contentColor = Color(0xFF15803D)
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("wa_orders_share_image_button")
                                     ) {
                                         Icon(
@@ -832,7 +889,12 @@ fun WhatsAppOrdersProductionDialog(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("WhatsApp", fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                        Text(
+                                            text = "WhatsApp",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -846,18 +908,24 @@ fun WhatsAppOrdersProductionDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Text("Cerrar", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Cerrar",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     val canApply = activeBatch != null && generatedBitmap != null && activeBatch!!.totalsByComida.isNotEmpty()
@@ -875,13 +943,14 @@ fun WhatsAppOrdersProductionDialog(
                         },
                         enabled = canApply,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF2E7D32),
                             contentColor = Color.White
                         ),
                         modifier = Modifier
-                            .weight(1.45f)
-                            .height(48.dp)
+                            .weight(1.35f)
+                            .heightIn(min = 48.dp)
                             .testTag("wa_orders_apply_production_button")
                     ) {
                         Icon(
@@ -999,7 +1068,11 @@ private fun EditableCustomerOrderCard(
                             },
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp)
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1104,6 +1177,7 @@ private fun OrdersZoomableImageDialog(
                 onClick = onDismiss,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .statusBarsPadding()
                     .padding(16.dp)
                     .background(Color.Black.copy(alpha = 0.65f), CircleShape)
             ) {
