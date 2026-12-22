@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -27,14 +28,56 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.ceil
 
+private data class SheetDensityProfile(
+    val columns: Int,
+    val outerPad: Float,
+    val colGap: Float,
+    val cardGap: Float,
+    val headerH: Float,
+    val headerTitleSize: Float,
+    val headerSubSize: Float,
+    val headerPillSize: Float,
+    val cardRadius: Float,
+    val stripeW: Float,
+    val cardHeaderH: Float,
+    val itemRowH: Float,
+    val cardBottomPad: Float,
+    val noteBandH: Float,
+    val indexBoxSize: Float,
+    val indexTextSize: Float,
+    val nameTextSize: Float,
+    val totalBadgeTextSize: Float,
+    val qtyBoxW: Float,
+    val qtyBoxH: Float,
+    val qtyTextSize: Float,
+    val itemTextSize: Float,
+    val noteTextSize: Float,
+    val showCheckbox: Boolean,
+    val checkboxSize: Float,
+    val summaryBarH: Float,
+    val summaryRowH: Float,
+    val summaryRowGap: Float,
+    val summaryLabelSize: Float,
+    val summaryQtySize: Float
+)
+
+private data class PlacedOrderCard(
+    val orderIndex: Int,
+    val order: ParsedCustomerOrder,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
 /**
- * Generates a high-contrast, kitchen-grade bagging sheet PNG (1080px wide) engineered for rapid
- * scanning on a phone screen while packing hot gorditas:
- * - Clean daylight off-white canvas + crisp white per-person cards with emerald left accent bars
- * - Oversized, unmistakable customer names, bag piece-count badges, and bold vertical item rows
- *   (large quantity box + large guiso label + clean checkbox cue — no cramped horizontal chips)
+ * Generates an ultra-compact, executive-grade kitchen bagging sheet PNG (1080px wide) engineered
+ * to fit 100% of orders AND production totals on a single smartphone screen with zero scrolling:
+ * - Adaptive 1 / 2 / 3-column balanced masonry grid targeting <= 1920px height (9:16 screen fit)
+ * - Crisp daylight paper palette (#EDF2F7 canvas, pure white cards, emerald left accent bars)
+ * - High-contrast tabular item rows (monospace emerald quantity box + bold guiso name)
  * - Optional applied-replacements callout strip (e.g. "Barbacoa -> Requeson")
- * - Bold 2-column grand production summary grid at the bottom.
+ * - Compact dark-slate + emerald executive production summary grid at the bottom.
  */
 fun renderOrganizedOrdersBitmap(
     orders: List<ParsedCustomerOrder>,
@@ -42,462 +85,688 @@ fun renderOrganizedOrdersBitmap(
     batchLabel: String,
     sortAlphabetically: Boolean = true,
     timestampMillis: Long = System.currentTimeMillis(),
-    headerTitle: String = "LISTA PARA EMBOLSAR",
+    headerTitle: String = "PEDIDOS PARA EMBOLSAR",
     appliedReplacements: List<Pair<String, String>> = emptyList()
 ): Bitmap {
     val width = 1080
-    val outerPadding = 34f
-    val contentWidth = width - outerPadding * 2f
-
     val displayOrders = if (sortAlphabetically) {
         orders.sortedBy { it.customerName.lowercase(Locale.getDefault()) }
     } else {
         orders
     }
     val grandTotal = totalsByComida.values.sum()
-    val dateStr = SimpleDateFormat("dd MMM yyyy • HH:mm", Locale("es", "MX"))
+    val summaryEntries = totalsByComida.entries.filter { it.value > 0L }.toList()
+    val dateStr = SimpleDateFormat("dd MMM • HH:mm", Locale("es", "MX"))
         .format(Date(timestampMillis))
         .replace(".", "")
         .replaceFirstChar { it.uppercase() }
 
-    // Palette — High-Contrast Daylight Ticket
-    val canvasBgColor = AndroidColor.parseColor("#EEF2F6")
+    val comfortSingle = SheetDensityProfile(
+        columns = 1,
+        outerPad = 28f,
+        colGap = 0f,
+        cardGap = 14f,
+        headerH = 92f,
+        headerTitleSize = 33f,
+        headerSubSize = 20f,
+        headerPillSize = 25f,
+        cardRadius = 16f,
+        stripeW = 8f,
+        cardHeaderH = 60f,
+        itemRowH = 46f,
+        cardBottomPad = 10f,
+        noteBandH = 38f,
+        indexBoxSize = 38f,
+        indexTextSize = 22f,
+        nameTextSize = 33f,
+        totalBadgeTextSize = 24f,
+        qtyBoxW = 58f,
+        qtyBoxH = 34f,
+        qtyTextSize = 28f,
+        itemTextSize = 28f,
+        noteTextSize = 21f,
+        showCheckbox = true,
+        checkboxSize = 24f,
+        summaryBarH = 50f,
+        summaryRowH = 48f,
+        summaryRowGap = 10f,
+        summaryLabelSize = 24f,
+        summaryQtySize = 29f
+    )
+
+    val twoColComfort = SheetDensityProfile(
+        columns = 2,
+        outerPad = 24f,
+        colGap = 14f,
+        cardGap = 12f,
+        headerH = 86f,
+        headerTitleSize = 31f,
+        headerSubSize = 19f,
+        headerPillSize = 24f,
+        cardRadius = 14f,
+        stripeW = 7f,
+        cardHeaderH = 50f,
+        itemRowH = 39f,
+        cardBottomPad = 8f,
+        noteBandH = 32f,
+        indexBoxSize = 32f,
+        indexTextSize = 19f,
+        nameTextSize = 27f,
+        totalBadgeTextSize = 21f,
+        qtyBoxW = 48f,
+        qtyBoxH = 29f,
+        qtyTextSize = 25f,
+        itemTextSize = 24f,
+        noteTextSize = 18f,
+        showCheckbox = true,
+        checkboxSize = 20f,
+        summaryBarH = 46f,
+        summaryRowH = 44f,
+        summaryRowGap = 8f,
+        summaryLabelSize = 22f,
+        summaryQtySize = 27f
+    )
+
+    val twoColCompact = SheetDensityProfile(
+        columns = 2,
+        outerPad = 22f,
+        colGap = 12f,
+        cardGap = 9f,
+        headerH = 78f,
+        headerTitleSize = 29f,
+        headerSubSize = 18f,
+        headerPillSize = 22f,
+        cardRadius = 12f,
+        stripeW = 6f,
+        cardHeaderH = 42f,
+        itemRowH = 32f,
+        cardBottomPad = 6f,
+        noteBandH = 28f,
+        indexBoxSize = 28f,
+        indexTextSize = 17f,
+        nameTextSize = 24f,
+        totalBadgeTextSize = 19f,
+        qtyBoxW = 44f,
+        qtyBoxH = 25f,
+        qtyTextSize = 22f,
+        itemTextSize = 21.5f,
+        noteTextSize = 17f,
+        showCheckbox = true,
+        checkboxSize = 17f,
+        summaryBarH = 42f,
+        summaryRowH = 40f,
+        summaryRowGap = 8f,
+        summaryLabelSize = 21f,
+        summaryQtySize = 25f
+    )
+
+    val threeColUltra = SheetDensityProfile(
+        columns = 3,
+        outerPad = 18f,
+        colGap = 10f,
+        cardGap = 8f,
+        headerH = 72f,
+        headerTitleSize = 27f,
+        headerSubSize = 17f,
+        headerPillSize = 21f,
+        cardRadius = 11f,
+        stripeW = 5f,
+        cardHeaderH = 38f,
+        itemRowH = 28f,
+        cardBottomPad = 5f,
+        noteBandH = 24f,
+        indexBoxSize = 24f,
+        indexTextSize = 15f,
+        nameTextSize = 20.5f,
+        totalBadgeTextSize = 16.5f,
+        qtyBoxW = 36f,
+        qtyBoxH = 22f,
+        qtyTextSize = 19.5f,
+        itemTextSize = 19f,
+        noteTextSize = 15f,
+        showCheckbox = false,
+        checkboxSize = 0f,
+        summaryBarH = 40f,
+        summaryRowH = 38f,
+        summaryRowGap = 7f,
+        summaryLabelSize = 19f,
+        summaryQtySize = 23f
+    )
+
+    fun measureLayout(profile: SheetDensityProfile): Triple<List<PlacedOrderCard>, Float, Float> {
+        val contentW = width - profile.outerPad * 2f
+        val colW = if (profile.columns == 1) {
+            contentW
+        } else {
+            (contentW - profile.colGap * (profile.columns - 1)) / profile.columns
+        }
+        val repBannerH = if (appliedReplacements.isNotEmpty()) 40f else 0f
+        val repTopGap = if (appliedReplacements.isNotEmpty()) 10f else 0f
+        val cardsStartY = profile.headerH + repTopGap + repBannerH + 14f
+
+        val colHeights = FloatArray(profile.columns) { cardsStartY }
+        val placed = ArrayList<PlacedOrderCard>(displayOrders.size)
+
+        displayOrders.forEachIndexed { idx, order ->
+            val rowsH = order.items.size.coerceAtLeast(1) * profile.itemRowH
+            val noteH = if (order.note.isNotBlank()) profile.noteBandH + 6f else 0f
+            val cardH = profile.cardHeaderH + 1.5f + rowsH + noteH + profile.cardBottomPad
+
+            // Pick shortest column (ties broken left-to-right for natural reading rhythm)
+            var bestCol = 0
+            for (c in 1 until profile.columns) {
+                if (colHeights[c] < colHeights[bestCol] - 1f) {
+                    bestCol = c
+                }
+            }
+            val left = profile.outerPad + bestCol * (colW + profile.colGap)
+            val top = colHeights[bestCol]
+            placed.add(
+                PlacedOrderCard(
+                    orderIndex = idx,
+                    order = order,
+                    left = left,
+                    top = top,
+                    right = left + colW,
+                    bottom = top + cardH
+                )
+            )
+            colHeights[bestCol] = top + cardH + profile.cardGap
+        }
+
+        val cardsEndY = (colHeights.maxOrNull() ?: cardsStartY) - if (displayOrders.isNotEmpty()) profile.cardGap else 0f
+        val summaryCols = when {
+            summaryEntries.size <= 4 -> 2
+            summaryEntries.size <= 9 -> 3
+            else -> 4
+        }
+        val summaryRows = ceil(summaryEntries.size.toDouble() / summaryCols).toInt().coerceAtLeast(1)
+        val summaryGridH = summaryRows * profile.summaryRowH + (summaryRows - 1).coerceAtLeast(0) * profile.summaryRowGap
+        val summaryCardH = profile.summaryBarH + 12f + summaryGridH + 14f
+        val totalH = cardsEndY + 14f + summaryCardH + 20f
+        return Triple(placed, cardsEndY, totalH)
+    }
+
+    // Automatically select the most legible profile that fits cleanly inside a single phone screen (~1920px)
+    val selectedProfile = when {
+        displayOrders.size <= 1 -> comfortSingle
+        else -> {
+            val hComfort = measureLayout(twoColComfort).third
+            if (hComfort <= 1680f) {
+                twoColComfort
+            } else {
+                val hCompact = measureLayout(twoColCompact).third
+                if (hCompact <= 1920f || displayOrders.size < 9) {
+                    twoColCompact
+                } else {
+                    threeColUltra
+                }
+            }
+        }
+    }
+
+    val (placedCards, cardsEndY, measuredTotalH) = measureLayout(selectedProfile)
+    val totalHeight = measuredTotalH.toInt().coerceAtLeast(420)
+    val contentWidth = width - selectedProfile.outerPad * 2f
+
+    // Palette — Crisp Daylight Commercial Dispatch Sheet
+    val canvasBgColor = AndroidColor.parseColor("#EDF2F7")
     val cardWhiteColor = AndroidColor.parseColor("#FFFFFF")
+    val cardHeaderTint = AndroidColor.parseColor("#F1F5F9")
     val cardBorderColor = AndroidColor.parseColor("#CBD5E1")
+    val cardShadowColor = AndroidColor.parseColor("#140F172A")
     val zebraTintColor = AndroidColor.parseColor("#F8FAFC")
     val emeraldDark = AndroidColor.parseColor("#065F46")
     val emeraldPrimary = AndroidColor.parseColor("#059669")
+    val emeraldBright = AndroidColor.parseColor("#10B981")
     val emeraldMintBg = AndroidColor.parseColor("#D1FAE5")
     val emeraldSoftBg = AndroidColor.parseColor("#ECFDF5")
+    val slateDark = AndroidColor.parseColor("#0F172A")
     val inkPrimary = AndroidColor.parseColor("#0F172A")
-    val inkSecondary = AndroidColor.parseColor("#475569")
-    val inkMuted = AndroidColor.parseColor("#64748B")
     val dividerColor = AndroidColor.parseColor("#E2E8F0")
     val amberBg = AndroidColor.parseColor("#FEF3C7")
     val amberBorder = AndroidColor.parseColor("#F59E0B")
     val amberInk = AndroidColor.parseColor("#92400E")
 
-    // Typography Paints (large, crisp, phone-screen-first sizing for 1080px canvas)
+    // Paints
     val headerTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
-        textSize = 46f
+        textSize = selectedProfile.headerTitleSize
+        letterSpacing = 0.02f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     val headerSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.parseColor("#D1FAE5")
-        textSize = 27f
+        color = AndroidColor.parseColor("#A7F3D0")
+        textSize = selectedProfile.headerSubSize
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
     }
-    val headerStatBigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val headerStatDarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = emeraldDark
-        textSize = 31f
+        textSize = selectedProfile.headerPillSize
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
-    val headerStatSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val headerStatLightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
-        textSize = 25f
+        textSize = selectedProfile.headerPillSize - 3f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
     val replacementTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = amberInk
-        textSize = 25f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    val sectionLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = inkSecondary
-        textSize = 24f
-        letterSpacing = 0.08f
+        textSize = 20f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     val indexTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
-        textSize = 31f
+        textSize = selectedProfile.indexTextSize
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
     val customerNamePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = inkPrimary
-        textSize = 41f
+        textSize = selectedProfile.nameTextSize
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     val customerTotalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = emeraldDark
-        textSize = 33f
+        textSize = selectedProfile.totalBadgeTextSize
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
     val itemQtyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = emeraldDark
-        textSize = 37f
+        textSize = selectedProfile.qtyTextSize
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
     val itemNamePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = inkPrimary
-        textSize = 35f
+        textSize = selectedProfile.itemTextSize
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     val noteTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = amberInk
-        textSize = 26f
+        textSize = selectedProfile.noteTextSize
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    val summaryHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = emeraldDark
-        textSize = 31f
-        letterSpacing = 0.04f
+    val summaryBarTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        textSize = 22f
+        letterSpacing = 0.06f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val summaryBarTotalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        textSize = 24f
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
     }
     val summaryComidaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = inkPrimary
-        textSize = 30f
+        textSize = selectedProfile.summaryLabelSize
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     val summaryQtyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = emeraldPrimary
-        textSize = 39f
+        textSize = selectedProfile.summaryQtySize
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.RIGHT
     }
-    val grandLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
-        textSize = 32f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    val grandValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
-        textSize = 40f
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        textAlign = Paint.Align.RIGHT
-    }
-    val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = inkMuted
-        textSize = 22f
-        textAlign = Paint.Align.CENTER
-    }
-
-    // Geometry constants
-    val headerHeight = 186f
-    val replacementsBannerHeight = if (appliedReplacements.isNotEmpty()) 68f else 0f
-    val replacementsTopGap = if (appliedReplacements.isNotEmpty()) 20f else 0f
-    val sectionHeaderHeight = 40f
-    val cardGap = 20f
-    val cardHeaderHeight = 86f
-    val itemRowHeight = 66f
-    val cardBottomPadding = 16f
-    val noteBandHeight = 52f
-
-    // Exact per-card height measurement
-    val cardHeights = displayOrders.map { order ->
-        val rowsH = order.items.size.coerceAtLeast(1) * itemRowHeight
-        val noteH = if (order.note.isNotBlank()) noteBandHeight + 10f else 0f
-        cardHeaderHeight + 2f + rowsH + noteH + cardBottomPadding
-    }
-    val cardsTotalHeight = cardHeights.sum() + (displayOrders.size - 1).coerceAtLeast(0) * cardGap
-
-    val summaryEntries = totalsByComida.entries.filter { it.value > 0L }.toList()
-    val summaryCols = 2
-    val summaryRowCount = ceil(summaryEntries.size.toDouble() / summaryCols).toInt().coerceAtLeast(1)
-    val summaryRowHeight = 76f
-    val summaryRowGap = 14f
-    val summaryGridHeight = summaryRowCount * summaryRowHeight + (summaryRowCount - 1).coerceAtLeast(0) * summaryRowGap
-    val summaryCardHeight = 28f + 46f + 22f + summaryGridHeight + 24f + 86f + 28f
-
-    val totalHeight = (
-        headerHeight +
-            replacementsTopGap +
-            replacementsBannerHeight +
-            26f +
-            sectionHeaderHeight +
-            14f +
-            cardsTotalHeight +
-            32f +
-            summaryCardHeight +
-            62f
-        ).toInt().coerceAtLeast(760)
 
     val bitmap = Bitmap.createBitmap(width, totalHeight, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    // 1. Clean Light Canvas Background
+    // 1. Clean Daylight Paper Canvas
     canvas.drawColor(canvasBgColor)
 
-    // 2. Crisp Forest-Emerald Header Banner
+    // 2. Compact Executive Header Bar
     val headerBgPaint = Paint().apply {
         shader = LinearGradient(
-            0f, 0f, width.toFloat(), headerHeight,
-            AndroidColor.parseColor("#064E3B"),
-            AndroidColor.parseColor("#047857"),
+            0f, 0f, width.toFloat(), selectedProfile.headerH,
+            AndroidColor.parseColor("#0B2922"),
+            AndroidColor.parseColor("#065F46"),
             Shader.TileMode.CLAMP
         )
     }
-    canvas.drawRect(0f, 0f, width.toFloat(), headerHeight, headerBgPaint)
+    canvas.drawRect(0f, 0f, width.toFloat(), selectedProfile.headerH, headerBgPaint)
 
     val topStripePaint = Paint().apply { color = AndroidColor.parseColor("#34D399") }
-    canvas.drawRect(0f, 0f, width.toFloat(), 10f, topStripePaint)
+    canvas.drawRect(0f, 0f, width.toFloat(), 6f, topStripePaint)
 
-    val titleY = 84f
-    val cleanTitle = ellipsizeText(headerTitle.uppercase(Locale.getDefault()), headerTitlePaint, contentWidth - 290f)
-    canvas.drawText(cleanTitle, outerPadding, titleY, headerTitlePaint)
-    val batchTag = if (batchLabel.isNotBlank()) "  •  $batchLabel" else ""
-    canvas.drawText("$dateStr$batchTag", outerPadding, 132f, headerSubPaint)
+    // Right-Side Inline KPI Pills (Persons + Total PZ side-by-side)
+    val pillH = (selectedProfile.headerH * 0.54f).coerceIn(38f, 46f)
+    val pillCenterY = (selectedProfile.headerH + 6f) / 2f
 
-    // Right Header Stat Pills (Total Pieces + Customers Count)
     val totalPillText = "$grandTotal PZ"
-    val totalPillW = maxOf(196f, headerStatBigPaint.measureText(totalPillText) + 48f)
-    val totalPillRect = RectF(width - outerPadding - totalPillW, 40f, width - outerPadding, 98f)
+    val totalPillW = maxOf(122f, headerStatDarkPaint.measureText(totalPillText) + 32f)
+    val totalPillRect = RectF(
+        width - selectedProfile.outerPad - totalPillW,
+        pillCenterY - pillH / 2f,
+        width - selectedProfile.outerPad,
+        pillCenterY + pillH / 2f
+    )
     val whitePillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE }
-    canvas.drawRoundRect(totalPillRect, 29f, 29f, whitePillPaint)
-    drawTextVerticallyCentered(canvas, totalPillText, totalPillRect.centerX(), totalPillRect.centerY(), headerStatBigPaint)
+    canvas.drawRoundRect(totalPillRect, pillH / 2f, pillH / 2f, whitePillPaint)
+    drawTextVerticallyCentered(canvas, totalPillText, totalPillRect.centerX(), totalPillRect.centerY(), headerStatDarkPaint)
 
-    val countPillText = "${displayOrders.size} ${if (displayOrders.size == 1) "PERSONA" else "PERSONAS"}"
-    val countPillW = maxOf(196f, headerStatSubPaint.measureText(countPillText) + 40f)
-    val countPillRect = RectF(width - outerPadding - countPillW, 110f, width - outerPadding, 156f)
-    val glassPillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.parseColor("#1AFFFFFF") }
+    val countPillText = "${displayOrders.size} ${if (displayOrders.size == 1) "PERS." else "PERS."}"
+    val countPillW = maxOf(110f, headerStatLightPaint.measureText(countPillText) + 28f)
+    val countPillRect = RectF(
+        totalPillRect.left - 10f - countPillW,
+        pillCenterY - pillH / 2f,
+        totalPillRect.left - 10f,
+        pillCenterY + pillH / 2f
+    )
+    val glassPillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.parseColor("#24FFFFFF") }
     val glassPillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
-        color = AndroidColor.parseColor("#80D1FAE5")
+        strokeWidth = 1.6f
+        color = AndroidColor.parseColor("#70A7F3D0")
     }
-    canvas.drawRoundRect(countPillRect, 23f, 23f, glassPillPaint)
-    canvas.drawRoundRect(countPillRect, 23f, 23f, glassPillBorder)
-    drawTextVerticallyCentered(canvas, countPillText, countPillRect.centerX(), countPillRect.centerY(), headerStatSubPaint)
+    canvas.drawRoundRect(countPillRect, pillH / 2f, pillH / 2f, glassPillPaint)
+    canvas.drawRoundRect(countPillRect, pillH / 2f, pillH / 2f, glassPillBorder)
+    drawTextVerticallyCentered(canvas, countPillText, countPillRect.centerX(), countPillRect.centerY(), headerStatLightPaint)
 
-    var cursorY = headerHeight
+    // Left Header Title & Meta Subtitle
+    val maxHeaderTextW = (countPillRect.left - 16f - selectedProfile.outerPad).coerceAtLeast(240f)
+    val cleanTitle = ellipsizeText(headerTitle.uppercase(Locale.getDefault()), headerTitlePaint, maxHeaderTextW)
+    drawTextVerticallyCentered(
+        canvas,
+        cleanTitle,
+        selectedProfile.outerPad,
+        selectedProfile.headerH * 0.38f + 3f,
+        headerTitlePaint
+    )
+    val batchTag = if (batchLabel.isNotBlank()) " • $batchLabel" else ""
+    val sortTag = if (sortAlphabetically) " • A–Z" else ""
+    val subLine = ellipsizeText("$dateStr$batchTag$sortTag", headerSubPaint, maxHeaderTextW)
+    drawTextVerticallyCentered(
+        canvas,
+        subLine,
+        selectedProfile.outerPad,
+        selectedProfile.headerH * 0.74f + 2f,
+        headerSubPaint
+    )
 
-    // 3. Optional Applied Replacements Banner (e.g. Barbacoa -> Requesón)
+    // 3. Optional Compact Applied Replacements Strip
     if (appliedReplacements.isNotEmpty()) {
-        cursorY += replacementsTopGap
-        val bannerRect = RectF(outerPadding, cursorY, width - outerPadding, cursorY + replacementsBannerHeight)
+        val repTop = selectedProfile.headerH + 10f
+        val repRect = RectF(selectedProfile.outerPad, repTop, width - selectedProfile.outerPad, repTop + 40f)
         val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = amberBg }
         val bannerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 2.4f
+            strokeWidth = 1.8f
             color = amberBorder
         }
-        canvas.drawRoundRect(bannerRect, 18f, 18f, bannerBg)
-        canvas.drawRoundRect(bannerRect, 18f, 18f, bannerBorder)
+        canvas.drawRoundRect(repRect, 11f, 11f, bannerBg)
+        canvas.drawRoundRect(repRect, 11f, 11f, bannerBorder)
         val replacementSummary = appliedReplacements.joinToString("  •  ") { (from, to) -> "$from → $to" }
-        val bannerText = ellipsizeText("Reemplazo aplicado: $replacementSummary", replacementTextPaint, contentWidth - 44f)
-        drawTextVerticallyCentered(canvas, bannerText, bannerRect.left + 22f, bannerRect.centerY(), replacementTextPaint)
-        cursorY += replacementsBannerHeight
+        val bannerText = ellipsizeText("Reemplazo aplicado: $replacementSummary", replacementTextPaint, contentWidth - 32f)
+        drawTextVerticallyCentered(canvas, bannerText, repRect.left + 16f, repRect.centerY(), replacementTextPaint)
     }
 
-    // 4. Section Label
-    cursorY += 26f
-    val orderLabel = if (sortAlphabetically) "PEDIDOS POR PERSONA (A–Z)" else "PEDIDOS POR PERSONA"
-    canvas.drawText(orderLabel, outerPadding + 4f, cursorY + 28f, sectionLabelPaint)
-    cursorY += sectionHeaderHeight + 14f
-
-    // 5. High-Contrast Per-Person Packing Cards
+    // 4. Compact High-Contrast Multi-Column Customer Bagging Cards
+    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardShadowColor }
     val cardFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardWhiteColor }
+    val cardHeaderBgPaint = Paint().apply { color = cardHeaderTint }
     val cardStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.2f
+        strokeWidth = 1.6f
         color = cardBorderColor
     }
     val accentStripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldPrimary }
-    val indexCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldPrimary }
+    val indexBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldPrimary }
     val totalBadgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldMintBg }
     val dividerPaint = Paint().apply {
         color = dividerColor
-        strokeWidth = 2f
+        strokeWidth = 1.4f
     }
     val zebraBgPaint = Paint().apply { color = zebraTintColor }
     val qtyBoxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldSoftBg }
     val qtyBoxBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.4f
-        color = emeraldPrimary
+        strokeWidth = 1.8f
+        color = emeraldBright
     }
     val checkboxBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.6f
-        color = AndroidColor.parseColor("#CBD5E1")
+        strokeWidth = 2f
+        color = cardBorderColor
     }
     val noteBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = amberBg }
 
-    val cardRadius = 22f
-    val stripeWidth = 12f
+    placedCards.forEach { placed ->
+        val cardRect = RectF(placed.left, placed.top, placed.right, placed.bottom)
+        val shadowRect = RectF(placed.left, placed.top + 2.5f, placed.right, placed.bottom + 2.5f)
+        canvas.drawRoundRect(shadowRect, selectedProfile.cardRadius, selectedProfile.cardRadius, shadowPaint)
+        canvas.drawRoundRect(cardRect, selectedProfile.cardRadius, selectedProfile.cardRadius, cardFillPaint)
 
-    displayOrders.forEachIndexed { idx, order ->
-        val cardH = cardHeights[idx]
-        val cardRect = RectF(outerPadding, cursorY, width - outerPadding, cursorY + cardH)
-
-        // Card container
-        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, cardFillPaint)
-
-        // Left emerald accent bar clipped cleanly inside card
         canvas.save()
-        val clipPath = android.graphics.Path().apply {
-            addRoundRect(cardRect, cardRadius, cardRadius, android.graphics.Path.Direction.CW)
+        val clipPath = Path().apply {
+            addRoundRect(cardRect, selectedProfile.cardRadius, selectedProfile.cardRadius, Path.Direction.CW)
         }
         canvas.clipPath(clipPath)
-        canvas.drawRect(cardRect.left, cardRect.top, cardRect.left + stripeWidth, cardRect.bottom, accentStripePaint)
 
-        // Card Header (Bag #, HUGE Name, Total Pieces Badge)
-        val headerCenterY = cardRect.top + cardHeaderHeight / 2f
-        val leftContentX = cardRect.left + stripeWidth + 24f
-
-        val badgeSize = 54f
-        val badgeRect = RectF(
-            leftContentX,
-            headerCenterY - badgeSize / 2f,
-            leftContentX + badgeSize,
-            headerCenterY + badgeSize / 2f
+        // Subtle tinted header band inside card
+        canvas.drawRect(
+            cardRect.left + selectedProfile.stripeW,
+            cardRect.top,
+            cardRect.right,
+            cardRect.top + selectedProfile.cardHeaderH,
+            cardHeaderBgPaint
         )
-        canvas.drawRoundRect(badgeRect, 15f, 15f, indexCirclePaint)
-        drawTextVerticallyCentered(canvas, "${idx + 1}", badgeRect.centerX(), badgeRect.centerY(), indexTextPaint)
+        // Left emerald accent stripe
+        canvas.drawRect(
+            cardRect.left,
+            cardRect.top,
+            cardRect.left + selectedProfile.stripeW,
+            cardRect.bottom,
+            accentStripePaint
+        )
 
-        // Right-aligned total badge
-        val cTotalText = "${order.totalPieces} pz"
-        val cTotalW = maxOf(128f, customerTotalPaint.measureText(cTotalText) + 38f)
+        val innerPadL = if (selectedProfile.columns >= 3) 9f else 12f
+        val innerPadR = if (selectedProfile.columns >= 3) 9f else 12f
+        val leftX = cardRect.left + selectedProfile.stripeW + innerPadL
+        val headerCenterY = cardRect.top + selectedProfile.cardHeaderH / 2f
+
+        // Numbered Index Badge
+        val idxRect = RectF(
+            leftX,
+            headerCenterY - selectedProfile.indexBoxSize / 2f,
+            leftX + selectedProfile.indexBoxSize,
+            headerCenterY + selectedProfile.indexBoxSize / 2f
+        )
+        canvas.drawRoundRect(idxRect, 8f, 8f, indexBoxPaint)
+        drawTextVerticallyCentered(canvas, "${placed.orderIndex + 1}", idxRect.centerX(), idxRect.centerY(), indexTextPaint)
+
+        // Right-aligned customer total pieces pill
+        val cTotalText = "${placed.order.totalPieces} pz"
+        val cTotalPad = if (selectedProfile.columns >= 3) 14f else 20f
+        val cTotalW = maxOf(
+            if (selectedProfile.columns >= 3) 56f else 74f,
+            customerTotalPaint.measureText(cTotalText) + cTotalPad
+        )
+        val cTotalH = selectedProfile.indexBoxSize
         val cTotalRect = RectF(
-            cardRect.right - 24f - cTotalW,
-            headerCenterY - 27f,
-            cardRect.right - 24f,
-            headerCenterY + 27f
+            cardRect.right - innerPadR - cTotalW,
+            headerCenterY - cTotalH / 2f,
+            cardRect.right - innerPadR,
+            headerCenterY + cTotalH / 2f
         )
-        canvas.drawRoundRect(cTotalRect, 16f, 16f, totalBadgeFillPaint)
+        canvas.drawRoundRect(cTotalRect, 9f, 9f, totalBadgeFillPaint)
         drawTextVerticallyCentered(canvas, cTotalText, cTotalRect.centerX(), cTotalRect.centerY(), customerTotalPaint)
 
         // Customer Name
-        val nameX = badgeRect.right + 20f
-        val maxNameW = (cTotalRect.left - 18f - nameX).coerceAtLeast(120f)
-        val clippedName = ellipsizeText(order.customerName, customerNamePaint, maxNameW)
+        val nameX = idxRect.right + if (selectedProfile.columns >= 3) 7f else 10f
+        val maxNameW = (cTotalRect.left - 8f - nameX).coerceAtLeast(60f)
+        val clippedName = ellipsizeText(placed.order.customerName, customerNamePaint, maxNameW)
         drawTextVerticallyCentered(canvas, clippedName, nameX, headerCenterY, customerNamePaint)
 
-        // Divider under customer header
-        val divY = cardRect.top + cardHeaderHeight
-        canvas.drawLine(cardRect.left + stripeWidth, divY, cardRect.right, divY, dividerPaint)
+        // Header bottom hairline
+        val divY = cardRect.top + selectedProfile.cardHeaderH
+        canvas.drawLine(cardRect.left + selectedProfile.stripeW, divY, cardRect.right, divY, dividerPaint)
 
-        // Clean Vertical Item Rows (1 guiso per row for instant scanning while bagging)
-        var rowTop = divY + 2f
-        order.items.forEachIndexed { rowIdx, item ->
-            val rowBottom = rowTop + itemRowHeight
+        // Compact High-Contrast Item Rows
+        var rowTop = divY + 1.5f
+        placed.order.items.forEachIndexed { rowIdx, item ->
+            val rowBottom = rowTop + selectedProfile.itemRowH
             if (rowIdx % 2 == 1) {
-                canvas.drawRect(cardRect.left + stripeWidth, rowTop, cardRect.right, rowBottom, zebraBgPaint)
+                canvas.drawRect(cardRect.left + selectedProfile.stripeW, rowTop, cardRect.right, rowBottom, zebraBgPaint)
             }
             val rowCenterY = (rowTop + rowBottom) / 2f
 
-            // Bold Quantity Box on Left
+            // Bold Emerald Quantity Pill
             val qtyStr = "${item.quantity}"
-            val qtyBoxW = maxOf(80f, itemQtyPaint.measureText(qtyStr) + 30f)
-            val qtyBoxH = 50f
+            val qtyW = maxOf(selectedProfile.qtyBoxW, itemQtyPaint.measureText(qtyStr) + 16f)
             val qtyRect = RectF(
-                leftContentX,
-                rowCenterY - qtyBoxH / 2f,
-                leftContentX + qtyBoxW,
-                rowCenterY + qtyBoxH / 2f
+                leftX,
+                rowCenterY - selectedProfile.qtyBoxH / 2f,
+                leftX + qtyW,
+                rowCenterY + selectedProfile.qtyBoxH / 2f
             )
-            canvas.drawRoundRect(qtyRect, 13f, 13f, qtyBoxFillPaint)
-            canvas.drawRoundRect(qtyRect, 13f, 13f, qtyBoxBorderPaint)
+            canvas.drawRoundRect(qtyRect, 7f, 7f, qtyBoxFillPaint)
+            canvas.drawRoundRect(qtyRect, 7f, 7f, qtyBoxBorderPaint)
             drawTextVerticallyCentered(canvas, qtyStr, qtyRect.centerX(), qtyRect.centerY(), itemQtyPaint)
 
-            // Subtle Empty Check Box on Far Right
-            val checkSize = 32f
-            val checkRect = RectF(
-                cardRect.right - 28f - checkSize,
-                rowCenterY - checkSize / 2f,
-                cardRect.right - 28f,
-                rowCenterY + checkSize / 2f
-            )
-            canvas.drawRoundRect(checkRect, 8f, 8f, checkboxBorderPaint)
+            // Optional subtle bagging check box on far right
+            val labelRightLimit = if (selectedProfile.showCheckbox) {
+                val chk = selectedProfile.checkboxSize
+                val chkRect = RectF(
+                    cardRect.right - innerPadR - chk,
+                    rowCenterY - chk / 2f,
+                    cardRect.right - innerPadR,
+                    rowCenterY + chk / 2f
+                )
+                canvas.drawRoundRect(chkRect, 5f, 5f, checkboxBorderPaint)
+                chkRect.left - 8f
+            } else {
+                cardRect.right - innerPadR
+            }
 
-            // Large, Bold Guiso Name
-            val labelX = qtyRect.right + 22f
-            val maxLabelW = (checkRect.left - 18f - labelX).coerceAtLeast(120f)
+            // Crisp Guiso Name
+            val labelX = qtyRect.right + if (selectedProfile.columns >= 3) 8f else 11f
+            val maxLabelW = (labelRightLimit - labelX).coerceAtLeast(50f)
             val clippedComida = ellipsizeText(item.comidaName, itemNamePaint, maxLabelW)
             drawTextVerticallyCentered(canvas, clippedComida, labelX, rowCenterY, itemNamePaint)
 
-            // Subtle thin row separator between items
-            if (rowIdx < order.items.lastIndex) {
-                canvas.drawLine(leftContentX, rowBottom, cardRect.right - 24f, rowBottom, dividerPaint)
+            if (rowIdx < placed.order.items.lastIndex) {
+                canvas.drawLine(leftX, rowBottom, cardRect.right - innerPadR, rowBottom, dividerPaint)
             }
-
             rowTop = rowBottom
         }
 
-        // Optional Note Pill
-        if (order.note.isNotBlank()) {
-            val noteTop = rowTop + 8f
-            val noteRect = RectF(leftContentX, noteTop, cardRect.right - 24f, noteTop + noteBandHeight)
-            canvas.drawRoundRect(noteRect, 12f, 12f, noteBgPaint)
-            val clippedNote = ellipsizeText("Nota: ${order.note}", noteTextPaint, noteRect.width() - 28f)
-            drawTextVerticallyCentered(canvas, clippedNote, noteRect.left + 14f, noteRect.centerY(), noteTextPaint)
+        // Optional Note Band
+        if (placed.order.note.isNotBlank()) {
+            val noteTop = rowTop + 4f
+            val noteRect = RectF(leftX, noteTop, cardRect.right - innerPadR, noteTop + selectedProfile.noteBandH)
+            canvas.drawRoundRect(noteRect, 7f, 7f, noteBgPaint)
+            val clippedNote = ellipsizeText("Nota: ${placed.order.note}", noteTextPaint, noteRect.width() - 16f)
+            drawTextVerticallyCentered(canvas, clippedNote, noteRect.left + 8f, noteRect.centerY(), noteTextPaint)
         }
 
         canvas.restore()
-
-        // Outer border drawn cleanly on top
-        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, cardStrokePaint)
-
-        cursorY += cardH + cardGap
+        canvas.drawRoundRect(cardRect, selectedProfile.cardRadius, selectedProfile.cardRadius, cardStrokePaint)
     }
 
-    // 6. Grand Production Summary Card (High-Contrast White + Bold Emerald Totals)
-    cursorY += 12f
-    val summaryRect = RectF(outerPadding, cursorY, width - outerPadding, cursorY + summaryCardHeight)
-    val summaryBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 3.2f
-        color = emeraldPrimary
+    // 5. Compact Executive Production Summary Matrix (Single-Band Dark Header + 2/3/4-Col KPI Grid)
+    val summaryTop = cardsEndY + 14f
+    val summaryCols = when {
+        summaryEntries.size <= 4 -> 2
+        summaryEntries.size <= 9 -> 3
+        else -> 4
     }
-    canvas.drawRoundRect(summaryRect, 24f, 24f, cardFillPaint)
-    canvas.drawRoundRect(summaryRect, 24f, 24f, summaryBorderPaint)
-
-    canvas.drawText(
-        "RESUMEN TOTAL PARA PRODUCCIÓN",
-        summaryRect.left + 28f,
-        summaryRect.top + 60f,
-        summaryHeaderPaint
+    val summaryRows = ceil(summaryEntries.size.toDouble() / summaryCols).toInt().coerceAtLeast(1)
+    val summaryGridH = summaryRows * selectedProfile.summaryRowH +
+        (summaryRows - 1).coerceAtLeast(0) * selectedProfile.summaryRowGap
+    val summaryCardH = selectedProfile.summaryBarH + 12f + summaryGridH + 14f
+    val summaryRect = RectF(
+        selectedProfile.outerPad,
+        summaryTop,
+        width - selectedProfile.outerPad,
+        summaryTop + summaryCardH
     )
+    val summaryRadius = 16f
 
-    val sumGridTop = summaryRect.top + 92f
-    val gridInnerWidth = summaryRect.width() - 56f
-    val colGap = 16f
-    val colWidth = (gridInnerWidth - colGap) / 2f
+    canvas.drawRoundRect(
+        RectF(summaryRect.left, summaryRect.top + 2.5f, summaryRect.right, summaryRect.bottom + 2.5f),
+        summaryRadius,
+        summaryRadius,
+        shadowPaint
+    )
+    canvas.drawRoundRect(summaryRect, summaryRadius, summaryRadius, cardFillPaint)
+
+    canvas.save()
+    val sumClip = Path().apply {
+        addRoundRect(summaryRect, summaryRadius, summaryRadius, Path.Direction.CW)
+    }
+    canvas.clipPath(sumClip)
+
+    // Dark Slate Executive Summary Bar (Title Left + Bright Emerald Total Badge Right)
+    val darkBarPaint = Paint().apply { color = slateDark }
+    canvas.drawRect(
+        summaryRect.left,
+        summaryRect.top,
+        summaryRect.right,
+        summaryRect.top + selectedProfile.summaryBarH,
+        darkBarPaint
+    )
+    val barCenterY = summaryRect.top + selectedProfile.summaryBarH / 2f
+
+    val grandBadgeText = "TOTAL: $grandTotal PZ"
+    val grandBadgeW = maxOf(170f, summaryBarTotalPaint.measureText(grandBadgeText) + 34f)
+    val grandBadgeH = (selectedProfile.summaryBarH - 12f).coerceAtLeast(28f)
+    val grandBadgeRect = RectF(
+        summaryRect.right - 12f - grandBadgeW,
+        barCenterY - grandBadgeH / 2f,
+        summaryRect.right - 12f,
+        barCenterY + grandBadgeH / 2f
+    )
+    val grandBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldBright }
+    canvas.drawRoundRect(grandBadgeRect, grandBadgeH / 2f, grandBadgeH / 2f, grandBadgePaint)
+    drawTextVerticallyCentered(canvas, grandBadgeText, grandBadgeRect.centerX(), grandBadgeRect.centerY(), summaryBarTotalPaint)
+
+    val sumTitleMaxW = (grandBadgeRect.left - 16f - (summaryRect.left + 18f)).coerceAtLeast(140f)
+    val sumTitle = ellipsizeText("RESUMEN DE PRODUCCIÓN", summaryBarTitlePaint, sumTitleMaxW)
+    drawTextVerticallyCentered(canvas, sumTitle, summaryRect.left + 18f, barCenterY, summaryBarTitlePaint)
+
+    // Compact Multi-Column KPI Summary Tiles
+    val gridPadH = 14f
+    val gridTop = summaryRect.top + selectedProfile.summaryBarH + 12f
+    val tileColGap = 10f
+    val tileW = (summaryRect.width() - gridPadH * 2f - tileColGap * (summaryCols - 1)) / summaryCols
     val tileBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = zebraTintColor }
     val tileBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f
+        strokeWidth = 1.4f
         color = cardBorderColor
     }
 
     summaryEntries.forEachIndexed { idx, (comida, qty) ->
-        val rowIdx = idx / 2
-        val colIdx = idx % 2
-        val left = summaryRect.left + 28f + colIdx * (colWidth + colGap)
-        val top = sumGridTop + rowIdx * (summaryRowHeight + summaryRowGap)
-        val tileRect = RectF(left, top, left + colWidth, top + summaryRowHeight)
-        canvas.drawRoundRect(tileRect, 16f, 16f, tileBgPaint)
-        canvas.drawRoundRect(tileRect, 16f, 16f, tileBorderPaint)
+        val rowIdx = idx / summaryCols
+        val colIdx = idx % summaryCols
+        val left = summaryRect.left + gridPadH + colIdx * (tileW + tileColGap)
+        val top = gridTop + rowIdx * (selectedProfile.summaryRowH + selectedProfile.summaryRowGap)
+        val tileRect = RectF(left, top, left + tileW, top + selectedProfile.summaryRowH)
+        canvas.drawRoundRect(tileRect, 10f, 10f, tileBgPaint)
+        canvas.drawRoundRect(tileRect, 10f, 10f, tileBorderPaint)
 
         val qtyStr = "$qty"
-        val qtyReserve = summaryQtyPaint.measureText(qtyStr) + 32f
-        val label = ellipsizeText(comida, summaryComidaPaint, (colWidth - 22f - qtyReserve).coerceAtLeast(80f))
-        drawTextVerticallyCentered(canvas, label, tileRect.left + 20f, tileRect.centerY(), summaryComidaPaint)
-        drawTextVerticallyCentered(canvas, qtyStr, tileRect.right - 20f, tileRect.centerY(), summaryQtyPaint)
+        val qtyReserve = summaryQtyPaint.measureText(qtyStr) + 20f
+        val padIn = 12f
+        val label = ellipsizeText(comida, summaryComidaPaint, (tileW - padIn * 2f - qtyReserve + 8f).coerceAtLeast(48f))
+        drawTextVerticallyCentered(canvas, label, tileRect.left + padIn, tileRect.centerY(), summaryComidaPaint)
+        drawTextVerticallyCentered(canvas, qtyStr, tileRect.right - padIn, tileRect.centerY(), summaryQtyPaint)
     }
 
-    // Full-Width Bold Emerald Grand Total Bar
-    val grandBarTop = sumGridTop + summaryGridHeight + 24f
-    val grandBarRect = RectF(summaryRect.left + 28f, grandBarTop, summaryRect.right - 28f, grandBarTop + 86f)
-    val grandBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = emeraldPrimary }
-    canvas.drawRoundRect(grandBarRect, 18f, 18f, grandBarPaint)
+    canvas.restore()
 
-    drawTextVerticallyCentered(canvas, "TOTAL GENERAL", grandBarRect.left + 26f, grandBarRect.centerY(), grandLabelPaint)
-    drawTextVerticallyCentered(canvas, "$grandTotal PIEZAS", grandBarRect.right - 26f, grandBarRect.centerY(), grandValuePaint)
-
-    // Clean Footer
-    canvas.drawText(
-        "Lista para embolsar • ${displayOrders.size} ${if (displayOrders.size == 1) "persona" else "personas"} • $grandTotal piezas",
-        width / 2f,
-        totalHeight - 22f,
-        footerPaint
-    )
+    val summaryBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+        color = emeraldPrimary
+    }
+    canvas.drawRoundRect(summaryRect, summaryRadius, summaryRadius, summaryBorderPaint)
 
     return bitmap
 }

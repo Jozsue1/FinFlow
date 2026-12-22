@@ -1567,7 +1567,9 @@ data class ProductionPreset(
             presetsById: Map<String, ProductionPreset> = emptyMap(),
             whatsappPhone: String = DEFAULT_PRODUCTION_WA_PHONE,
             whatsappName: String = DEFAULT_PRODUCTION_WA_NAME,
-            styleEncoded: String = ""
+            styleEncoded: String = "",
+            hiddenComidas: List<String> = emptyList(),
+            customComidas: List<String> = emptyList()
         ): String {
             fun encodeSlot(map: Map<String, String?>): String {
                 return map.entries
@@ -1579,6 +1581,14 @@ data class ProductionPreset(
                         if (presClean.isNotBlank()) "$posKey=$idClean~$presClean" else "$posKey=$idClean"
                     }
             }
+            fun encodeComidaList(items: List<String>): String {
+                return items
+                    .map { it.trim().replace("|", "").replace(",", "").replace(":", "") }
+                    .filter { it.isNotBlank() }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
+                    .joinToString(",")
+                    .take(400)
+            }
             val maxBatch = maxOf(3, batches.keys.maxOrNull() ?: 3).coerceAtMost(8)
             val batchSegments = (1..maxBatch).joinToString("|") { b ->
                 "H$b:${encodeSlot(batches[b].orEmpty())}"
@@ -1586,10 +1596,14 @@ data class ProductionPreset(
             val cleanPhone = whatsappPhone.filter { it.isDigit() || it == '+' }.take(20)
             val cleanName = whatsappName.trim().replace("|", "").take(60)
             val cleanStyle = styleEncoded.trim().replace("|", "").take(180)
+            val cleanHidden = encodeComidaList(hiddenComidas)
+            val cleanCustom = encodeComidaList(customComidas)
             val waSegment = if (cleanPhone.isNotBlank()) "|WA:$cleanPhone" else ""
             val wnSegment = if (cleanName.isNotBlank()) "|WN:$cleanName" else ""
             val stSegment = if (cleanStyle.isNotBlank()) "|ST:$cleanStyle" else ""
-            return "$BOARD_JSON_PREFIX|$batchSegments$waSegment$wnSegment$stSegment".take(4000)
+            val hcSegment = if (cleanHidden.isNotBlank()) "|HC:$cleanHidden" else ""
+            val ccSegment = if (cleanCustom.isNotBlank()) "|CC:$cleanCustom" else ""
+            return "$BOARD_JSON_PREFIX|$batchSegments$waSegment$wnSegment$stSegment$hcSegment$ccSegment".take(4000)
         }
 
         fun encodeBoardSelections(
@@ -1599,14 +1613,18 @@ data class ProductionPreset(
             presetsById: Map<String, ProductionPreset> = emptyMap(),
             whatsappPhone: String = DEFAULT_PRODUCTION_WA_PHONE,
             whatsappName: String = DEFAULT_PRODUCTION_WA_NAME,
-            styleEncoded: String = ""
+            styleEncoded: String = "",
+            hiddenComidas: List<String> = emptyList(),
+            customComidas: List<String> = emptyList()
         ): String {
             return encodeBoardBatchSelections(
                 batches = mapOf(1 to h1, 2 to h2, 3 to h3),
                 presetsById = presetsById,
                 whatsappPhone = whatsappPhone,
                 whatsappName = whatsappName,
-                styleEncoded = styleEncoded
+                styleEncoded = styleEncoded,
+                hiddenComidas = hiddenComidas,
+                customComidas = customComidas
             )
         }
 
@@ -1638,6 +1656,34 @@ data class ProductionPreset(
                 }
             }
             return ""
+        }
+
+        fun decodeBoardHiddenComidas(rawJson: String): List<String> {
+            if (!rawJson.startsWith(BOARD_JSON_PREFIX)) return emptyList()
+            rawJson.split("|").forEach { segment ->
+                if (segment.startsWith("HC:")) {
+                    return segment.removePrefix("HC:")
+                        .split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase(Locale.ROOT) }
+                }
+            }
+            return emptyList()
+        }
+
+        fun decodeBoardCustomComidas(rawJson: String): List<String> {
+            if (!rawJson.startsWith(BOARD_JSON_PREFIX)) return emptyList()
+            rawJson.split("|").forEach { segment ->
+                if (segment.startsWith("CC:")) {
+                    return segment.removePrefix("CC:")
+                        .split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase(Locale.ROOT) }
+                }
+            }
+            return emptyList()
         }
 
         fun decodeBoardBatchSelections(

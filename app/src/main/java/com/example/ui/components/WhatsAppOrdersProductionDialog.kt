@@ -988,6 +988,7 @@ fun WhatsAppOrdersProductionDialog(
                                 Surface(
                                     onClick = { showZoomImage = true },
                                     shape = RoundedCornerShape(16.dp),
+                                    color = Color(0xFFEDF2F7),
                                     border = BorderStroke(1.dp, emerald.copy(alpha = 0.45f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -996,10 +997,10 @@ fun WhatsAppOrdersProductionDialog(
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = "Imagen ordenada de pedidos para WhatsApp",
-                                        contentScale = ContentScale.FillWidth,
+                                        contentScale = ContentScale.Fit,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 360.dp)
+                                            .heightIn(max = 520.dp)
                                     )
                                 }
 

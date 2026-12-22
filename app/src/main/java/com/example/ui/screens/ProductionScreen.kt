@@ -56,6 +56,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RestaurantMenu
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TableChart
@@ -267,11 +269,29 @@ fun ProductionScreen(
                 ?: ProductionTableAppearanceConfig().encode()
         )
     }
+    var hiddenComidasCsv by rememberSaveable(resolvedUserId) {
+        mutableStateOf(
+            boardPrefs.getString("board_hidden_comidas_$resolvedUserId", null).orEmpty()
+        )
+    }
+    var customComidasCsv by rememberSaveable(resolvedUserId) {
+        mutableStateOf(
+            boardPrefs.getString("board_custom_comidas_$resolvedUserId", null).orEmpty()
+        )
+    }
+    val hiddenComidasList = remember(hiddenComidasCsv) {
+        hiddenComidasCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            .distinctBy { normalizeComidaCatalogKey(it) }
+    }
+    val customComidasList = remember(customComidasCsv) {
+        customComidasCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            .distinctBy { normalizeComidaCatalogKey(it) }
+    }
     val tableAppearanceConfig = remember(tableAppearanceEncoded) {
         ProductionTableAppearanceConfig.decode(tableAppearanceEncoded)
     }
 
-    // Synchronize H1..H6 selections, WhatsApp contact, and Table Appearance from Firestore (or local cache on cold start),
+    // Synchronize H1..H6 selections, WhatsApp contact, Table Appearance, and Comida catalog from Firestore (or local cache on cold start),
     // falling back to the initial default ONLY when no saved configuration exists yet.
     LaunchedEffect(boardConfigPreset?.distributionJson, deduplicatedPresets, resolvedUserId) {
         if (deduplicatedPresets.isEmpty()) return@LaunchedEffect
@@ -296,6 +316,20 @@ fun ProductionScreen(
             if (decodedStyle.isNotBlank() && decodedStyle != tableAppearanceEncoded) {
                 tableAppearanceEncoded = decodedStyle
                 boardPrefs.edit().putString("board_table_style_$resolvedUserId", decodedStyle).apply()
+            }
+            if (effectiveJson.contains("|HC:") || effectiveJson != lastAppliedBoardJson) {
+                val decodedHidden = ProductionPreset.decodeBoardHiddenComidas(effectiveJson).joinToString(",")
+                if (effectiveJson.contains("|HC:") && decodedHidden != hiddenComidasCsv) {
+                    hiddenComidasCsv = decodedHidden
+                    boardPrefs.edit().putString("board_hidden_comidas_$resolvedUserId", decodedHidden).apply()
+                }
+            }
+            if (effectiveJson.contains("|CC:") || effectiveJson != lastAppliedBoardJson) {
+                val decodedCustom = ProductionPreset.decodeBoardCustomComidas(effectiveJson).joinToString(",")
+                if (effectiveJson.contains("|CC:") && decodedCustom != customComidasCsv) {
+                    customComidasCsv = decodedCustom
+                    boardPrefs.edit().putString("board_custom_comidas_$resolvedUserId", decodedCustom).apply()
+                }
             }
             val decodedBatches = ProductionPreset.decodeBoardBatchSelections(effectiveJson, deduplicatedPresets)
             if (decodedBatches != null && (effectiveJson != lastAppliedBoardJson || allBatchesEmpty)) {
@@ -340,22 +374,44 @@ fun ProductionScreen(
         }
     }
 
-    val persistBoardSelections: () -> Unit = {
+    val persistFullBoardConfig: (
+        whatsappPhone: String,
+        whatsappName: String,
+        styleEncoded: String,
+        hiddenComidas: List<String>,
+        customComidas: List<String>
+    ) -> Unit = { waPhone, waName, styleEnc, hiddenList, customList ->
         val presetById = deduplicatedPresets.associateBy { it.id }
         val encoded = ProductionPreset.encodeBoardBatchSelections(
             batches = batchSelectionMaps.mapValues { it.value.toMap() },
             presetsById = presetById,
-            whatsappPhone = productionWhatsAppPhone,
-            whatsappName = productionWhatsAppName,
-            styleEncoded = tableAppearanceEncoded
+            whatsappPhone = waPhone,
+            whatsappName = waName,
+            styleEncoded = styleEnc,
+            hiddenComidas = hiddenList,
+            customComidas = customList
         )
         lastAppliedBoardJson = encoded
-        boardPrefs.edit().putString("board_json_$resolvedUserId", encoded).apply()
+        boardPrefs.edit()
+            .putString("board_json_$resolvedUserId", encoded)
+            .putString("board_hidden_comidas_$resolvedUserId", hiddenList.joinToString(","))
+            .putString("board_custom_comidas_$resolvedUserId", customList.joinToString(","))
+            .apply()
         onSavePreset(
             ProductionPreset.createBoardConfigPreset(
                 userId = resolvedUserId,
                 encodedSelectionsJson = encoded
             )
+        )
+    }
+
+    val persistBoardSelections: () -> Unit = {
+        persistFullBoardConfig(
+            productionWhatsAppPhone,
+            productionWhatsAppName,
+            tableAppearanceEncoded,
+            hiddenComidasList,
+            customComidasList
         )
     }
 
@@ -368,21 +424,12 @@ fun ProductionScreen(
             .putString("board_wa_name_$resolvedUserId", cleanedName)
             .putString("board_wa_phone_$resolvedUserId", cleanedPhone)
             .apply()
-        val presetById = deduplicatedPresets.associateBy { it.id }
-        val encoded = ProductionPreset.encodeBoardBatchSelections(
-            batches = batchSelectionMaps.mapValues { it.value.toMap() },
-            presetsById = presetById,
-            whatsappPhone = cleanedPhone,
-            whatsappName = cleanedName,
-            styleEncoded = tableAppearanceEncoded
-        )
-        lastAppliedBoardJson = encoded
-        boardPrefs.edit().putString("board_json_$resolvedUserId", encoded).apply()
-        onSavePreset(
-            ProductionPreset.createBoardConfigPreset(
-                userId = resolvedUserId,
-                encodedSelectionsJson = encoded
-            )
+        persistFullBoardConfig(
+            cleanedPhone,
+            cleanedName,
+            tableAppearanceEncoded,
+            hiddenComidasList,
+            customComidasList
         )
     }
 
@@ -390,30 +437,112 @@ fun ProductionScreen(
         val encodedStyle = newConfig.encode()
         tableAppearanceEncoded = encodedStyle
         boardPrefs.edit().putString("board_table_style_$resolvedUserId", encodedStyle).apply()
-        val presetById = deduplicatedPresets.associateBy { it.id }
-        val encoded = ProductionPreset.encodeBoardBatchSelections(
-            batches = batchSelectionMaps.mapValues { it.value.toMap() },
-            presetsById = presetById,
-            whatsappPhone = productionWhatsAppPhone,
-            whatsappName = productionWhatsAppName,
-            styleEncoded = encodedStyle
-        )
-        lastAppliedBoardJson = encoded
-        boardPrefs.edit().putString("board_json_$resolvedUserId", encoded).apply()
-        onSavePreset(
-            ProductionPreset.createBoardConfigPreset(
-                userId = resolvedUserId,
-                encodedSelectionsJson = encoded
-            )
+        persistFullBoardConfig(
+            productionWhatsAppPhone,
+            productionWhatsAppName,
+            encodedStyle,
+            hiddenComidasList,
+            customComidasList
         )
     }
 
-    // Ordered list of comidas (standard 11 comidas + any custom comida in presets)
-    val orderedComidas = remember(deduplicatedPresets) {
-        val customKeys = deduplicatedPresets.flatMap { it.distribution.keys }
-            .filter { key -> ProductionPreset.DEFAULT_COMIDAS.none { it.equals(key, ignoreCase = true) } }
-            .distinct()
-        ProductionPreset.DEFAULT_COMIDAS + customKeys
+    // Delete a presentation/guiso globally: strips it from ALL saved presets + removes from catalog & tables
+    val onDeleteComida: (String) -> Unit = { comidaName ->
+        val trimmed = comidaName.trim()
+        val targetNorm = normalizeComidaCatalogKey(trimmed)
+        if (targetNorm.isNotBlank()) {
+            // 1. Clean every existing preset in Firestore that contains this presentation
+            realFoodPresets.forEach { preset ->
+                val hasKey = preset.distribution.keys.any { normalizeComidaCatalogKey(it) == targetNorm }
+                if (hasKey) {
+                    val cleanedDist = preset.distribution.filterKeys { normalizeComidaCatalogKey(it) != targetNorm }
+                    val updatedPreset = preset.copy(
+                        distribution = cleanedDist,
+                        totalPieces = cleanedDist.values.sum(),
+                        distributionJson = ProductionPreset.encodeDistributionLong(cleanedDist)
+                    )
+                    onSavePreset(updatedPreset)
+                }
+            }
+            // 2. Remove from customComidas and add to hiddenComidas so it stays deleted everywhere
+            val nextCustom = customComidasList.filterNot { normalizeComidaCatalogKey(it) == targetNorm }
+            val nextHidden = (hiddenComidasList + trimmed).distinctBy { normalizeComidaCatalogKey(it) }
+            customComidasCsv = nextCustom.joinToString(",")
+            hiddenComidasCsv = nextHidden.joinToString(",")
+            persistFullBoardConfig(
+                productionWhatsAppPhone,
+                productionWhatsAppName,
+                tableAppearanceEncoded,
+                nextHidden,
+                nextCustom
+            )
+            Toast.makeText(context, "Presentación \"$trimmed\" eliminada", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Add a new presentation/guiso to the catalog (also un-hides it if it was previously deleted)
+    val onAddComida: (String) -> Unit = { rawName ->
+        val trimmed = rawName.trim()
+        val norm = normalizeComidaCatalogKey(trimmed)
+        if (norm.isNotBlank()) {
+            val isDefault = ProductionPreset.DEFAULT_COMIDAS.any { normalizeComidaCatalogKey(it) == norm }
+            val nextHidden = hiddenComidasList.filterNot { normalizeComidaCatalogKey(it) == norm }
+            val nextCustom = if (isDefault) {
+                customComidasList
+            } else {
+                (customComidasList + trimmed).distinctBy { normalizeComidaCatalogKey(it) }
+            }
+            hiddenComidasCsv = nextHidden.joinToString(",")
+            customComidasCsv = nextCustom.joinToString(",")
+            persistFullBoardConfig(
+                productionWhatsAppPhone,
+                productionWhatsAppName,
+                tableAppearanceEncoded,
+                nextHidden,
+                nextCustom
+            )
+        }
+    }
+
+    val onRestoreComida: (String) -> Unit = { comidaName ->
+        val norm = normalizeComidaCatalogKey(comidaName)
+        if (norm.isNotBlank()) {
+            val nextHidden = hiddenComidasList.filterNot { normalizeComidaCatalogKey(it) == norm }
+            hiddenComidasCsv = nextHidden.joinToString(",")
+            persistFullBoardConfig(
+                productionWhatsAppPhone,
+                productionWhatsAppName,
+                tableAppearanceEncoded,
+                nextHidden,
+                customComidasList
+            )
+            Toast.makeText(context, "Presentación \"$comidaName\" restaurada", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val hiddenDefaultComidas = remember(hiddenComidasList) {
+        val hiddenKeys = hiddenComidasList.map { normalizeComidaCatalogKey(it) }.toSet()
+        ProductionPreset.DEFAULT_COMIDAS.filter { normalizeComidaCatalogKey(it) in hiddenKeys }
+    }
+
+    // Ordered list of active comidas (active defaults + custom comidas, excluding any deleted ones)
+    val orderedComidas = remember(deduplicatedPresets, hiddenComidasList, customComidasList) {
+        val hiddenKeys = hiddenComidasList.map { normalizeComidaCatalogKey(it) }.toSet()
+        val activeDefaults = ProductionPreset.DEFAULT_COMIDAS.filter {
+            normalizeComidaCatalogKey(it) !in hiddenKeys
+        }
+        val presetCustomKeys = deduplicatedPresets
+            .flatMap { it.distribution.keys }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        val customKeys = (customComidasList + presetCustomKeys)
+            .filter { key ->
+                val norm = normalizeComidaCatalogKey(key)
+                norm !in hiddenKeys &&
+                    ProductionPreset.DEFAULT_COMIDAS.none { normalizeComidaCatalogKey(it) == norm }
+            }
+            .distinctBy { normalizeComidaCatalogKey(it) }
+        activeDefaults + customKeys
     }
 
     val h1Snapshot = h1Selections.toMap()
@@ -612,6 +741,7 @@ fun ProductionScreen(
             presets = deduplicatedPresets,
             activePoints = activeProductionPoints,
             orderedComidas = orderedComidas,
+            hiddenDefaultComidas = hiddenDefaultComidas,
             onDismiss = { showDatabaseDialog = false },
             onAddPresetForPoint = { posCode ->
                 editingPreset = null
@@ -639,7 +769,10 @@ fun ProductionScreen(
                 presetAiAutoTrigger = ProductionAiScanLaunchTrigger.NONE
                 editingPreset = preset
             },
-            onDeletePreset = onDeletePreset
+            onDeletePreset = onDeletePreset,
+            onAddComida = onAddComida,
+            onDeleteComida = onDeleteComida,
+            onRestoreComida = onRestoreComida
         )
     }
 
@@ -653,6 +786,8 @@ fun ProductionScreen(
             activePoints = activeProductionPoints,
             orderedComidas = orderedComidas,
             whatsappPhone = productionWhatsAppPhone,
+            onDeleteComidaFromCatalog = onDeleteComida,
+            onAddComidaToCatalog = onAddComida,
             onDismiss = {
                 showCreatePresetDialog = false
                 editingPreset = null
@@ -2021,16 +2156,23 @@ private fun ProductionDatabaseModal(
     presets: List<ProductionPreset>,
     activePoints: List<ActiveProductionPoint>,
     orderedComidas: List<String>,
+    hiddenDefaultComidas: List<String>,
     onDismiss: () -> Unit,
     onAddPresetForPoint: (String?) -> Unit,
     onAddPresetFromAiScan: (String?, ProductionAiScanLaunchTrigger) -> Unit,
     onDuplicatePreset: (ProductionPreset) -> Unit,
     onEditPreset: (ProductionPreset) -> Unit,
-    onDeletePreset: (String) -> Unit
+    onDeletePreset: (String) -> Unit,
+    onAddComida: (String) -> Unit,
+    onDeleteComida: (String) -> Unit,
+    onRestoreComida: (String) -> Unit
 ) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Variantes, 1 = Presentaciones
     var selectedPresetIdForDetail by rememberSaveable { mutableStateOf<String?>(null) }
     val expandedPointKeys = remember { mutableStateMapOf<String, Boolean>() }
     var pendingDeletePreset by remember { mutableStateOf<ProductionPreset?>(null) }
+    var pendingDeleteComida by remember { mutableStateOf<String?>(null) }
+    var newComidaText by rememberSaveable { mutableStateOf("") }
     var showZeroComidasInDetail by rememberSaveable { mutableStateOf(false) }
 
     val selectedDetailPreset = remember(presets, selectedPresetIdForDetail) {
@@ -2102,6 +2244,48 @@ private fun ProductionDatabaseModal(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeletePreset = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (pendingDeleteComida != null) {
+        val targetComida = pendingDeleteComida!!
+        val targetNorm = normalizeComidaCatalogKey(targetComida)
+        val affectedPresetsCount = presets.count { preset ->
+            preset.distribution.entries.any { (k, v) ->
+                normalizeComidaCatalogKey(k) == targetNorm && v > 0L
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteComida = null },
+            title = { Text("Eliminar presentación", fontWeight = FontWeight.Bold) },
+            text = {
+                val impactLine = if (affectedPresetsCount > 0) {
+                    "Se quitará de tu catálogo, de las tablas de producción y de $affectedPresetsCount ${if (affectedPresetsCount == 1) "variante" else "variantes"} donde tenía piezas."
+                } else {
+                    "Se quitará de tu catálogo, de las tablas de producción y de las listas al crear variantes."
+                }
+                Text("¿Eliminar \"$targetComida\"?\n\n$impactLine")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteComida(targetComida)
+                        pendingDeleteComida = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_comida_button")
+                ) {
+                    Text("Eliminar", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteComida = null }) {
                     Text("Cancelar")
                 }
             }
@@ -2229,15 +2413,336 @@ private fun ProductionDatabaseModal(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                        // Expandable Points of Sale List
-                        LazyColumn(
+                        // Segmented Switcher: Variantes (POS) vs Presentaciones (Catalogo de guisos)
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(pointGroups, key = { it.first.canonicalKey }) { (point, pointPresets) ->
+                            Surface(
+                                onClick = { selectedTab = 0 },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selectedTab == 0) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("production_db_tab_variants")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Storage,
+                                        contentDescription = null,
+                                        tint = if (selectedTab == 0) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Variantes (${presets.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (selectedTab == 0) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { selectedTab = 1 },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selectedTab == 1) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("production_db_tab_presentations")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.RestaurantMenu,
+                                        contentDescription = null,
+                                        tint = if (selectedTab == 1) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Presentaciones (${orderedComidas.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (selectedTab == 1) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedTab == 1) {
+                            // TAB 2: Presentaciones / Guisos Catalog Manager (Add & Delete)
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("production_presentations_catalog_list"),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                item(key = "add_presentation_row") {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = newComidaText,
+                                                onValueChange = { newComidaText = it },
+                                                label = { Text("Nueva presentación / guiso") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("catalog_add_comida_input")
+                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val trimmed = newComidaText.trim()
+                                                    if (trimmed.isNotBlank()) {
+                                                        onAddComida(trimmed)
+                                                        newComidaText = ""
+                                                    }
+                                                },
+                                                enabled = newComidaText.trim().isNotBlank(),
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("catalog_add_comida_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Add,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Añadir", fontWeight = FontWeight.Bold, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                item(key = "active_presentations_header") {
+                                    Text(
+                                        text = "PRESENTACIONES ACTIVAS (${orderedComidas.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp)
+                                    )
+                                }
+
+                                items(orderedComidas, key = { "comida_item_$it" }) { comida ->
+                                    val norm = normalizeComidaCatalogKey(comida)
+                                    val isDefaultComida = ProductionPreset.DEFAULT_COMIDAS.any {
+                                        normalizeComidaCatalogKey(it) == norm
+                                    }
+                                    val usedInCount = presets.count { preset ->
+                                        preset.distribution.entries.any { (k, v) ->
+                                            normalizeComidaCatalogKey(k) == norm && v > 0L
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isDefaultComida) {
+                                                MaterialTheme.colorScheme.outlineVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("catalog_comida_row_$comida")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = comida,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = if (isDefaultComida) {
+                                                            MaterialTheme.colorScheme.secondaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.tertiaryContainer
+                                                        }
+                                                    ) {
+                                                        Text(
+                                                            text = if (isDefaultComida) "Base" else "Personalizada",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (isDefaultComida) {
+                                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onTertiaryContainer
+                                                            },
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (usedInCount > 0) {
+                                                        "Usada en $usedInCount ${if (usedInCount == 1) "variante" else "variantes"}"
+                                                    } else {
+                                                        "Sin piezas asignadas en variantes"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+
+                                            IconButton(
+                                                onClick = { pendingDeleteComida = comida },
+                                                modifier = Modifier.testTag("delete_catalog_comida_$comida")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = "Eliminar presentación $comida",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (hiddenDefaultComidas.isNotEmpty()) {
+                                    item(key = "hidden_presentations_header") {
+                                        Text(
+                                            text = "PRESENTACIONES ELIMINADAS (${hiddenDefaultComidas.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp)
+                                        )
+                                    }
+                                    items(hiddenDefaultComidas, key = { "hidden_comida_$it" }) { hiddenName ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = hiddenName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textDecoration = TextDecoration.LineThrough,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                TextButton(
+                                                    onClick = { onRestoreComida(hiddenName) },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("restore_catalog_comida_$hiddenName")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Restore,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Restaurar", fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // TAB 1: Expandable Points of Sale List
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(pointGroups, key = { it.first.canonicalKey }) { (point, pointPresets) ->
                                 val isExpanded = expandedPointKeys[point.canonicalKey] == true
                                 val chevronRotation by animateFloatAsState(
                                     targetValue = if (isExpanded) 180f else 0f,
@@ -2520,6 +3025,7 @@ private fun ProductionDatabaseModal(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 } else {
@@ -2902,6 +3408,8 @@ private fun ProductionPresetEditorDialog(
     activePoints: List<ActiveProductionPoint>,
     orderedComidas: List<String>,
     whatsappPhone: String = "",
+    onDeleteComidaFromCatalog: (String) -> Unit = {},
+    onAddComidaToCatalog: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ProductionPreset) -> Unit,
     onDelete: (String) -> Unit
@@ -2937,6 +3445,8 @@ private fun ProductionPresetEditorDialog(
         mutableStateOf(initialText)
     }
     var newComidaInput by rememberSaveable { mutableStateOf("") }
+    var isDeleteComidasMode by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteComidaInEditor by remember { mutableStateOf<String?>(null) }
 
     val quantitiesMap = remember(initialPreset?.id, cloneSourcePreset?.id) {
         mutableStateMapOf<String, String>().apply {
@@ -2951,6 +3461,40 @@ private fun ProductionPresetEditorDialog(
     }
     var lastScannedCustomKeys by remember(initialPreset?.id, cloneSourcePreset?.id) {
         mutableStateOf<Set<String>>(emptySet())
+    }
+
+    if (pendingDeleteComidaInEditor != null) {
+        val targetComida = pendingDeleteComidaInEditor!!
+        AlertDialog(
+            onDismissRequest = { pendingDeleteComidaInEditor = null },
+            title = { Text("Eliminar presentación", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("¿Eliminar \"$targetComida\" de tu catálogo? Se quitará de esta variante y de todas las tablas de producción.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val norm = normalizeComidaCatalogKey(targetComida)
+                        quantitiesMap.keys.toList()
+                            .filter { normalizeComidaCatalogKey(it) == norm }
+                            .forEach { quantitiesMap.remove(it) }
+                        onDeleteComidaFromCatalog(targetComida)
+                        pendingDeleteComidaInEditor = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Eliminar", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteComidaInEditor = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 
     val totalCalculated = quantitiesMap.values.sumOf { it.toLongOrNull() ?: 0L }
@@ -3165,6 +3709,37 @@ private fun ProductionPresetEditorDialog(
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = { isDeleteComidasMode = !isDeleteComidasMode },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("editor_toggle_delete_comidas_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isDeleteComidasMode) Icons.Default.Close else Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = if (isDeleteComidasMode) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isDeleteComidasMode) "Listo" else "Quitar guiso",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDeleteComidasMode) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
                         val deltaSuffix = if (isCloning && totalCalculated != sourceTotalPieces) {
                             val diff = totalCalculated - sourceTotalPieces
                             if (diff > 0) " (+$diff)" else " ($diff)"
@@ -3176,7 +3751,7 @@ private fun ProductionPresetEditorDialog(
                             color = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Text(
-                                text = "Total: $totalCalculated pz$deltaSuffix",
+                                text = "$totalCalculated pz$deltaSuffix",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -3188,60 +3763,101 @@ private fun ProductionPresetEditorDialog(
                     quantitiesMap.keys.toList().forEach { comida ->
                         val currentValStr = quantitiesMap[comida] ?: "0"
                         val currentVal = currentValStr.toLongOrNull() ?: 0L
+                        val isCustomComida = ProductionPreset.DEFAULT_COMIDAS.none {
+                            normalizeComidaCatalogKey(it) == normalizeComidaCatalogKey(comida)
+                        }
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                    if (isDeleteComidasMode) {
+                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    },
                                     RoundedCornerShape(10.dp)
                                 )
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = comida,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(end = 8.dp)
-                            )
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                FilledTonalIconButton(
-                                    onClick = {
-                                        val next = (currentVal - 1L).coerceAtLeast(0L)
-                                        quantitiesMap[comida] = next.toString()
-                                    }
-                                ) {
-                                    Text("-", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                                }
-
-                                OutlinedTextField(
-                                    value = currentValStr,
-                                    onValueChange = { raw ->
-                                        val filtered = raw.filter { it.isDigit() }
-                                        quantitiesMap[comida] = filtered
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.width(68.dp)
+                                Text(
+                                    text = comida,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                if (isCustomComida) {
+                                    Text(
+                                        text = "Personalizada",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
 
-                                FilledTonalIconButton(
-                                    onClick = {
-                                        val next = currentVal + 1L
-                                        quantitiesMap[comida] = next.toString()
-                                    }
+                            if (isDeleteComidasMode) {
+                                OutlinedButton(
+                                    onClick = { pendingDeleteComidaInEditor = comida },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("editor_delete_comida_$comida")
                                 ) {
-                                    Text("+", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Eliminar $comida",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Eliminar", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            val next = (currentVal - 1L).coerceAtLeast(0L)
+                                            quantitiesMap[comida] = next.toString()
+                                        }
+                                    ) {
+                                        Text("-", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                                    }
+
+                                    OutlinedTextField(
+                                        value = currentValStr,
+                                        onValueChange = { raw ->
+                                            val filtered = raw.filter { it.isDigit() }
+                                            quantitiesMap[comida] = filtered
+                                        },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.width(68.dp)
+                                    )
+
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            val next = currentVal + 1L
+                                            quantitiesMap[comida] = next.toString()
+                                        }
+                                    ) {
+                                        Text("+", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                                    }
                                 }
                             }
                         }
@@ -3263,12 +3879,17 @@ private fun ProductionPresetEditorDialog(
                         FilledTonalButton(
                             onClick = {
                                 val trimmed = newComidaInput.trim()
-                                if (trimmed.isNotBlank() && !quantitiesMap.containsKey(trimmed)) {
+                                if (trimmed.isNotBlank() && quantitiesMap.keys.none {
+                                        normalizeComidaCatalogKey(it) == normalizeComidaCatalogKey(trimmed)
+                                    }
+                                ) {
                                     quantitiesMap[trimmed] = "0"
+                                    onAddComidaToCatalog(trimmed)
                                     newComidaInput = ""
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text("Añadir", maxLines = 1)
                         }
@@ -3371,3 +3992,11 @@ private fun ProductionPresetEditorDialog(
         }
     }
 }
+
+private fun normalizeComidaCatalogKey(raw: String): String {
+    val decomposed = java.text.Normalizer.normalize(raw.trim().lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+    return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
+

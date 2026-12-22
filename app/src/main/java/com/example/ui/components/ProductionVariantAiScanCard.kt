@@ -1260,6 +1260,7 @@ fun ProductionVariantAiScanCard(
                                     Surface(
                                         onClick = { showOrdersImageZoomDialog = true },
                                         shape = RoundedCornerShape(14.dp),
+                                        color = Color(0xFFEDF2F7),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1268,10 +1269,10 @@ fun ProductionVariantAiScanCard(
                                         Image(
                                             bitmap = generatedOrdersBitmap.asImageBitmap(),
                                             contentDescription = "Imagen limpia con lista de personas y gorditas para embolsar",
-                                            contentScale = ContentScale.FillWidth,
+                                            contentScale = ContentScale.Fit,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = 360.dp)
+                                                .heightIn(max = 520.dp)
                                         )
                                     }
 
