@@ -196,47 +196,201 @@ object ProductionVariantAiScanner {
     }
 
     /**
-     * Loads an image from [imageUri], applies EXIF orientation correction so sideways camera shots
-     * of handwritten notes are upright, and downscales to at most [MAX_IMAGE_EDGE_PX] on the longest side.
+     * Loads an image from [imageUri] reliably across Photo Picker, Google Photos, WhatsApp,
+     * DocumentsUI, and Camera FileProvider URIs.
+     *
+     * Copies the source bytes into a temporary local file first so multi-pass decoding (bounds,
+     * sampled pixels, EXIF orientation) and Retry actions never hit expired content URI streams.
      */
     suspend fun loadOrientedBitmap(context: Context, imageUri: Uri): Bitmap = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
+        val cacheDir = java.io.File(context.cacheDir, "ai_scan_captures").apply { mkdirs() }
+        pruneOldTempFiles(cacheDir)
+        val localFile = if (imageUri.scheme == "file" && !imageUri.path.isNullOrBlank()) {
+            java.io.File(imageUri.path!!)
+        } else {
+            null
+        }
 
-        // Pass 1: Read bounds without allocating pixels
+        // Strategy 1: If already a readable local file, decode directly; otherwise copy URI bytes to cache.
+        val copiedTempFile = if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+            null
+        } else {
+            copyUriToTempFile(context, imageUri, cacheDir)
+        }
+        val workingFile: java.io.File? = copiedTempFile ?: localFile?.takeIf { it.exists() && it.length() > 0L }
+
+        if (workingFile != null && workingFile.exists() && workingFile.length() > 0L) {
+            try {
+                return@withContext decodeOrientedFromFile(workingFile)
+            } catch (e: Exception) {
+                Log.w(TAG, "Strategy 1 file decode failed for $imageUri: ${e.message}", e)
+            } finally {
+                if (copiedTempFile != null) {
+                    runCatching { copiedTempFile.delete() }
+                }
+            }
+        }
+
+        // Strategy 2: API 28+ ImageDecoder directly from ContentResolver (supports virtual/HEIC/cloud items)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            try {
+                val source = android.graphics.ImageDecoder.createSource(resolver, imageUri)
+                val decoded = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > MAX_IMAGE_EDGE_PX) {
+                        val scale = MAX_IMAGE_EDGE_PX.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+                return@withContext ensureSoftwareArgb8888(decoded)
+            } catch (e: Exception) {
+                Log.w(TAG, "ImageDecoder fallback failed for $imageUri: ${e.message}", e)
+            }
+        }
+
+        // Strategy 3: Direct ParcelFileDescriptor decoding
+        try {
+            resolver.openFileDescriptor(imageUri, "r")?.use { pfd ->
+                val fd = pfd.fileDescriptor
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFileDescriptor(fd, null, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    var sample = 1
+                    while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_IMAGE_EDGE_PX * 2) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val bmp = BitmapFactory.decodeFileDescriptor(fd, null, opts)
+                    if (bmp != null) {
+                        return@withContext downscaleIfNeeded(bmp)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "ParcelFileDescriptor fallback failed for $imageUri: ${e.message}", e)
+        }
+
+        // Strategy 4: Legacy MediaStore bitmap helper fallback
+        try {
+            @Suppress("DEPRECATION")
+            val legacyBmp = android.provider.MediaStore.Images.Media.getBitmap(resolver, imageUri)
+            if (legacyBmp != null) {
+                return@withContext downscaleIfNeeded(ensureSoftwareArgb8888(legacyBmp))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaStore legacy fallback failed for $imageUri: ${e.message}", e)
+        }
+
+        throw IllegalArgumentException(
+            "No se pudo abrir la imagen seleccionada. Intenta guardarla primero en tu galería o tomar una foto nueva."
+        )
+    }
+
+    private fun copyUriToTempFile(
+        context: Context,
+        imageUri: Uri,
+        cacheDir: java.io.File
+    ): java.io.File? {
+        val resolver = context.contentResolver
+        val tempFile = java.io.File(cacheDir, "scan_src_${System.currentTimeMillis()}.tmp")
+
+        // Try openInputStream first
+        try {
+            val stream = resolver.openInputStream(imageUri)
+            if (stream != null) {
+                stream.use { input ->
+                    java.io.FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output, bufferSize = 16 * 1024)
+                    }
+                }
+                if (tempFile.exists() && tempFile.length() > 0L) {
+                    return tempFile
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "openInputStream failed for $imageUri (${e.message}), trying openFileDescriptor", e)
+        }
+
+        // Try openFileDescriptor second (handles providers that reject openInputStream)
+        try {
+            resolver.openFileDescriptor(imageUri, "r")?.use { pfd ->
+                java.io.FileInputStream(pfd.fileDescriptor).use { input ->
+                    java.io.FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output, bufferSize = 16 * 1024)
+                    }
+                }
+                if (tempFile.exists() && tempFile.length() > 0L) {
+                    return tempFile
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "openFileDescriptor copy failed for $imageUri: ${e.message}", e)
+        }
+
+        // Cleanup empty temp file
+        runCatching { if (tempFile.exists()) tempFile.delete() }
+        return null
+    }
+
+    private fun decodeOrientedFromFile(file: java.io.File): Bitmap {
+        // API 28+ ImageDecoder handles EXIF, HEIF/HEIC, WebP, PNG, JPEG cleanly from a real File
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            try {
+                val source = android.graphics.ImageDecoder.createSource(file)
+                val decoded = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > MAX_IMAGE_EDGE_PX) {
+                        val scale = MAX_IMAGE_EDGE_PX.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+                return ensureSoftwareArgb8888(decoded)
+            } catch (e: Exception) {
+                Log.w(TAG, "ImageDecoder file decode failed, falling back to BitmapFactory: ${e.message}", e)
+            }
+        }
+
         val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(imageUri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOptions)
-        } ?: throw IllegalArgumentException("No se pudo abrir la imagen seleccionada.")
-
+        BitmapFactory.decodeFile(file.absolutePath, boundsOptions)
         val rawWidth = boundsOptions.outWidth
         val rawHeight = boundsOptions.outHeight
         if (rawWidth <= 0 || rawHeight <= 0) {
             throw IllegalArgumentException("El archivo seleccionado no contiene una imagen válida.")
         }
 
-        // Compute power-of-two sample size to stay memory-safe on mobile devices
         var sampleSize = 1
         while (maxOf(rawWidth / sampleSize, rawHeight / sampleSize) > MAX_IMAGE_EDGE_PX * 2) {
             sampleSize *= 2
         }
 
-        // Pass 2: Decode sampled bitmap
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = resolver.openInputStream(imageUri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOptions)
-        } ?: throw IllegalArgumentException("No se pudo decodificar la imagen.")
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions)
+            ?: throw IllegalArgumentException("No se pudo decodificar la imagen seleccionada.")
 
-        // Read EXIF orientation (crucial for handwritten notes photographed with device camera)
         val exifOrientation = try {
-            resolver.openInputStream(imageUri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
         } catch (_: Exception) {
             ExifInterface.ORIENTATION_NORMAL
         }
@@ -246,19 +400,44 @@ object ProductionVariantAiScanner {
             decoded.recycle()
         }
 
-        // Exact final downscale to MAX_IMAGE_EDGE_PX if still larger
-        val longest = maxOf(rotated.width, rotated.height)
-        if (longest > MAX_IMAGE_EDGE_PX) {
+        return downscaleIfNeeded(rotated)
+    }
+
+    private fun ensureSoftwareArgb8888(source: Bitmap): Bitmap {
+        if (source.config == Bitmap.Config.ARGB_8888) {
+            return source
+        }
+        val converted = source.copy(Bitmap.Config.ARGB_8888, false) ?: return source
+        if (converted !== source) {
+            source.recycle()
+        }
+        return converted
+    }
+
+    private fun pruneOldTempFiles(cacheDir: java.io.File) {
+        val cutoff = System.currentTimeMillis() - 30L * 60L * 1000L
+        runCatching {
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.name.startsWith("scan_src_") && file.lastModified() < cutoff) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private fun downscaleIfNeeded(source: Bitmap): Bitmap {
+        val longest = maxOf(source.width, source.height)
+        return if (longest > MAX_IMAGE_EDGE_PX) {
             val scale = MAX_IMAGE_EDGE_PX.toFloat() / longest.toFloat()
-            val targetW = (rotated.width * scale).toInt().coerceAtLeast(1)
-            val targetH = (rotated.height * scale).toInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(rotated, targetW, targetH, true)
-            if (scaled !== rotated) {
-                rotated.recycle()
+            val targetW = (source.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (source.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+            if (scaled !== source) {
+                source.recycle()
             }
             scaled
         } else {
-            rotated
+            source
         }
     }
 

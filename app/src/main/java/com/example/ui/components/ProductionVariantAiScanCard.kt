@@ -123,13 +123,18 @@ fun ProductionVariantAiScanCard(
     var showDecodedDetails by remember { mutableStateOf(true) }
     var cameraPermissionDeniedMsg by remember { mutableStateOf<String?>(null) }
 
-    fun runAiScan(imageUri: Uri) {
+    fun runAiScan(imageUri: Uri, cachedBitmap: Bitmap? = null) {
+        val isNewSelection = imageUri != lastImageUri
         lastImageUri = imageUri
+        if (isNewSelection && cachedBitmap == null) {
+            previewBitmap = null
+        }
         cameraPermissionDeniedMsg = null
         scope.launch {
             scanState = ProductionAiScanState.Scanning("Preparando imagen...")
             try {
-                val bitmap = ProductionVariantAiScanner.loadOrientedBitmap(context, imageUri)
+                val bitmap = cachedBitmap
+                    ?: ProductionVariantAiScanner.loadOrientedBitmap(context, imageUri)
                 previewBitmap = bitmap
                 val result = ProductionVariantAiScanner.scanVariantFromBitmap(
                     bitmap = bitmap,
@@ -489,7 +494,7 @@ fun ProductionVariantAiScanCard(
                                 horizontalArrangement = Arrangement.End
                             ) {
                                 TextButton(
-                                    onClick = { runAiScan(uri) },
+                                    onClick = { runAiScan(uri, cachedBitmap = previewBitmap) },
                                     modifier = Modifier.testTag("ai_scan_retry_button")
                                 ) {
                                     Icon(
