@@ -987,5 +987,96 @@ test("VaultMasterConfig and VaultAccount rules enforce zero-trust isolation and 
   await assertSucceeds(masterRef.delete());
 });
 
+test("VaultItem (SAT/IDENTITY/PROPERTY) and VaultFileChunk rules enforce encryption schema and isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const satRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("vault_items")
+    .doc("sat_marlen");
+
+  const validSatItem = {
+    userId: ALICE_UID,
+    section: "SAT",
+    encryptedPayloadBase64: "U2FsdGVkX19lbmNyeXB0ZWRfc2F0X3Byb2ZpbGVfZGF0YV8xMjM0NTY=",
+    ivBase64: "MTIzNDU2Nzg5MDEy",
+    aadVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("vault_items").doc("sat_marlen").set(validSatItem)
+  );
+
+  // Invalid section enum denied
+  await assertFails(
+    satRef.set({ ...validSatItem, section: "UNKNOWN_BUCKET" })
+  );
+
+  // Plaintext password field injection denied
+  await assertFails(
+    satRef.set({ ...validSatItem, fielPassword: "plaintext_not_allowed" })
+  );
+
+  // Valid SAT encrypted item succeeds
+  await assertSucceeds(satRef.set(validSatItem));
+
+  // Cross-user access denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("vault_items").doc("sat_marlen").get()
+  );
+
+  // Owner update without changing section succeeds
+  await assertSucceeds(
+    satRef.update({
+      encryptedPayloadBase64: "bmV3X2VuY3J5cHRlZF9zYXRfcGF5bG9hZF85ODc2NTQzMjEw",
+      ivBase64: "OTg3NjU0MzIxMDEy",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // VaultFileChunk tests (.cer / .key / PDF encrypted chunks)
+  const chunkRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("vault_files")
+    .doc("file_abc123_0");
+
+  const validChunk = {
+    userId: ALICE_UID,
+    fileId: "file_abc123",
+    chunkIndex: 0,
+    totalChunks: 1,
+    encryptedChunkBase64: "ZW5jcnlwdGVkX2Nlcl9rZXlfYmluYXJ5X2Jsb2JfMTIzNDU2Nzg5MA==",
+    ivBase64: "MTIzNDU2Nzg5MDEy",
+    aadVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // chunkIndex >= totalChunks rejected
+  await assertFails(
+    chunkRef.set({ ...validChunk, chunkIndex: 1, totalChunks: 1 })
+  );
+
+  // Valid encrypted chunk create succeeds
+  await assertSucceeds(chunkRef.set(validChunk));
+
+  // Cross-user read denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("vault_files").doc("file_abc123_0").get()
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(chunkRef.delete());
+  await assertSucceeds(satRef.delete());
+});
+
 
 

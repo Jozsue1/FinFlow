@@ -87,8 +87,10 @@ import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Storefront
@@ -222,10 +224,13 @@ import com.example.ui.screens.getLedgerTabShortLabel
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.isDarkThemeActive
+import com.example.data.model.VaultSection
 import com.example.ui.viewmodel.LedgerDashboardData
 import com.example.ui.viewmodel.LedgerViewModel
 import com.example.ui.viewmodel.PaymentPlanUiModel
 import com.example.ui.viewmodel.UiState
+import com.example.ui.viewmodel.VaultLockStatus
+import com.example.ui.viewmodel.VaultViewModel
 import com.example.util.SecurityIntegrityGuard
 import com.example.util.configureAppCheck
 import com.example.util.persistAppCheckDebugTokenFromIntent
@@ -644,8 +649,18 @@ fun AuthenticatedLedgerShell(
     val rootFocusManager = LocalFocusManager.current
     val isKeyboardVisible = rememberIsKeyboardVisible()
 
+    val vaultViewModel: VaultViewModel = viewModel()
+    val vaultUiState by vaultViewModel.uiState.collectAsStateWithLifecycle()
+
     // Handle Back button on non-home tabs (closes keyboard first if open; navigates on second tap)
-    BackHandler(enabled = currentTab != LedgerTab.HOME && selectedPaymentPlanId == null && !(currentTab == LedgerTab.VEHICLES && isVehicleDetailOpen)) {
+    BackHandler(
+        enabled = currentTab != LedgerTab.HOME &&
+            selectedPaymentPlanId == null &&
+            !(currentTab == LedgerTab.VEHICLES && isVehicleDetailOpen) &&
+            !(currentTab == LedgerTab.VAULT &&
+                vaultUiState.status == VaultLockStatus.UNLOCKED &&
+                vaultUiState.activeSection != VaultSection.GALLERY)
+    ) {
         if (isKeyboardVisible || isSoftKeyboardCurrentlyVisible(rootView)) {
             dismissSoftKeyboardNow(
                 view = rootView,
@@ -1489,16 +1504,17 @@ fun AuthenticatedLedgerShell(
                 title = {
                     val appNameText = stringResource(id = R.string.app_name)
                     AnimatedContent(
-                        targetState = currentTab,
+                        targetState = Pair(currentTab, if (currentTab == LedgerTab.VAULT) vaultUiState.activeSection else null),
                         transitionSpec = {
                             fadeIn(tween(120)) togetherWith fadeOut(tween(80))
                         },
                         label = "top_bar_section_title"
-                    ) { activeTab ->
-                        val headerTitle = if (activeTab == LedgerTab.HOME) {
-                            appNameText
-                        } else {
-                            getLedgerTabFullTitle(activeTab)
+                    ) { (activeTab, activeVaultSection) ->
+                        val headerTitle = when {
+                            activeTab == LedgerTab.HOME -> appNameText
+                            activeTab == LedgerTab.VAULT && vaultUiState.status == VaultLockStatus.UNLOCKED && activeVaultSection != null ->
+                                activeVaultSection.title
+                            else -> getLedgerTabFullTitle(activeTab)
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1515,8 +1531,8 @@ fun AuthenticatedLedgerShell(
                     }
                 },
                 actions = {
-                    // Fixed Global Quick-Access Tools: Home + Calculator + Stopwatch
-                    if (currentTab != LedgerTab.HOME) {
+                    if (currentTab == LedgerTab.VAULT) {
+                        // Vault-only Top Bar: Home + Search (hidden bar toggle) + Lock + Vault Settings
                         IconButton(
                             onClick = {
                                 selectedPaymentPlanId = null
@@ -1530,131 +1546,193 @@ fun AuthenticatedLedgerShell(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
-                    }
 
-                    IconButton(
-                        onClick = { showGlobalFinancialCalculator = true },
-                        modifier = Modifier.testTag("top_bar_calculator_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Calculate,
-                            contentDescription = "Abrir calculadora y contador de billetes",
-                            tint = if (showGlobalFinancialCalculator) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
+                        if (vaultUiState.status == VaultLockStatus.UNLOCKED) {
+                            if (vaultUiState.activeSection != VaultSection.SAT) {
+                                IconButton(
+                                    onClick = { vaultViewModel.toggleSearchBar() },
+                                    modifier = Modifier.testTag("top_bar_vault_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = "Buscar en bóveda",
+                                        tint = if (vaultUiState.isSearchExpanded) {
+                                            Color(0xFF22D3EE)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
                             }
-                        )
-                    }
 
-                    val isTopBarTimerActive = ProductionFireTimerManager.isTimerActive
-                    IconButton(
-                        onClick = { ProductionFireTimerManager.openSelectorModal() },
-                        modifier = Modifier.testTag("top_bar_stopwatch_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isTopBarTimerActive) {
-                                    Icons.Default.LocalFireDepartment
-                                } else {
-                                    Icons.Default.Timer
+                            IconButton(
+                                onClick = { vaultViewModel.lockVault(clearMessages = true) },
+                                modifier = Modifier.testTag("top_bar_vault_lock_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Bloquear bóveda ahora",
+                                    tint = Color(0xFFF59E0B)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { vaultViewModel.openSettingsDialog() },
+                                modifier = Modifier.testTag("top_bar_vault_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Configuración de la bóveda",
+                                    tint = if (vaultUiState.showSettingsDialog) {
+                                        Color(0xFF10E58A)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        // Fixed Global Quick-Access Tools: Home + Calculator + Stopwatch
+                        if (currentTab != LedgerTab.HOME) {
+                            IconButton(
+                                onClick = {
+                                    selectedPaymentPlanId = null
+                                    currentTab = LedgerTab.HOME
                                 },
-                                contentDescription = "Abrir cronómetro",
-                                tint = if (isTopBarTimerActive) {
-                                    Color(0xFFEA580C)
+                                modifier = Modifier.testTag("top_bar_home_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Home,
+                                    contentDescription = "Ir a Inicio",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { showGlobalFinancialCalculator = true },
+                            modifier = Modifier.testTag("top_bar_calculator_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Calculate,
+                                contentDescription = "Abrir calculadora y contador de billetes",
+                                tint = if (showGlobalFinancialCalculator) {
+                                    MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
                                 }
                             )
-                            if (isTopBarTimerActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFEA580C))
-                                )
-                            }
                         }
-                    }
 
-                    // Show synchronization indicator ONLY while actively synchronizing; disappears once synced
-                    AnimatedVisibility(
-                        visible = isSyncingNow,
-                        enter = fadeIn(tween(180)) + scaleIn(tween(180)),
-                        exit = fadeOut(tween(220)) + scaleOut(tween(220))
-                    ) {
+                        val isTopBarTimerActive = ProductionFireTimerManager.isTimerActive
                         IconButton(
-                            onClick = { viewModel.forceSyncAndRecoverData() },
-                            modifier = Modifier.testTag("top_bar_sync_status_indicator")
+                            onClick = { ProductionFireTimerManager.openSelectorModal() },
+                            modifier = Modifier.testTag("top_bar_stopwatch_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (isOnline) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(24.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary
+                                Icon(
+                                    imageVector = if (isTopBarTimerActive) {
+                                        Icons.Default.LocalFireDepartment
+                                    } else {
+                                        Icons.Default.Timer
+                                    },
+                                    contentDescription = "Abrir cronómetro",
+                                    tint = if (isTopBarTimerActive) {
+                                        Color(0xFFEA580C)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                if (isTopBarTimerActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEA580C))
                                     )
                                 }
-                                Icon(
-                                    imageVector = syncStatusIcon,
-                                    contentDescription = "Estado de sincronización: Sincronizando",
-                                    tint = if (!isOnline) {
-                                        MaterialTheme.colorScheme.tertiary
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(if (isOnline) 15.dp else 22.dp)
-                                )
                             }
                         }
-                    }
 
-                    val isSettingsOpen = currentTab == LedgerTab.SETTINGS
-                    val gearRotationDegrees by animateFloatAsState(
-                        targetValue = if (isSettingsOpen) 180f else 0f,
-                        animationSpec = tween(
-                            durationMillis = 420,
-                            easing = FastOutSlowInEasing
-                        ),
-                        label = "settings_gear_rotation"
-                    )
-
-                    IconButton(
-                        onClick = {
-                            if (currentTab == LedgerTab.SETTINGS) {
-                                currentTab = previousTabBeforeSettings
-                                    .takeIf { it != LedgerTab.SETTINGS }
-                                    ?: LedgerTab.HOME
-                            } else {
-                                previousTabBeforeSettings = currentTab
-                                selectedPaymentPlanId = null
-                                isWhatsAppAssistantEnabled =
-                                    WhatsAppAssistantStorage.loadConfig(context).autoProcessNotifications
-                                currentTab = LedgerTab.SETTINGS
+                        // Show synchronization indicator ONLY while actively synchronizing; disappears once synced
+                        AnimatedVisibility(
+                            visible = isSyncingNow,
+                            enter = fadeIn(tween(180)) + scaleIn(tween(180)),
+                            exit = fadeOut(tween(220)) + scaleOut(tween(220))
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.forceSyncAndRecoverData() },
+                                modifier = Modifier.testTag("top_bar_sync_status_indicator")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isOnline) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = syncStatusIcon,
+                                        contentDescription = "Estado de sincronización: Sincronizando",
+                                        tint = if (!isOnline) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(if (isOnline) 15.dp else 22.dp)
+                                    )
+                                }
                             }
-                        },
-                        modifier = Modifier.testTag("top_bar_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = stringResource(id = R.string.nav_settings),
-                            tint = if (isSettingsOpen) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
+                        }
+
+                        val isSettingsOpen = currentTab == LedgerTab.SETTINGS
+                        val gearRotationDegrees by animateFloatAsState(
+                            targetValue = if (isSettingsOpen) 180f else 0f,
+                            animationSpec = tween(
+                                durationMillis = 420,
+                                easing = FastOutSlowInEasing
+                            ),
+                            label = "settings_gear_rotation"
+                        )
+
+                        IconButton(
+                            onClick = {
+                                if (currentTab == LedgerTab.SETTINGS) {
+                                    currentTab = previousTabBeforeSettings
+                                        .takeIf { it != LedgerTab.SETTINGS }
+                                        ?: LedgerTab.HOME
+                                } else {
+                                    previousTabBeforeSettings = currentTab
+                                    selectedPaymentPlanId = null
+                                    isWhatsAppAssistantEnabled =
+                                        WhatsAppAssistantStorage.loadConfig(context).autoProcessNotifications
+                                    currentTab = LedgerTab.SETTINGS
+                                }
                             },
-                            modifier = Modifier.rotate(gearRotationDegrees)
-                        )
-                    }
-                    IconButton(
-                        onClick = { showSignOutConfirmDialog = true },
-                        modifier = Modifier.testTag("sign_out_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                            contentDescription = stringResource(id = R.string.sign_out)
-                        )
+                            modifier = Modifier.testTag("top_bar_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = stringResource(id = R.string.nav_settings),
+                                tint = if (isSettingsOpen) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.rotate(gearRotationDegrees)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showSignOutConfirmDialog = true },
+                            modifier = Modifier.testTag("sign_out_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                contentDescription = stringResource(id = R.string.sign_out)
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -2466,7 +2544,8 @@ fun AuthenticatedLedgerShell(
                             LedgerTab.VAULT -> {
                                 VaultScreen(
                                     userId = currentUserId,
-                                    isActiveTab = currentTab == LedgerTab.VAULT
+                                    isActiveTab = currentTab == LedgerTab.VAULT,
+                                    vaultViewModel = vaultViewModel
                                 )
                             }
                             LedgerTab.SETTINGS -> {}

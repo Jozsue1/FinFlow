@@ -9,14 +9,22 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import com.example.data.model.DecryptedSatProfile
 import com.example.data.model.DecryptedVaultAccount
+import com.example.data.model.DecryptedVaultDocument
 import com.example.data.model.EncryptedVaultAccountRecord
+import com.example.data.model.EncryptedVaultFileChunkRecord
+import com.example.data.model.EncryptedVaultItemRecord
 import com.example.data.model.PasswordStrengthAnalysis
 import com.example.data.model.PasswordStrengthLevel
+import com.example.data.model.SatSubAccount
 import com.example.data.model.TwoFactorProvider
+import com.example.data.model.VaultFileRef
+import com.example.data.model.VaultItemBucket
 import com.example.data.model.VaultMasterConfig
 import com.example.ui.auth.BiometricAuthManager
 import com.example.ui.auth.BiometricCapabilityStatus
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
@@ -296,6 +304,288 @@ object VaultCryptoEngine {
                 updatedAtMillis = record.updatedAt?.toDate()?.time
                     ?: json.optLong("updatedAtMillis", System.currentTimeMillis())
             )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    const val FILE_CHUNK_RAW_BYTES = 480 * 1024
+    const val MAX_VAULT_FILE_BYTES = 5 * 1024 * 1024
+
+    private fun itemAad(userId: String, section: String, itemId: String, version: Long): ByteArray {
+        return "finflow:vault:$userId:item:$section:$itemId:v$version".toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun fileChunkAad(userId: String, fileId: String, chunkIndex: Int, version: Long): ByteArray {
+        return "finflow:vault:$userId:file:$fileId:chunk:$chunkIndex:v$version".toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun fileRefToJson(ref: VaultFileRef?): JSONObject? {
+        if (ref == null || ref.fileId.isBlank()) return null
+        return JSONObject().apply {
+            put("fileId", ref.fileId)
+            put("fileName", ref.fileName)
+            put("mimeType", ref.mimeType)
+            put("sizeBytes", ref.sizeBytes)
+            put("totalChunks", ref.totalChunks)
+            put("uploadedAtMillis", ref.uploadedAtMillis)
+        }
+    }
+
+    private fun jsonToFileRef(obj: JSONObject?): VaultFileRef? {
+        if (obj == null) return null
+        val fid = obj.optString("fileId", "")
+        if (fid.isBlank()) return null
+        return VaultFileRef(
+            fileId = fid,
+            fileName = obj.optString("fileName", "archivo"),
+            mimeType = obj.optString("mimeType", "application/octet-stream"),
+            sizeBytes = obj.optLong("sizeBytes", 0L),
+            totalChunks = obj.optInt("totalChunks", 1).coerceAtLeast(1),
+            uploadedAtMillis = obj.optLong("uploadedAtMillis", 0L)
+        )
+    }
+
+    /**
+     * Encrypts a SAT sub-account profile (e.firma .cer/.key refs, CSD .cer/.key refs,
+     * FIEL & CSD private passwords, RFC, portal password, extra files) with AES-256-GCM + AAD.
+     */
+    fun encryptSatProfile(
+        userId: String,
+        profile: DecryptedSatProfile,
+        dek: ByteArray
+    ): EncryptedVaultItemRecord {
+        require(dek.size == DEK_LENGTH_BYTES) { "Invalid DEK size" }
+        val extraArray = JSONArray()
+        profile.extraFiles.forEach { fileRefToJson(it)?.let { extraArray.put(it) } }
+        val json = JSONObject().apply {
+            put("ownerName", profile.ownerName)
+            put("rfc", profile.rfc.trim().uppercase())
+            put("portalPassword", profile.portalPassword)
+            fileRefToJson(profile.fielCerFile)?.let { put("fielCerFile", it) }
+            fileRefToJson(profile.fielKeyFile)?.let { put("fielKeyFile", it) }
+            put("fielPassword", profile.fielPassword)
+            fileRefToJson(profile.csdCerFile)?.let { put("csdCerFile", it) }
+            fileRefToJson(profile.csdKeyFile)?.let { put("csdKeyFile", it) }
+            put("csdPassword", profile.csdPassword)
+            put("extraFiles", extraArray)
+            put("notes", profile.notes.trim())
+            put("updatedAtMillis", System.currentTimeMillis())
+        }
+        val plainBytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+        return try {
+            val (ciphertext, iv) = aesGcmEncrypt(
+                keyBytes = dek,
+                plaintext = plainBytes,
+                aad = itemAad(userId, VaultItemBucket.SAT.id, profile.profileId, AAD_VERSION)
+            )
+            EncryptedVaultItemRecord(
+                id = profile.profileId,
+                userId = userId,
+                section = VaultItemBucket.SAT.id,
+                encryptedPayloadBase64 = encodeB64(ciphertext),
+                ivBase64 = encodeB64(iv),
+                aadVersion = AAD_VERSION
+            )
+        } finally {
+            Arrays.fill(plainBytes, 0)
+        }
+    }
+
+    fun decryptSatProfile(
+        userId: String,
+        record: EncryptedVaultItemRecord,
+        dek: ByteArray
+    ): DecryptedSatProfile? {
+        if (dek.size != DEK_LENGTH_BYTES || record.id.isBlank()) return null
+        return try {
+            val plainBytes = aesGcmDecrypt(
+                keyBytes = dek,
+                ciphertext = decodeB64(record.encryptedPayloadBase64),
+                iv = decodeB64(record.ivBase64),
+                aad = itemAad(userId, record.section, record.id, record.aadVersion)
+            )
+            val jsonStr = String(plainBytes, StandardCharsets.UTF_8)
+            Arrays.fill(plainBytes, 0)
+            val json = JSONObject(jsonStr)
+            val defaultOwner = SatSubAccount.fromDocId(record.id)?.displayName ?: record.id
+            val extras = mutableListOf<VaultFileRef>()
+            val extraArr = json.optJSONArray("extraFiles")
+            if (extraArr != null) {
+                for (i in 0 until extraArr.length()) {
+                    jsonToFileRef(extraArr.optJSONObject(i))?.let { extras.add(it) }
+                }
+            }
+            DecryptedSatProfile(
+                profileId = record.id,
+                ownerName = json.optString("ownerName", defaultOwner).ifBlank { defaultOwner },
+                rfc = json.optString("rfc", ""),
+                portalPassword = json.optString("portalPassword", ""),
+                fielCerFile = jsonToFileRef(json.optJSONObject("fielCerFile")),
+                fielKeyFile = jsonToFileRef(json.optJSONObject("fielKeyFile")),
+                fielPassword = json.optString("fielPassword", ""),
+                csdCerFile = jsonToFileRef(json.optJSONObject("csdCerFile")),
+                csdKeyFile = jsonToFileRef(json.optJSONObject("csdKeyFile")),
+                csdPassword = json.optString("csdPassword", ""),
+                extraFiles = extras,
+                notes = json.optString("notes", ""),
+                updatedAtMillis = record.updatedAt?.toDate()?.time
+                    ?: json.optLong("updatedAtMillis", System.currentTimeMillis())
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Encrypts an Identity Document or Property/Contract Document record with AES-256-GCM + AAD.
+     */
+    fun encryptDocument(
+        userId: String,
+        docId: String,
+        doc: DecryptedVaultDocument,
+        dek: ByteArray
+    ): EncryptedVaultItemRecord {
+        require(dek.size == DEK_LENGTH_BYTES) { "Invalid DEK size" }
+        val json = JSONObject().apply {
+            put("title", doc.title.trim())
+            put("category", doc.category.trim())
+            put("holderOrSubject", doc.holderOrSubject.trim())
+            put("documentNumber", doc.documentNumber.trim())
+            put("expirationDate", doc.expirationDate.trim())
+            put("notes", doc.notes.trim())
+            fileRefToJson(doc.attachedFile)?.let { put("attachedFile", it) }
+            put("updatedAtMillis", System.currentTimeMillis())
+        }
+        val plainBytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+        return try {
+            val (ciphertext, iv) = aesGcmEncrypt(
+                keyBytes = dek,
+                plaintext = plainBytes,
+                aad = itemAad(userId, doc.bucket.id, docId, AAD_VERSION)
+            )
+            EncryptedVaultItemRecord(
+                id = docId,
+                userId = userId,
+                section = doc.bucket.id,
+                encryptedPayloadBase64 = encodeB64(ciphertext),
+                ivBase64 = encodeB64(iv),
+                aadVersion = AAD_VERSION
+            )
+        } finally {
+            Arrays.fill(plainBytes, 0)
+        }
+    }
+
+    fun decryptDocument(
+        userId: String,
+        record: EncryptedVaultItemRecord,
+        dek: ByteArray
+    ): DecryptedVaultDocument? {
+        if (dek.size != DEK_LENGTH_BYTES || record.id.isBlank()) return null
+        return try {
+            val plainBytes = aesGcmDecrypt(
+                keyBytes = dek,
+                ciphertext = decodeB64(record.encryptedPayloadBase64),
+                iv = decodeB64(record.ivBase64),
+                aad = itemAad(userId, record.section, record.id, record.aadVersion)
+            )
+            val jsonStr = String(plainBytes, StandardCharsets.UTF_8)
+            Arrays.fill(plainBytes, 0)
+            val json = JSONObject(jsonStr)
+            DecryptedVaultDocument(
+                id = record.id,
+                bucket = VaultItemBucket.fromId(record.section),
+                title = json.optString("title", ""),
+                category = json.optString("category", ""),
+                holderOrSubject = json.optString("holderOrSubject", ""),
+                documentNumber = json.optString("documentNumber", ""),
+                expirationDate = json.optString("expirationDate", ""),
+                notes = json.optString("notes", ""),
+                attachedFile = jsonToFileRef(json.optJSONObject("attachedFile")),
+                createdAtMillis = record.createdAt?.toDate()?.time ?: 0L,
+                updatedAtMillis = record.updatedAt?.toDate()?.time
+                    ?: json.optLong("updatedAtMillis", System.currentTimeMillis())
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Encrypts arbitrary binary file bytes (.cer, .key, PDF, image) into authenticated
+     * AES-256-GCM chunks (each chunk gets its own unique random IV + chunk-bound AAD).
+     */
+    fun encryptBinaryFile(
+        userId: String,
+        fileId: String,
+        rawBytes: ByteArray,
+        dek: ByteArray
+    ): List<EncryptedVaultFileChunkRecord> {
+        require(dek.size == DEK_LENGTH_BYTES) { "Invalid DEK size" }
+        require(rawBytes.isNotEmpty()) { "Archivo vacío" }
+        require(rawBytes.size <= MAX_VAULT_FILE_BYTES) {
+            "El archivo supera el límite máximo permitido de 5 MB."
+        }
+        val totalChunks = ((rawBytes.size + FILE_CHUNK_RAW_BYTES - 1) / FILE_CHUNK_RAW_BYTES).coerceAtLeast(1)
+        val result = ArrayList<EncryptedVaultFileChunkRecord>(totalChunks)
+        for (chunkIndex in 0 until totalChunks) {
+            val start = chunkIndex * FILE_CHUNK_RAW_BYTES
+            val end = minOf(start + FILE_CHUNK_RAW_BYTES, rawBytes.size)
+            val slice = rawBytes.copyOfRange(start, end)
+            try {
+                val (ciphertext, iv) = aesGcmEncrypt(
+                    keyBytes = dek,
+                    plaintext = slice,
+                    aad = fileChunkAad(userId, fileId, chunkIndex, AAD_VERSION)
+                )
+                result.add(
+                    EncryptedVaultFileChunkRecord(
+                        id = "${fileId}_$chunkIndex",
+                        userId = userId,
+                        fileId = fileId,
+                        chunkIndex = chunkIndex.toLong(),
+                        totalChunks = totalChunks.toLong(),
+                        encryptedChunkBase64 = encodeB64(ciphertext),
+                        ivBase64 = encodeB64(iv),
+                        aadVersion = AAD_VERSION
+                    )
+                )
+            } finally {
+                Arrays.fill(slice, 0)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Decrypts and reassembles all authenticated chunks of a vaulted binary file in RAM.
+     */
+    fun decryptBinaryFile(
+        userId: String,
+        fileId: String,
+        chunks: List<EncryptedVaultFileChunkRecord>,
+        dek: ByteArray
+    ): ByteArray? {
+        if (dek.size != DEK_LENGTH_BYTES || chunks.isEmpty()) return null
+        val sorted = chunks.sortedBy { it.chunkIndex }
+        val expectedTotal = sorted.first().totalChunks.toInt()
+        if (sorted.size != expectedTotal) return null
+        val out = java.io.ByteArrayOutputStream()
+        return try {
+            for (i in 0 until expectedTotal) {
+                val chunk = sorted[i]
+                if (chunk.chunkIndex.toInt() != i || chunk.fileId != fileId) return null
+                val plainSlice = aesGcmDecrypt(
+                    keyBytes = dek,
+                    ciphertext = decodeB64(chunk.encryptedChunkBase64),
+                    iv = decodeB64(chunk.ivBase64),
+                    aad = fileChunkAad(userId, fileId, i, chunk.aadVersion)
+                )
+                out.write(plainSlice)
+                Arrays.fill(plainSlice, 0)
+            }
+            out.toByteArray()
         } catch (_: Exception) {
             null
         }

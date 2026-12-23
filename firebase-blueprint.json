@@ -729,6 +729,44 @@
         "userId", "encryptedPayloadBase64", "ivBase64", "aadVersion",
         "createdAt", "updatedAt"
       ]
+    },
+    "VaultItem": {
+      "title": "VaultItem",
+      "description": "End-to-end AES-256-GCM encrypted vault item for SAT profiles (Marlen/Josue e.firma & CSD credentials), Identity Documents, and Property/Contract documents.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "section": { "type": "string", "enum": ["SAT", "IDENTITY", "PROPERTY"] },
+        "encryptedPayloadBase64": { "type": "string" },
+        "ivBase64": { "type": "string" },
+        "aadVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "section", "encryptedPayloadBase64", "ivBase64", "aadVersion",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "VaultFileChunk": {
+      "title": "VaultFileChunk",
+      "description": "End-to-end AES-256-GCM encrypted binary file chunk (.cer, .key, PDF, image) stored on-demand inside the user's zero-knowledge vault.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fileId": { "type": "string" },
+        "chunkIndex": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "encryptedChunkBase64": { "type": "string" },
+        "ivBase64": { "type": "string" },
+        "aadVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "fileId", "chunkIndex", "totalChunks", "encryptedChunkBase64",
+        "ivBase64", "aadVersion", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -813,6 +851,14 @@
     "/users/{userId}/vault_accounts/{accountId}": {
       "schema": { "$ref": "#/entities/VaultAccount" },
       "description": "User-scoped end-to-end AES-256-GCM encrypted account and password vault entries."
+    },
+    "/users/{userId}/vault_items/{itemId}": {
+      "schema": { "$ref": "#/entities/VaultItem" },
+      "description": "User-scoped end-to-end AES-256-GCM encrypted SAT profiles, identity documents, and property/contract entries."
+    },
+    "/users/{userId}/vault_files/{chunkDocId}": {
+      "schema": { "$ref": "#/entities/VaultFileChunk" },
+      "description": "User-scoped end-to-end AES-256-GCM encrypted binary file chunks (.cer, .key, PDF, images) loaded on demand."
     }
   }
 }

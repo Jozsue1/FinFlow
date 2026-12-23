@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AlternateEmail
@@ -42,7 +46,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhonelinkLock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
@@ -93,7 +96,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.DecryptedVaultAccount
+import com.example.data.model.DecryptedVaultDocument
 import com.example.data.model.PasswordStrengthLevel
+import com.example.data.model.VaultItemBucket
+import com.example.data.model.VaultSection
 import com.example.security.SecurePasswordGenerator
 import com.example.ui.auth.BiometricAuthManager
 import com.example.ui.viewmodel.VaultLockStatus
@@ -113,15 +119,11 @@ private val VaultTextLight = Color(0xFFF8FAFC)
 private val VaultTextSubtle = Color(0xFF94A3B8)
 
 /**
- * Ultra-secure Zero-Knowledge Password & Account Vault screen.
- *
- * Security protections enforced at UI lifecycle level:
- * - Applies WindowManager.LayoutParams.FLAG_SECURE while [isActiveTab] is true to prevent
- *   screenshots, screen recordings, and Android task-switcher previews.
- * - Immediately locks the vault and wipes the 256-bit DEK from RAM when the user switches
- *   tabs or backgrounds the application (Lifecycle.Event.ON_STOP).
- * - In unlocked list view, exposes ONLY Account Name and Email at first glance; full details
- *   and passwords appear exclusively inside [VaultAccountDetailDialog].
+ * Ultra-secure Zero-Knowledge Vault Screen housing:
+ * - Gallery Menu (Cuentas, SAT [Marlen & Josué], Documentos de Identidad, Propiedades y Contratos)
+ * - Master Key + Hardware-Backed Device Biometric Unlock
+ * - Expandable search bar controlled by the top-bar magnifying glass icon
+ * - FLAG_SECURE screenshot blocking + automatic lock & DEK zeroization on exit/background
  */
 @Composable
 fun VaultScreen(
@@ -135,8 +137,12 @@ fun VaultScreen(
 
     var selectedAccountForDetail by remember { mutableStateOf<DecryptedVaultAccount?>(null) }
     var accountBeingEdited by remember { mutableStateOf<DecryptedVaultAccount?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showAccountEditorDialog by remember { mutableStateOf(false) }
+
+    var selectedDocumentForDetail by remember { mutableStateOf<DecryptedVaultDocument?>(null) }
+    var documentBeingEdited by remember { mutableStateOf<DecryptedVaultDocument?>(null) }
+    var showDocumentEditorDialog by remember { mutableStateOf(false) }
+
     var hasAutoPromptedBiometric by remember { mutableStateOf(false) }
 
     // Bind VaultViewModel to authenticated Firebase user
@@ -144,13 +150,24 @@ fun VaultScreen(
         vaultViewModel.bindUser(userId)
     }
 
+    // System back button inside a vault sub-section returns cleanly to the Vault Gallery Menu
+    BackHandler(
+        enabled = isActiveTab &&
+            uiState.status == VaultLockStatus.UNLOCKED &&
+            uiState.activeSection != VaultSection.GALLERY
+    ) {
+        vaultViewModel.selectSection(VaultSection.GALLERY)
+    }
+
     // Lock vault & close open credential modals whenever user leaves this tab
     LaunchedEffect(isActiveTab) {
         if (!isActiveTab) {
             selectedAccountForDetail = null
             accountBeingEdited = null
-            showCreateDialog = false
-            showSettingsDialog = false
+            showAccountEditorDialog = false
+            selectedDocumentForDetail = null
+            documentBeingEdited = null
+            showDocumentEditorDialog = false
             hasAutoPromptedBiometric = false
             vaultViewModel.lockVault(clearMessages = true)
         } else {
@@ -175,8 +192,10 @@ fun VaultScreen(
             if (event == Lifecycle.Event.ON_STOP) {
                 selectedAccountForDetail = null
                 accountBeingEdited = null
-                showCreateDialog = false
-                showSettingsDialog = false
+                showAccountEditorDialog = false
+                selectedDocumentForDetail = null
+                documentBeingEdited = null
+                showDocumentEditorDialog = false
                 hasAutoPromptedBiometric = false
                 vaultViewModel.lockVault(clearMessages = true)
             }
@@ -198,11 +217,18 @@ fun VaultScreen(
         }
     }
 
-    // Sync open detail dialog if the underlying account updates in Firestore
+    // Sync open detail dialogs if Firestore updates
     LaunchedEffect(uiState.accounts) {
         val openId = selectedAccountForDetail?.id
         if (!openId.isNullOrBlank()) {
             selectedAccountForDetail = uiState.accounts.find { it.id == openId }
+        }
+    }
+    LaunchedEffect(uiState.identityDocuments, uiState.propertyDocuments) {
+        val openDocId = selectedDocumentForDetail?.id
+        if (!openDocId.isNullOrBlank()) {
+            selectedDocumentForDetail = (uiState.identityDocuments + uiState.propertyDocuments)
+                .find { it.id == openDocId }
         }
     }
 
@@ -244,34 +270,240 @@ fun VaultScreen(
             }
 
             VaultLockStatus.UNLOCKED -> {
-                VaultUnlockedListView(
-                    uiState = uiState,
-                    onSearchChange = { vaultViewModel.updateSearchQuery(it) },
-                    onAccountClick = { selectedAccountForDetail = it },
-                    onCreateAccountClick = {
-                        vaultViewModel.clearMessages()
-                        accountBeingEdited = null
-                        showCreateDialog = true
-                    },
-                    onOpenSettingsClick = {
-                        vaultViewModel.clearMessages()
-                        showSettingsDialog = true
-                    },
-                    onLockNowClick = {
-                        selectedAccountForDetail = null
-                        accountBeingEdited = null
-                        showCreateDialog = false
-                        showSettingsDialog = false
-                        hasAutoPromptedBiometric = true
-                        vaultViewModel.lockVault(clearMessages = true)
-                    },
-                    onDismissBanner = { vaultViewModel.clearMessages() }
-                )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Compact back-to-gallery strip when inside a sub-section
+                    AnimatedVisibility(
+                        visible = uiState.activeSection != VaultSection.GALLERY,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = { vaultViewModel.selectSection(VaultSection.GALLERY) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = VaultCardSurface,
+                                border = BorderStroke(1.dp, VaultCardBorder),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("vault_back_to_gallery_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Volver a galería de bóveda",
+                                        tint = VaultCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Galería",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VaultCyan
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = uiState.activeSection.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = VaultTextLight,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // Expandable Search Bar (hidden behind top-bar magnifying glass icon)
+                    AnimatedVisibility(
+                        visible = uiState.isSearchExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        OutlinedTextField(
+                            value = uiState.searchQuery,
+                            onValueChange = { vaultViewModel.updateSearchQuery(it) },
+                            placeholder = {
+                                Text(
+                                    text = when (uiState.activeSection) {
+                                        VaultSection.ACCOUNTS -> "Buscar por cuenta o correo..."
+                                        VaultSection.IDENTITY -> "Buscar documento de identidad..."
+                                        VaultSection.PROPERTY -> "Buscar propiedad o contrato..."
+                                        else -> "Buscar en la bóveda..."
+                                    },
+                                    color = VaultTextSubtle
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = VaultCyan) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        if (uiState.searchQuery.isNotEmpty()) {
+                                            vaultViewModel.updateSearchQuery("")
+                                        } else {
+                                            vaultViewModel.closeSearchBar()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("vault_search_close_button")
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Cerrar buscador", tint = VaultTextSubtle)
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = VaultTextLight,
+                                unfocusedTextColor = VaultTextLight,
+                                focusedBorderColor = VaultCyan,
+                                unfocusedBorderColor = VaultCardBorder,
+                                focusedContainerColor = VaultCardSurface,
+                                unfocusedContainerColor = VaultCardSurface,
+                                cursorColor = VaultCyan
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("vault_search_input")
+                        )
+                    }
+
+                    // Status / Error banners
+                    val bannerError = uiState.errorMessage
+                    val bannerInfo = uiState.infoMessage
+                    AnimatedVisibility(
+                        visible = bannerInfo != null || bannerError != null,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            if (bannerError != null) {
+                                VaultErrorBanner(
+                                    message = bannerError,
+                                    onDismiss = { vaultViewModel.clearMessages() }
+                                )
+                            } else if (bannerInfo != null) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = VaultEmerald.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.4f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.CheckCircle, null, tint = VaultEmerald, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = bannerInfo,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = VaultTextLight,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = { vaultViewModel.clearMessages() }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Ocultar aviso", tint = VaultTextSubtle, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Section Content
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (uiState.activeSection) {
+                            VaultSection.GALLERY -> {
+                                VaultGalleryMenuView(
+                                    uiState = uiState,
+                                    onSelectSection = { vaultViewModel.selectSection(it) }
+                                )
+                            }
+
+                            VaultSection.ACCOUNTS -> {
+                                VaultAccountsSectionContent(
+                                    uiState = uiState,
+                                    onAccountClick = { selectedAccountForDetail = it },
+                                    onCreateAccountClick = {
+                                        vaultViewModel.clearMessages()
+                                        accountBeingEdited = null
+                                        showAccountEditorDialog = true
+                                    }
+                                )
+                            }
+
+                            VaultSection.SAT -> {
+                                VaultSatSectionView(
+                                    uiState = uiState,
+                                    onSelectSubAccount = { vaultViewModel.selectSatSubAccount(it) },
+                                    onSaveMetadata = { sub, rfc, portalPass, fielPass, csdPass, notes ->
+                                        vaultViewModel.saveSatProfileMetadata(
+                                            sub = sub,
+                                            rfc = rfc,
+                                            portalPassword = portalPass,
+                                            fielPassword = fielPass,
+                                            csdPassword = csdPass,
+                                            notes = notes
+                                        )
+                                    },
+                                    onUploadFile = { sub, slot, uri ->
+                                        vaultViewModel.uploadSatFile(context, sub, slot, uri)
+                                    },
+                                    onRemoveFile = { sub, slot, ref ->
+                                        vaultViewModel.removeSatFile(sub, slot, ref)
+                                    },
+                                    onExportFile = { ref, destUri ->
+                                        vaultViewModel.exportDecryptedFileToUri(context, ref, destUri)
+                                    }
+                                )
+                            }
+
+                            VaultSection.IDENTITY -> {
+                                VaultDocumentsSectionView(
+                                    bucket = VaultItemBucket.IDENTITY,
+                                    documents = uiState.identityDocuments,
+                                    searchQuery = uiState.searchQuery,
+                                    isBusy = uiState.isBusy,
+                                    onAddDocumentClick = {
+                                        vaultViewModel.clearMessages()
+                                        documentBeingEdited = null
+                                        showDocumentEditorDialog = true
+                                    },
+                                    onDocumentClick = { selectedDocumentForDetail = it }
+                                )
+                            }
+
+                            VaultSection.PROPERTY -> {
+                                VaultDocumentsSectionView(
+                                    bucket = VaultItemBucket.PROPERTY,
+                                    documents = uiState.propertyDocuments,
+                                    searchQuery = uiState.searchQuery,
+                                    isBusy = uiState.isBusy,
+                                    onAddDocumentClick = {
+                                        vaultViewModel.clearMessages()
+                                        documentBeingEdited = null
+                                        showDocumentEditorDialog = true
+                                    },
+                                    onDocumentClick = { selectedDocumentForDetail = it }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    // Account Detail Modal (only shown after user taps an account in the unlocked list)
+    // Account Detail Modal (only shown after user taps an account in Cuentas)
     val detailAccount = selectedAccountForDetail
     if (uiState.status == VaultLockStatus.UNLOCKED && detailAccount != null) {
         VaultAccountDetailDialog(
@@ -280,7 +512,7 @@ fun VaultScreen(
             onEdit = { acc ->
                 selectedAccountForDetail = null
                 accountBeingEdited = acc
-                showCreateDialog = true
+                showAccountEditorDialog = true
             },
             onDelete = { acc ->
                 vaultViewModel.deleteAccount(acc.id) {
@@ -290,36 +522,202 @@ fun VaultScreen(
         )
     }
 
-    // Create / Edit Account Modal with Integrated Password Generator & 2FA Selector
-    if (uiState.status == VaultLockStatus.UNLOCKED && showCreateDialog) {
+    // Create / Edit Account Modal
+    if (uiState.status == VaultLockStatus.UNLOCKED && showAccountEditorDialog) {
         VaultAccountEditorDialog(
             initialAccount = accountBeingEdited,
             isBusy = uiState.isBusy,
             onDismiss = {
-                showCreateDialog = false
+                showAccountEditorDialog = false
                 accountBeingEdited = null
             },
             onSave = { accountToSave ->
                 vaultViewModel.saveAccount(accountToSave) {
-                    showCreateDialog = false
+                    showAccountEditorDialog = false
                     accountBeingEdited = null
                 }
             }
         )
     }
 
-    // Security Settings Modal (Biometric toggle + Master Key rotation)
-    if (uiState.status == VaultLockStatus.UNLOCKED && showSettingsDialog) {
+    // Document Detail Modal (Identity / Property)
+    val detailDoc = selectedDocumentForDetail
+    if (uiState.status == VaultLockStatus.UNLOCKED && detailDoc != null) {
+        VaultDocumentDetailDialog(
+            document = detailDoc,
+            onDismiss = { selectedDocumentForDetail = null },
+            onEdit = { doc ->
+                selectedDocumentForDetail = null
+                documentBeingEdited = doc
+                showDocumentEditorDialog = true
+            },
+            onDelete = { doc ->
+                vaultViewModel.deleteVaultDocument(doc) {
+                    selectedDocumentForDetail = null
+                }
+            },
+            onDecryptFileForPreview = { ref, onBytes, onErr ->
+                vaultViewModel.decryptFileInMemory(ref, onBytes, onErr)
+            },
+            onExportFile = { ref, destUri ->
+                vaultViewModel.exportDecryptedFileToUri(context, ref, destUri)
+            }
+        )
+    }
+
+    // Document Create / Edit Modal (Identity / Property)
+    if (uiState.status == VaultLockStatus.UNLOCKED && showDocumentEditorDialog) {
+        val activeBucket = when (uiState.activeSection) {
+            VaultSection.PROPERTY -> VaultItemBucket.PROPERTY
+            else -> documentBeingEdited?.bucket ?: VaultItemBucket.IDENTITY
+        }
+        VaultDocumentEditorDialog(
+            bucket = activeBucket,
+            initialDocument = documentBeingEdited,
+            isBusy = uiState.isBusy,
+            onDismiss = {
+                showDocumentEditorDialog = false
+                documentBeingEdited = null
+            },
+            onSave = { doc, pendingUri, removeExisting ->
+                vaultViewModel.saveVaultDocument(
+                    context = context,
+                    document = doc,
+                    pendingFileUri = pendingUri,
+                    removeExistingFile = removeExisting
+                ) {
+                    showDocumentEditorDialog = false
+                    documentBeingEdited = null
+                }
+            }
+        )
+    }
+
+    // Vault-Specific Security Settings Modal (opened from Top Bar gear icon)
+    if (uiState.status == VaultLockStatus.UNLOCKED && uiState.showSettingsDialog) {
         VaultSecuritySettingsDialog(
             biometricHardwareReady = uiState.biometricHardwareReady,
             biometricEnrolled = uiState.biometricEnrolled,
             isBusy = uiState.isBusy,
-            onDismiss = { showSettingsDialog = false },
+            onDismiss = { vaultViewModel.closeSettingsDialog() },
             onEnableBiometrics = { vaultViewModel.enrollBiometricsForActiveSession(context) },
             onDisableBiometrics = { vaultViewModel.disableBiometrics() },
             onRotateMasterKey = { cur, next, conf, done ->
                 vaultViewModel.rotateMasterKey(cur, next, conf, done)
             }
+        )
+    }
+}
+
+@Composable
+private fun VaultAccountsSectionContent(
+    uiState: VaultUiState,
+    onAccountClick: (DecryptedVaultAccount) -> Unit,
+    onCreateAccountClick: () -> Unit
+) {
+    val filteredAccounts = remember(uiState.accounts, uiState.searchQuery) {
+        val q = uiState.searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            uiState.accounts
+        } else {
+            uiState.accounts.filter { acc ->
+                acc.name.lowercase().contains(q) || acc.email.lowercase().contains(q)
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (uiState.accounts.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(VaultEmerald.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = VaultEmerald,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Sin cuentas registradas",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = VaultTextLight
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Registra tus cuentas y contraseñas cifradas. Solo verás el nombre y correo a primera vista.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VaultTextSubtle,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Button(
+                        onClick = onCreateAccountClick,
+                        modifier = Modifier
+                            .heightIn(min = 50.dp)
+                            .testTag("vault_empty_add_account_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VaultEmerald,
+                            contentColor = Color(0xFF042216)
+                        )
+                    ) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Registrar primera cuenta", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+        } else if (filteredAccounts.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "No se encontraron cuentas para \"${uiState.searchQuery}\"",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VaultTextSubtle
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .testTag("vault_accounts_list"),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(items = filteredAccounts, key = { it.id }) { account ->
+                    VaultAccountListCard(
+                        account = account,
+                        onClick = { onAccountClick(account) }
+                    )
+                }
+            }
+        }
+
+        ExtendedFloatingActionButton(
+            onClick = onCreateAccountClick,
+            containerColor = VaultEmerald,
+            contentColor = Color(0xFF042216),
+            shape = RoundedCornerShape(18.dp),
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("Nueva cuenta", fontWeight = FontWeight.ExtraBold) },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 20.dp)
+                .testTag("vault_add_account_fab")
         )
     }
 }
@@ -413,7 +811,7 @@ private fun VaultMasterKeySetupView(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Establece tu Llave Maestra para proteger todas tus cuentas con cifrado AES-256-GCM de conocimiento cero.",
+                text = "Establece tu Llave Maestra para proteger todas tus cuentas, certificados SAT y documentos.",
                 style = MaterialTheme.typography.bodySmall,
                 color = VaultTextSubtle,
                 textAlign = TextAlign.Center
@@ -662,33 +1060,7 @@ private fun VaultLockedGateView(
                 color = VaultTextLight
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = VaultEmerald.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Default.VerifiedUser, null, tint = VaultEmerald, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = if (uiState.encryptedCount > 0) {
-                            "${uiState.encryptedCount} cuentas cifradas AES-256-GCM"
-                        } else {
-                            "Cifrado Zero-Knowledge AES-256-GCM"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = VaultEmerald
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -772,14 +1144,7 @@ private fun VaultLockedGateView(
                             fontWeight = FontWeight.Bold,
                             color = VaultTextLight
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Descifra tus credenciales de forma local en este dispositivo.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VaultTextSubtle,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
 
                     OutlinedTextField(
@@ -859,279 +1224,8 @@ private fun VaultLockedGateView(
     }
 }
 
-@Composable
-private fun VaultUnlockedListView(
-    uiState: VaultUiState,
-    onSearchChange: (String) -> Unit,
-    onAccountClick: (DecryptedVaultAccount) -> Unit,
-    onCreateAccountClick: () -> Unit,
-    onOpenSettingsClick: () -> Unit,
-    onLockNowClick: () -> Unit,
-    onDismissBanner: () -> Unit
-) {
-    val filteredAccounts = remember(uiState.accounts, uiState.searchQuery) {
-        val q = uiState.searchQuery.trim().lowercase()
-        if (q.isEmpty()) {
-            uiState.accounts
-        } else {
-            uiState.accounts.filter { acc ->
-                acc.name.lowercase().contains(q) || acc.email.lowercase().contains(q)
-            }
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp)
-        ) {
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Top Security Control Bar
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = VaultCardSurface,
-                border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(VaultEmerald.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VerifiedUser,
-                            contentDescription = null,
-                            tint = VaultEmerald,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Bóveda Segura",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = VaultTextLight
-                        )
-                        Text(
-                            text = "${uiState.accounts.size} ${if (uiState.accounts.size == 1) "cuenta" else "cuentas"} • AES-256-GCM",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VaultEmerald
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenSettingsClick,
-                        modifier = Modifier.testTag("vault_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Configuración de seguridad de bóveda",
-                            tint = VaultCyan
-                        )
-                    }
-                    IconButton(
-                        onClick = onLockNowClick,
-                        modifier = Modifier.testTag("vault_lock_now_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "Bloquear bóveda ahora",
-                            tint = VaultAmber
-                        )
-                    }
-                }
-            }
-
-            // Status / Error banners
-            AnimatedVisibility(
-                visible = uiState.infoMessage != null || uiState.errorMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    if (uiState.errorMessage != null) {
-                        VaultErrorBanner(message = uiState.errorMessage, onDismiss = onDismissBanner)
-                    } else if (uiState.infoMessage != null) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = VaultEmerald.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.4f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.CheckCircle, null, tint = VaultEmerald, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = uiState.infoMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = VaultTextLight,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = onDismissBanner) {
-                                    Icon(Icons.Default.Close, contentDescription = "Ocultar aviso", tint = VaultTextSubtle, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Search bar (filters by account name & email)
-            OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Buscar por cuenta o correo...", color = VaultTextSubtle) },
-                leadingIcon = { Icon(Icons.Default.Search, null, tint = VaultTextSubtle) },
-                trailingIcon = {
-                    if (uiState.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda", tint = VaultTextSubtle)
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = VaultTextLight,
-                    unfocusedTextColor = VaultTextLight,
-                    focusedBorderColor = VaultCyan,
-                    unfocusedBorderColor = VaultCardBorder,
-                    focusedContainerColor = VaultCardSurface,
-                    unfocusedContainerColor = VaultCardSurface,
-                    cursorColor = VaultCyan
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("vault_search_input")
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (uiState.accounts.isEmpty()) {
-                // Empty state
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 24.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .background(VaultEmerald.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = VaultEmerald,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Tu bóveda está lista",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = VaultTextLight
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Registra tus cuentas y contraseñas con cifrado de extremo a extremo. Solo verás el nombre y correo a primera vista.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VaultTextSubtle,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Button(
-                            onClick = onCreateAccountClick,
-                            modifier = Modifier
-                                .heightIn(min = 50.dp)
-                                .testTag("vault_empty_add_account_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = VaultEmerald,
-                                contentColor = Color(0xFF042216)
-                            )
-                        ) {
-                            Icon(Icons.Default.Add, null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Registrar primera cuenta", fontWeight = FontWeight.ExtraBold)
-                        }
-                    }
-                }
-            } else if (filteredAccounts.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No se encontraron cuentas para \"${uiState.searchQuery}\"",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VaultTextSubtle
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .testTag("vault_accounts_list"),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(items = filteredAccounts, key = { it.id }) { account ->
-                        VaultAccountListCard(
-                            account = account,
-                            onClick = { onAccountClick(account) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Dedicated FAB for creating a new encrypted account
-        ExtendedFloatingActionButton(
-            onClick = onCreateAccountClick,
-            containerColor = VaultEmerald,
-            contentColor = Color(0xFF042216),
-            shape = RoundedCornerShape(18.dp),
-            icon = { Icon(Icons.Default.Add, contentDescription = null) },
-            text = { Text("Nueva cuenta", fontWeight = FontWeight.ExtraBold) },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 20.dp)
-                .testTag("vault_add_account_fab")
-        )
-    }
-}
-
 /**
- * First-glance Vault Account Card.
- * Deliberately renders ONLY Account Name (`nombre`) and Email (`correo`) (plus compact 2FA indicator),
- * keeping password, URL, and username hidden until the user taps to open the detail window.
+ * First-glance Vault Account Card (shows ONLY Account Name + Email + subtle 2FA badge).
  */
 @Composable
 private fun VaultAccountListCard(

@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.example.R
 import com.example.data.model.EncryptedVaultAccountRecord
+import com.example.data.model.EncryptedVaultFileChunkRecord
+import com.example.data.model.EncryptedVaultItemRecord
 import com.example.data.model.VaultMasterConfig
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -15,6 +17,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.util.UUID
 
 sealed interface VaultConfigSnapshot {
     data object Loading : VaultConfigSnapshot
@@ -24,7 +27,7 @@ sealed interface VaultConfigSnapshot {
 }
 
 /**
- * Firestore data layer for the zero-knowledge Password & Account Vault.
+ * Firestore data layer for the zero-knowledge Password, SAT, & Document Vault.
  * Reads and writes ONLY encrypted ciphertexts and KDF metadata under /users/{uid}/.
  */
 class VaultRepository(
@@ -45,6 +48,12 @@ class VaultRepository(
 
     private fun vaultAccountsCollection(uid: String) =
         userDoc(uid).collection("vault_accounts")
+
+    private fun vaultItemsCollection(uid: String) =
+        userDoc(uid).collection("vault_items")
+
+    private fun vaultFilesCollection(uid: String) =
+        userDoc(uid).collection("vault_files")
 
     private fun handleFirestoreError(operation: String, path: String, error: Throwable): Exception {
         val uid = currentUserId() ?: "null"
@@ -112,6 +121,28 @@ class VaultRepository(
         awaitClose { listener.remove() }
     }
 
+    fun observeEncryptedItems(uid: String): Flow<List<EncryptedVaultItemRecord>> = callbackFlow {
+        if (uid.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val listener = vaultItemsCollection(uid).addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                handleFirestoreError("observeEncryptedItems", "users/$uid/vault_items", error)
+                return@addSnapshotListener
+            }
+            val records = snapshot?.documents?.mapNotNull { doc ->
+                doc.toObject(
+                    EncryptedVaultItemRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } ?: emptyList()
+            trySend(records)
+        }
+        awaitClose { listener.remove() }
+    }
+
     suspend fun saveMasterConfig(
         config: VaultMasterConfig,
         isUpdate: Boolean
@@ -158,9 +189,16 @@ class VaultRepository(
     }
 
     fun allocateAccountId(): String {
-        val uid = currentUserId() ?: return java.util.UUID.randomUUID().toString()
+        val uid = currentUserId() ?: return UUID.randomUUID().toString()
         return vaultAccountsCollection(uid).document().id
     }
+
+    fun allocateItemId(): String {
+        val uid = currentUserId() ?: return UUID.randomUUID().toString()
+        return vaultItemsCollection(uid).document().id
+    }
+
+    fun allocateFileId(): String = "vf_" + UUID.randomUUID().toString().replace("-", "").take(20)
 
     suspend fun saveEncryptedAccount(
         record: EncryptedVaultAccountRecord,
@@ -212,6 +250,138 @@ class VaultRepository(
         } catch (e: Exception) {
             if (e.cause is CancellationException) throw e.cause as CancellationException
             Result.failure(handleFirestoreError("deleteEncryptedAccount", path, e))
+        }
+    }
+
+    suspend fun saveEncryptedItem(
+        record: EncryptedVaultItemRecord,
+        isUpdate: Boolean
+    ): Result<Unit> {
+        val uid = currentUserId()
+            ?: return Result.failure(IllegalStateException("Debes iniciar sesión primero."))
+        val itemId = record.id.ifBlank { allocateItemId() }
+        val path = "users/$uid/vault_items/$itemId"
+        return try {
+            val docRef = vaultItemsCollection(uid).document(itemId)
+            if (isUpdate) {
+                val updatePayload = hashMapOf<String, Any>(
+                    "encryptedPayloadBase64" to record.encryptedPayloadBase64,
+                    "ivBase64" to record.ivBase64,
+                    "aadVersion" to record.aadVersion,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(updatePayload).await()
+            } else {
+                val createPayload = hashMapOf<String, Any>(
+                    "userId" to uid,
+                    "section" to record.section,
+                    "encryptedPayloadBase64" to record.encryptedPayloadBase64,
+                    "ivBase64" to record.ivBase64,
+                    "aadVersion" to record.aadVersion,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(createPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.cause is CancellationException) throw e.cause as CancellationException
+            Result.failure(handleFirestoreError("saveEncryptedItem", path, e))
+        }
+    }
+
+    suspend fun deleteEncryptedItem(itemId: String): Result<Unit> {
+        val uid = currentUserId()
+            ?: return Result.failure(IllegalStateException("Debes iniciar sesión primero."))
+        val path = "users/$uid/vault_items/$itemId"
+        return try {
+            vaultItemsCollection(uid).document(itemId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.cause is CancellationException) throw e.cause as CancellationException
+            Result.failure(handleFirestoreError("deleteEncryptedItem", path, e))
+        }
+    }
+
+    suspend fun saveEncryptedFileChunks(
+        chunks: List<EncryptedVaultFileChunkRecord>
+    ): Result<Unit> {
+        val uid = currentUserId()
+            ?: return Result.failure(IllegalStateException("Debes iniciar sesión primero."))
+        val path = "users/$uid/vault_files"
+        return try {
+            // Write each encrypted chunk sequentially so large uploads stay well within batch payload caps
+            for (chunk in chunks) {
+                val docId = chunk.id.ifBlank { "${chunk.fileId}_${chunk.chunkIndex}" }
+                val payload = hashMapOf<String, Any>(
+                    "userId" to uid,
+                    "fileId" to chunk.fileId,
+                    "chunkIndex" to chunk.chunkIndex,
+                    "totalChunks" to chunk.totalChunks,
+                    "encryptedChunkBase64" to chunk.encryptedChunkBase64,
+                    "ivBase64" to chunk.ivBase64,
+                    "aadVersion" to chunk.aadVersion,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                vaultFilesCollection(uid).document(docId).set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.cause is CancellationException) throw e.cause as CancellationException
+            Result.failure(handleFirestoreError("saveEncryptedFileChunks", path, e))
+        }
+    }
+
+    suspend fun fetchEncryptedFileChunks(
+        fileId: String,
+        totalChunks: Int
+    ): Result<List<EncryptedVaultFileChunkRecord>> {
+        val uid = currentUserId()
+            ?: return Result.failure(IllegalStateException("Debes iniciar sesión primero."))
+        val path = "users/$uid/vault_files/$fileId"
+        return try {
+            val result = ArrayList<EncryptedVaultFileChunkRecord>(totalChunks.coerceAtLeast(1))
+            for (idx in 0 until totalChunks.coerceAtLeast(1)) {
+                val snap = vaultFilesCollection(uid).document("${fileId}_$idx").get().await()
+                val parsed = snap.toObject(
+                    EncryptedVaultFileChunkRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return Result.failure(IllegalStateException("Archivo cifrado incompleto o eliminado."))
+                result.add(parsed)
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.cause is CancellationException) throw e.cause as CancellationException
+            Result.failure(handleFirestoreError("fetchEncryptedFileChunks", path, e))
+        }
+    }
+
+    suspend fun deleteEncryptedFileChunks(
+        fileId: String,
+        totalChunks: Int
+    ): Result<Unit> {
+        val uid = currentUserId()
+            ?: return Result.failure(IllegalStateException("Debes iniciar sesión primero."))
+        val path = "users/$uid/vault_files/$fileId"
+        return try {
+            for (idx in 0 until totalChunks.coerceAtLeast(1)) {
+                vaultFilesCollection(uid).document("${fileId}_$idx").delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.cause is CancellationException) throw e.cause as CancellationException
+            Result.failure(handleFirestoreError("deleteEncryptedFileChunks", path, e))
         }
     }
 }

@@ -301,6 +301,29 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidVaultItem(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.section is string && data.section in ['SAT', 'IDENTITY', 'PROPERTY'] &&
+             data.encryptedPayloadBase64 is string && data.encryptedPayloadBase64.size() >= 24 && data.encryptedPayloadBase64.size() <= 65536 &&
+             data.ivBase64 is string && data.ivBase64.size() >= 12 && data.ivBase64.size() <= 64 &&
+             isNumber(data.aadVersion) && data.aadVersion >= 1 && data.aadVersion <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVaultFileChunk(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.fileId is string && data.fileId.size() >= 4 && data.fileId.size() <= 128 &&
+             isNumber(data.chunkIndex) && data.chunkIndex >= 0 && data.chunkIndex <= 15 &&
+             isNumber(data.totalChunks) && data.totalChunks >= 1 && data.totalChunks <= 16 &&
+             data.chunkIndex < data.totalChunks &&
+             data.encryptedChunkBase64 is string && data.encryptedChunkBase64.size() >= 24 && data.encryptedChunkBase64.size() <= 920000 &&
+             data.ivBase64 is string && data.ivBase64.size() >= 12 && data.ivBase64.size() <= 64 &&
+             isNumber(data.aadVersion) && data.aadVersion >= 1 && data.aadVersion <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId} {
       // 1. Transactions Collection
       match /transactions/{transactionId} {
@@ -892,6 +915,76 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 17. Vault Encrypted Items (SAT Profiles, Identity Docs, Property/Contracts)
+      match /vault_items/{itemId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(itemId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(itemId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'section', 'encryptedPayloadBase64', 'ivBase64', 'aadVersion',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'section', 'encryptedPayloadBase64', 'ivBase64', 'aadVersion',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVaultItem(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(itemId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidVaultItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().section == existing().section &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'encryptedPayloadBase64', 'ivBase64', 'aadVersion', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(itemId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 18. Vault Encrypted Binary File Chunks (.cer, .key, PDF, Images)
+      match /vault_files/{chunkDocId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(chunkDocId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(chunkDocId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'fileId', 'chunkIndex', 'totalChunks',
+                           'encryptedChunkBase64', 'ivBase64', 'aadVersion',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'fileId', 'chunkIndex', 'totalChunks',
+                           'encryptedChunkBase64', 'ivBase64', 'aadVersion',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVaultFileChunk(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(chunkDocId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidVaultFileChunk(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().fileId == existing().fileId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'chunkIndex', 'totalChunks', 'encryptedChunkBase64', 'ivBase64', 'aadVersion', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(chunkDocId) &&
                          request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
       }
     }
