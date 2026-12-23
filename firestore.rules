@@ -279,6 +279,28 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidVaultConfig(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.kdfSaltBase64 is string && data.kdfSaltBase64.size() >= 16 && data.kdfSaltBase64.size() <= 256 &&
+             isNumber(data.kdfIterations) && data.kdfIterations >= 100000 && data.kdfIterations <= 1000000 &&
+             data.verifierCiphertextBase64 is string && data.verifierCiphertextBase64.size() >= 16 && data.verifierCiphertextBase64.size() <= 512 &&
+             data.verifierIvBase64 is string && data.verifierIvBase64.size() >= 12 && data.verifierIvBase64.size() <= 64 &&
+             data.wrappedVaultKeyBase64 is string && data.wrappedVaultKeyBase64.size() >= 32 && data.wrappedVaultKeyBase64.size() <= 512 &&
+             data.wrappedVaultKeyIvBase64 is string && data.wrappedVaultKeyIvBase64.size() >= 12 && data.wrappedVaultKeyIvBase64.size() <= 64 &&
+             isNumber(data.schemaVersion) && data.schemaVersion >= 1 && data.schemaVersion <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVaultAccount(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.encryptedPayloadBase64 is string && data.encryptedPayloadBase64.size() >= 24 && data.encryptedPayloadBase64.size() <= 32768 &&
+             data.ivBase64 is string && data.ivBase64.size() >= 12 && data.ivBase64.size() <= 64 &&
+             isNumber(data.aadVersion) && data.aadVersion >= 1 && data.aadVersion <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId} {
       // 1. Transactions Collection
       match /transactions/{transactionId} {
@@ -800,6 +822,76 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(contributionId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 15. Password Vault Master Configuration (Single 'master' document)
+      match /vault_config/{configId} {
+        allow get: if isSignedIn() && isValidId(userId) && configId == 'master' &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && configId == 'master' &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'kdfSaltBase64', 'kdfIterations', 'verifierCiphertextBase64',
+                           'verifierIvBase64', 'wrappedVaultKeyBase64', 'wrappedVaultKeyIvBase64',
+                           'schemaVersion', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'kdfSaltBase64', 'kdfIterations', 'verifierCiphertextBase64',
+                           'verifierIvBase64', 'wrappedVaultKeyBase64', 'wrappedVaultKeyIvBase64',
+                           'schemaVersion', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVaultConfig(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && configId == 'master' &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidVaultConfig(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'kdfSaltBase64', 'kdfIterations', 'verifierCiphertextBase64',
+                           'verifierIvBase64', 'wrappedVaultKeyBase64', 'wrappedVaultKeyIvBase64',
+                           'schemaVersion', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && configId == 'master' &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 16. Password Vault Encrypted Accounts Collection
+      match /vault_accounts/{accountId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'encryptedPayloadBase64', 'ivBase64', 'aadVersion',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'encryptedPayloadBase64', 'ivBase64', 'aadVersion',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVaultAccount(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidVaultAccount(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'encryptedPayloadBase64', 'ivBase64', 'aadVersion', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(accountId) &&
                          request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
       }
     }

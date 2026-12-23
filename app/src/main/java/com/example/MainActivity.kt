@@ -213,6 +213,7 @@ import com.example.ui.screens.PayrollScreen
 import com.example.ui.screens.PointsOfSaleManagementScreen
 import com.example.ui.screens.ProductionScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VaultScreen
 import com.example.ui.screens.SummaryScreen
 import com.example.ui.screens.VehiclesScreen
 import com.example.ui.screens.getLedgerTabFullTitle
@@ -248,7 +249,8 @@ enum class LedgerTab(val titleRes: Int) {
     EMPLOYEES(R.string.nav_income),
     PAYROLL(R.string.nav_expenses),
     VEHICLES(R.string.nav_vehicles),
-    AGUINALDOS(R.string.nav_aguinaldos)
+    AGUINALDOS(R.string.nav_aguinaldos),
+    VAULT(R.string.nav_vault)
 }
 
 class MainActivity : FragmentActivity() {
@@ -1179,7 +1181,9 @@ fun AuthenticatedLedgerShell(
         val remainingWorkspace = HomeFavoritesStore.allWorkspaceTabs.filterNot { it in favSet }
         val extraDrawerTabs = listOf(LedgerTab.CATEGORIES_PRODUCTS, LedgerTab.EMPLOYEES)
             .filterNot { it in favSet }
-        (favoriteTabs + remainingWorkspace + extraDrawerTabs).distinct()
+        (favoriteTabs + remainingWorkspace + extraDrawerTabs)
+            .distinct()
+            .filterNot { it == LedgerTab.VAULT }
     }
 
     val underlyingTab = if (currentTab == LedgerTab.SETTINGS) {
@@ -1221,7 +1225,8 @@ fun AuthenticatedLedgerShell(
             if (!pagerState.isScrollInProgress) return@collect
             if (currentTab == LedgerTab.HOME ||
                 currentTab == LedgerTab.ASSISTANT ||
-                currentTab == LedgerTab.SETTINGS
+                currentTab == LedgerTab.SETTINGS ||
+                currentTab == LedgerTab.VAULT
             ) return@collect
             val swipedTab = pagerTabs.getOrNull(pageIdx)
             if (swipedTab != null && swipedTab != currentTab) {
@@ -1354,6 +1359,11 @@ fun AuthenticatedLedgerShell(
                             LedgerTab.AGUINALDOS,
                             "Aguinaldos" to getLedgerTabModernIcon(LedgerTab.AGUINALDOS),
                             "drawer_item_aguinaldos"
+                        ),
+                        Triple(
+                            LedgerTab.VAULT,
+                            "Bóveda Segura" to getLedgerTabModernIcon(LedgerTab.VAULT),
+                            "drawer_item_vault"
                         )
                     )
 
@@ -1668,6 +1678,7 @@ fun AuthenticatedLedgerShell(
                 currentTab != LedgerTab.PAYROLL &&
                 currentTab != LedgerTab.VEHICLES &&
                 currentTab != LedgerTab.AGUINALDOS &&
+                currentTab != LedgerTab.VAULT &&
                 !isShowingFullScreenPlanDetail &&
                 !(currentTab == LedgerTab.PAYMENT_PLAN && isPaymentPlanMultiSelectActive) &&
                 !(currentTab == LedgerTab.EXPENSES && isExpenseMultiSelectActive)
@@ -1721,6 +1732,7 @@ fun AuthenticatedLedgerShell(
                 currentTab != LedgerTab.HOME &&
                 currentTab != LedgerTab.SETTINGS &&
                 currentTab != LedgerTab.ASSISTANT &&
+                currentTab != LedgerTab.VAULT &&
                 !isShowingFullScreenPlanDetail &&
                 !(currentTab == LedgerTab.PAYMENT_PLAN && isPaymentPlanMultiSelectActive) &&
                 !(currentTab == LedgerTab.EXPENSES && isExpenseMultiSelectActive) &&
@@ -2449,6 +2461,12 @@ fun AuthenticatedLedgerShell(
                                             config = cfg
                                         )
                                     }
+                                )
+                            }
+                            LedgerTab.VAULT -> {
+                                VaultScreen(
+                                    userId = currentUserId,
+                                    isActiveTab = currentTab == LedgerTab.VAULT
                                 )
                             }
                             LedgerTab.SETTINGS -> {}

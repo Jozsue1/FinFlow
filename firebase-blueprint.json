@@ -690,6 +690,45 @@
         "weeklySalarySnapshot", "percentageApplied", "amount", "dateMillis",
         "note", "createdAt", "updatedAt"
       ]
+    },
+    "VaultMasterConfig": {
+      "title": "VaultMasterConfig",
+      "description": "Zero-knowledge master vault configuration storing PBKDF2 salt/iterations, AES-256-GCM verifier token, and master-key-wrapped 256-bit vault DEK. Never stores plaintext or raw hashes of the master key.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "kdfSaltBase64": { "type": "string" },
+        "kdfIterations": { "type": "integer" },
+        "verifierCiphertextBase64": { "type": "string" },
+        "verifierIvBase64": { "type": "string" },
+        "wrappedVaultKeyBase64": { "type": "string" },
+        "wrappedVaultKeyIvBase64": { "type": "string" },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "kdfSaltBase64", "kdfIterations", "verifierCiphertextBase64",
+        "verifierIvBase64", "wrappedVaultKeyBase64", "wrappedVaultKeyIvBase64",
+        "schemaVersion", "createdAt", "updatedAt"
+      ]
+    },
+    "VaultAccount": {
+      "title": "VaultAccount",
+      "description": "End-to-end AES-256-GCM encrypted account and credential record. All sensitive fields (name, URL, username, email, password, 2FA provider & email) are encrypted client-side with AAD binding before storage.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "encryptedPayloadBase64": { "type": "string" },
+        "ivBase64": { "type": "string" },
+        "aadVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "encryptedPayloadBase64", "ivBase64", "aadVersion",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -766,6 +805,14 @@
     "/users/{userId}/aguinaldo_contributions/{contributionId}": {
       "schema": { "$ref": "#/entities/AguinaldoContribution" },
       "description": "User-scoped employee aguinaldo reserve contributions by target year."
+    },
+    "/users/{userId}/vault_config/{configId}": {
+      "schema": { "$ref": "#/entities/VaultMasterConfig" },
+      "description": "User-scoped zero-knowledge master key configuration (single document 'master')."
+    },
+    "/users/{userId}/vault_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/VaultAccount" },
+      "description": "User-scoped end-to-end AES-256-GCM encrypted account and password vault entries."
     }
   }
 }

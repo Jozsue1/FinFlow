@@ -868,5 +868,124 @@ test("AguinaldoContribution rules enforce validation, bounds, and cross-user iso
   await assertSucceeds(contribRef.delete());
 });
 
+test("VaultMasterConfig and VaultAccount rules enforce zero-trust isolation and schema bounds", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const masterRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("vault_config")
+    .doc("master");
+
+  const validConfig = {
+    userId: ALICE_UID,
+    kdfSaltBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    kdfIterations: 210000,
+    verifierCiphertextBase64: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    verifierIvBase64: "CCCCCCCCCCCCCCCC",
+    wrappedVaultKeyBase64: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+    wrappedVaultKeyIvBase64: "EEEEEEEEEEEEEEEE",
+    schemaVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated read/write denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("vault_config").doc("master").set(validConfig)
+  );
+
+  // Non-'master' document ID rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("vault_config").doc("other").set(validConfig)
+  );
+
+  // Weak KDF iteration count (< 100000) rejected
+  await assertFails(
+    masterRef.set({ ...validConfig, kdfIterations: 1000 })
+  );
+
+  // Valid master config create succeeds
+  await assertSucceeds(masterRef.set(validConfig));
+
+  // Cross-user read/update/delete denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("vault_config").doc("master").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("vault_config").doc("master").delete()
+  );
+
+  // Owner can rotate master key (update wrapped DEK & salt) without mutating createdAt
+  await assertSucceeds(
+    masterRef.update({
+      kdfSaltBase64: "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ=",
+      wrappedVaultKeyBase64: "YYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Tampering with createdAt rejected
+  await assertFails(
+    masterRef.update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Encrypted VaultAccount tests
+  const accRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("vault_accounts")
+    .doc("acc_gmail_1");
+
+  const validAccount = {
+    userId: ALICE_UID,
+    encryptedPayloadBase64: "U2FsdGVkX19lbmNyeXB0ZWRfcGF5bG9hZF9kYXRhXzEyMzQ1Njc4OTA=",
+    ivBase64: "MTIzNDU2Nzg5MDEy",
+    aadVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Extra plaintext fields rejected (hasOnly enforcement)
+  await assertFails(
+    accRef.set({ ...validAccount, password: "plaintext_forbidden" })
+  );
+
+  // Valid encrypted account create succeeds
+  await assertSucceeds(accRef.set(validAccount));
+
+  // Owner list succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("vault_accounts").get()
+  );
+
+  // Cross-user read & list denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("vault_accounts").doc("acc_gmail_1").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("vault_accounts").get()
+  );
+
+  // Owner update with fresh ciphertext & IV succeeds
+  await assertSucceeds(
+    accRef.update({
+      encryptedPayloadBase64: "bmV3X2VuY3J5cHRlZF9wYXlsb2FkX2RhdGFfOTg3NjU0MzIxMA==",
+      ivBase64: "OTg3NjU0MzIxMDEy",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(accRef.delete());
+  await assertSucceeds(masterRef.delete());
+});
+
 
 

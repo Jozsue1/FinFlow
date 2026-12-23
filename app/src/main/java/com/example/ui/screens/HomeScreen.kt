@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -110,7 +111,8 @@ object HomeFavoritesStore {
         LedgerTab.VEHICLES,
         LedgerTab.AGUINALDOS,
         LedgerTab.PRODUCTION,
-        LedgerTab.POINTS_OF_SALE
+        LedgerTab.POINTS_OF_SALE,
+        LedgerTab.VAULT
     )
 
     fun loadFavorites(context: Context): List<String> {
@@ -146,6 +148,7 @@ fun getLedgerTabModernIcon(tab: LedgerTab): ImageVector {
         LedgerTab.EMPLOYEES -> Icons.Rounded.Badge
         LedgerTab.ASSISTANT -> Icons.Rounded.SmartToy
         LedgerTab.SETTINGS -> Icons.Rounded.Settings
+        LedgerTab.VAULT -> Icons.Rounded.VerifiedUser
     }
 }
 
@@ -166,6 +169,7 @@ fun getLedgerTabShortLabel(tab: LedgerTab): String {
         LedgerTab.EMPLOYEES -> "Empleados"
         LedgerTab.ASSISTANT -> "Asistente"
         LedgerTab.SETTINGS -> "Ajustes"
+        LedgerTab.VAULT -> "Bóveda"
     }
 }
 
@@ -186,6 +190,7 @@ fun getLedgerTabFullTitle(tab: LedgerTab): String {
         LedgerTab.EMPLOYEES -> "Empleados"
         LedgerTab.ASSISTANT -> "Asistente"
         LedgerTab.SETTINGS -> "Ajustes"
+        LedgerTab.VAULT -> "Bóveda Segura"
     }
 }
 
@@ -370,6 +375,14 @@ fun HomeScreen(
                 title = "Puntos de Venta",
                 metricText = "$activePosCount sucursales",
                 icon = getLedgerTabModernIcon(LedgerTab.POINTS_OF_SALE),
+                accentColor = emeraldTone
+            ),
+            HomeShortcutSpec(
+                tab = LedgerTab.VAULT,
+                defaultOrder = 10,
+                title = "Bóveda Segura",
+                metricText = "AES-256 • Privada",
+                icon = getLedgerTabModernIcon(LedgerTab.VAULT),
                 accentColor = emeraldTone
             )
         )
