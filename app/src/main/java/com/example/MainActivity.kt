@@ -239,7 +239,11 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
+import com.example.data.model.PosEmployeeAccess
+import com.example.data.repository.PosRouteSaleRepository
+import com.example.ui.screens.EmployeePosScreen
 import com.example.ui.screens.PosJosueScreen
+import com.example.ui.viewmodel.EmployeePosViewModel
 import com.example.ui.viewmodel.PosJosueViewModel
 
 enum class LedgerTab(val titleRes: Int) {
@@ -380,6 +384,36 @@ fun GorditasLedgerApp() {
     }
 
     val user = currentUser
+    var employeeAccess by remember(user?.uid, user?.email) { mutableStateOf<PosEmployeeAccess?>(null) }
+    var hasResolvedRole by remember(user?.uid, user?.email) { mutableStateOf(false) }
+
+    LaunchedEffect(user?.uid, user?.email) {
+        if (user == null) {
+            employeeAccess = null
+            hasResolvedRole = true
+            return@LaunchedEffect
+        }
+        val cleanEmail = PosEmployeeAccess.normalizeEmail(user.email)
+        if (!PosEmployeeAccess.isValidEmail(cleanEmail)) {
+            employeeAccess = null
+            hasResolvedRole = true
+            return@LaunchedEffect
+        }
+        val repo = PosRouteSaleRepository(context)
+        repo.observeMyEmployeeAccess(cleanEmail).collect { access ->
+            employeeAccess = access
+            hasResolvedRole = true
+        }
+    }
+
+    val activeEmployeeAccess = employeeAccess?.takeIf { access ->
+        user != null &&
+            access.isActive &&
+            access.ownerUserId.isNotBlank() &&
+            access.ownerUserId != user.uid &&
+            access.posKey.isNotBlank()
+    }
+
     if (user == null) {
         LoginScreen(
             onAuthSuccess = {
@@ -387,6 +421,55 @@ fun GorditasLedgerApp() {
                 isBiometricSessionUnlocked = true
                 isManuallyLocked = false
                 currentUser = Firebase.auth.currentUser
+            }
+        )
+    } else if (!hasResolvedRole) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = "Verificando acceso...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    } else if (activeEmployeeAccess != null) {
+        val employeePosViewModel: EmployeePosViewModel = viewModel(
+            key = "emp_pos_${user.uid}_${activeEmployeeAccess.ownerUserId}_${activeEmployeeAccess.posKey}",
+            factory = viewModelFactory {
+                initializer {
+                    val app = checkNotNull(this[APPLICATION_KEY]) {
+                        "APPLICATION_KEY missing from CreationExtras"
+                    }
+                    EmployeePosViewModel(
+                        appContext = app.applicationContext,
+                        employeeUid = user.uid,
+                        employeeEmail = user.email.orEmpty(),
+                        initialAccess = activeEmployeeAccess
+                    )
+                }
+            }
+        )
+        EmployeePosScreen(
+            viewModel = employeePosViewModel,
+            employeeUid = user.uid,
+            onSignOut = {
+                isBiometricSessionUnlocked = false
+                isManuallyLocked = false
+                signOutUser(
+                    context = context,
+                    onSignOutComplete = { currentUser = null },
+                    scope = scope
+                )
             }
         )
     } else if (!isBiometricSessionUnlocked || isManuallyLocked) {
@@ -411,6 +494,7 @@ fun GorditasLedgerApp() {
         AuthenticatedLedgerShell(
             currentUserId = user.uid,
             userDisplayName = user.displayName ?: user.email ?: "Cuenta",
+            userEmail = user.email.orEmpty(),
             onLockBiometricSession = {
                 isManuallyLocked = true
             },
@@ -465,6 +549,7 @@ private fun rememberNetworkOnlineStatus(context: Context): Boolean {
 fun AuthenticatedLedgerShell(
     currentUserId: String,
     userDisplayName: String,
+    userEmail: String = "",
     onLockBiometricSession: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
@@ -662,7 +747,7 @@ fun AuthenticatedLedgerShell(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                PosJosueViewModel(app.applicationContext, currentUserId)
+                PosJosueViewModel(app.applicationContext, currentUserId, userEmail)
             }
         }
     )
@@ -694,6 +779,15 @@ fun AuthenticatedLedgerShell(
 
     val activeData = (dashboardState as? UiState.Success)?.data ?: LedgerDashboardData()
     val configuredTaxiFare by AppOperationalPreferences.taxiFareFlow.collectAsStateWithLifecycle()
+
+    // Keep Employee POS access directory & live Admin Monitor synced across the entire Admin session
+    LaunchedEffect(productionPresets, activeData.pointsOfSale, employees) {
+        posJosueViewModel.syncProductionCatalogAndEmployees(
+            productionPresets = productionPresets,
+            pointsOfSale = activeData.pointsOfSale,
+            employees = employees
+        )
+    }
 
     val availableExpenseCategories = remember(activeData.categories, activeData.investmentProducts) {
         val defaults = listOf("Inversión", "Alimentos", "Transporte")
@@ -2575,7 +2669,8 @@ fun AuthenticatedLedgerShell(
                                 PosJosueScreen(
                                     viewModel = posJosueViewModel,
                                     productionPresets = productionPresets,
-                                    pointsOfSale = currentDashboardData.pointsOfSale
+                                    pointsOfSale = currentDashboardData.pointsOfSale,
+                                    employees = employees
                                 )
                             }
                             LedgerTab.SETTINGS -> {}

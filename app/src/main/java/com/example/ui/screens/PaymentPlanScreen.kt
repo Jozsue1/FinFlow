@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.unit.IntOffset
@@ -207,7 +208,6 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.WarningAmber
 import com.example.ui.components.OverdueAlertQuickStrip
 import com.example.ui.components.OverdueHighlightPalette
-import com.example.ui.components.OverduePalettePickerDialog
 import com.example.ui.components.PaymentProgressRing
 import com.example.ui.components.rememberOverduePaletteTokens
 import com.example.ui.components.KeyboardDismissOnBackHandler
@@ -417,20 +417,8 @@ fun PaymentPlanScreen(
 
     val showTrafficLightChart by PaymentPlanPreferences.showTrafficLightChartFlow.collectAsStateWithLifecycle()
     val dailyReserveScope by PaymentPlanPreferences.dailyReserveScopeFlow.collectAsStateWithLifecycle()
-    val overduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
-    var showOverduePalettePicker by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(context) {
         PaymentPlanPreferences.ensureLoaded(context)
-    }
-
-    if (showOverduePalettePicker) {
-        OverduePalettePickerDialog(
-            selectedPalette = overduePalette,
-            onSelectPalette = { picked ->
-                PaymentPlanPreferences.setOverduePalette(context, picked)
-            },
-            onDismiss = { showOverduePalettePicker = false }
-        )
     }
 
     var pinnedPlanIds by remember {
@@ -984,20 +972,14 @@ fun PaymentPlanScreen(
                                 todayContributions = todayContributions,
                                 payTodayTotal = payTodayTotal,
                                 paymentsDueToday = paymentsDueToday,
-                                overdueCount = overdueCount,
-                                readyToPayCount = readyToPayCount,
                                 activePlansCount = activeUnpaidTotalCount,
-                                overduePalette = overduePalette,
-                                onOpenPalettePicker = { showOverduePalettePicker = true },
                                 onSelectPlan = onSelectPlan
                             )
 
                             if (overdueCount > 0) {
                                 OverdueAlertQuickStrip(
                                     overdueCount = overdueCount,
-                                    overdueTotalAmountText = "$${formatAmount(overdueTotalAmount)}",
-                                    palette = overduePalette,
-                                    onOpenPalettePicker = { showOverduePalettePicker = true }
+                                    overdueTotalAmountText = "$${formatAmount(overdueTotalAmount)}"
                                 )
                             }
                         }
@@ -1167,21 +1149,6 @@ fun PaymentPlanScreen(
                                     imageVector = Icons.Default.ShowChart,
                                     contentDescription = if (showMonthlyChart) "Ocultar gráfica" else "Mostrar gráfica",
                                     modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            FilledTonalIconButton(
-                                onClick = { showOverduePalettePicker = true },
-                                modifier = Modifier.testTag("open_overdue_palette_picker_button"),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = rememberOverduePaletteTokens(overduePalette).badgeBg,
-                                    contentColor = rememberOverduePaletteTokens(overduePalette).accent
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Palette,
-                                    contentDescription = "Elegir color para pagos vencidos",
-                                    modifier = Modifier.size(19.dp)
                                 )
                             }
 
@@ -2335,15 +2302,10 @@ private fun DailyPaymentPlanSummaryCard(
     todayContributions: List<TodayContributionEntry>,
     payTodayTotal: Double,
     paymentsDueToday: List<DueTodayPaymentEntry>,
-    overdueCount: Int = 0,
-    readyToPayCount: Int = 0,
     activePlansCount: Int = 0,
-    overduePalette: OverdueHighlightPalette = OverdueHighlightPalette.CRIMSON_PULSE,
-    onOpenPalettePicker: () -> Unit = {},
     onSelectPlan: (PaymentPlanUiModel) -> Unit
 ) {
     val themePreset = LocalFinFlowThemePreset.current
-    val overdueTokens = rememberOverduePaletteTokens(overduePalette)
     val heroGradient = Brush.linearGradient(
         colors = themePreset.incomeHeroGradient
     )
@@ -2456,88 +2418,6 @@ private fun DailyPaymentPlanSummaryCard(
                     size = 76.dp,
                     strokeWidth = 7.dp
                 )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Crisp overview KPI pills row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = activePlansCount.toString(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "Activos",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF10B981).copy(alpha = 0.22f),
-                    border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.45f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = readyToPayCount.toString(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFFA7F3D0)
-                        )
-                        Text(
-                            text = "Listos",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.84f)
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenPalettePicker,
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (overdueCount > 0) overdueTokens.accent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.16f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (overdueCount > 0) overdueTokens.accentSecondary.copy(alpha = 0.70f) else Color.White.copy(alpha = 0.14f)
-                    ),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = overdueCount.toString(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (overdueCount > 0) Color.White else Color.White.copy(alpha = 0.72f)
-                        )
-                        Text(
-                            text = "Vencidos",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.88f)
-                        )
-                    }
-                }
             }
 
             AnimatedVisibility(
@@ -3000,8 +2880,7 @@ fun PaymentPlanAccountCard(
         }
     }
 
-    val overduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
-    val overdueTokens = rememberOverduePaletteTokens(overduePalette)
+    val overdueTokens = rememberOverduePaletteTokens(OverdueHighlightPalette.CRIMSON_PULSE)
 
     val cardContainerColor = when {
         isSelectedForBatch -> if (isDarkThemeActive) Color(0xFF132A23) else Color(0xFFECFDF5)
@@ -4905,19 +4784,7 @@ fun PaymentPlanDetailScreen(
 
             // Main Redesigned Executive Hero Account Overview Card
             item(key = "detail_overview_card") {
-                val detailContext = LocalContext.current
-                val detailOverduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
-                val detailOverdueTokens = rememberOverduePaletteTokens(detailOverduePalette)
-                var showDetailPalettePicker by remember { mutableStateOf(false) }
-                if (showDetailPalettePicker) {
-                    OverduePalettePickerDialog(
-                        selectedPalette = detailOverduePalette,
-                        onSelectPalette = { picked ->
-                            PaymentPlanPreferences.setOverduePalette(detailContext, picked)
-                        },
-                        onDismiss = { showDetailPalettePicker = false }
-                    )
-                }
+                val detailOverdueTokens = rememberOverduePaletteTokens(OverdueHighlightPalette.CRIMSON_PULSE)
 
                 val themePreset = LocalFinFlowThemePreset.current
                 val heroBrush = when {
@@ -5073,11 +4940,9 @@ fun PaymentPlanDetailScreen(
                                 }
                                 isDetailOverdue -> {
                                     Surface(
-                                        onClick = { showDetailPalettePicker = true },
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color.White.copy(alpha = 0.16f),
-                                        border = BorderStroke(1.dp, detailOverdueTokens.accentSecondary.copy(alpha = 0.7f)),
-                                        modifier = Modifier.testTag("detail_overdue_palette_btn")
+                                        color = Color.White.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, detailOverdueTokens.accentSecondary.copy(alpha = 0.75f))
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -5085,15 +4950,15 @@ fun PaymentPlanDetailScreen(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Palette,
-                                                contentDescription = "Cambiar estilo vencido",
+                                                imageVector = Icons.Rounded.Warning,
+                                                contentDescription = "Pago vencido",
                                                 tint = Color.White,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Text(
-                                                text = "Estilo",
+                                                text = "Vencido",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
+                                                fontWeight = FontWeight.ExtraBold,
                                                 color = Color.White
                                             )
                                         }
@@ -6142,8 +6007,7 @@ private fun LongPressMarkAsPaidButton(
         label = "armedTransition"
     )
 
-    val overduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
-    val overdueTokens = rememberOverduePaletteTokens(overduePalette)
+    val overdueTokens = rememberOverduePaletteTokens(OverdueHighlightPalette.CRIMSON_PULSE)
 
     // Overdue ("Liquidar ahora") dynamically reflects the user-selected OverdueHighlightPalette;
     // regular completed plans use emerald green.

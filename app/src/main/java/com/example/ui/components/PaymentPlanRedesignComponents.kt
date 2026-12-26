@@ -352,259 +352,84 @@ fun PaymentProgressRing(
 }
 
 /**
- * Interactive overdue highlight alert strip shown in Overview when overdue payments exist,
- * giving 1-tap access to customize the overdue highlight color palette.
+ * Permanent Carmesí Vivo overdue alert strip shown in Overview when overdue payments exist.
  */
 @Composable
 fun OverdueAlertQuickStrip(
     overdueCount: Int,
     overdueTotalAmountText: String,
-    palette: OverdueHighlightPalette,
-    onOpenPalettePicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (overdueCount <= 0) return
-    val tokens = rememberOverduePaletteTokens(palette)
+    val tokens = rememberOverduePaletteTokens(OverdueHighlightPalette.CRIMSON_PULSE)
     Surface(
-        onClick = onOpenPalettePicker,
         shape = RoundedCornerShape(16.dp),
         color = Color.Transparent,
         border = BorderStroke(1.2.dp, tokens.cardBorder),
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(
                 Brush.horizontalGradient(
                     colors = listOf(tokens.cardBgStart, tokens.cardBgEnd)
                 )
             )
-            .testTag("overdue_alert_palette_strip")
+            .testTag("overdue_alert_strip")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Surface(
+                shape = CircleShape,
+                color = tokens.badgeBg,
+                modifier = Modifier.size(34.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = tokens.badgeBg,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
-                            contentDescription = "Pagos vencidos",
-                            tint = tokens.accent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        text = "$overdueCount ${if (overdueCount == 1) "pago vencido" else "pagos vencidos"}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = tokens.accent
-                    )
-                    Text(
-                        text = "Saldo vencido: $overdueTotalAmountText",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = "Pagos vencidos",
+                        tint = tokens.accent,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = "$overdueCount ${if (overdueCount == 1) "pago vencido" else "pagos vencidos"}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = tokens.accent
+                )
+                Text(
+                    text = "Saldo vencido: $overdueTotalAmountText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = tokens.badgeBg,
                 border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.45f))
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Palette,
-                        contentDescription = "Cambiar color de vencidos",
-                        tint = tokens.badgeText,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Estilo",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.badgeText
-                    )
-                }
+                Text(
+                    text = "VENCIDO",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = tokens.badgeText,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
         }
     }
 }
 
-/**
- * Modal dialog presenting 5 distinct, high-craft overdue highlight themes with live mini-card previews.
- */
-@Composable
-fun OverduePalettePickerDialog(
-    selectedPalette: OverdueHighlightPalette,
-    onSelectPalette: (OverdueHighlightPalette) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val isDark = isDarkThemeActive
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.Palette,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = {
-            Text(
-                text = "Estilo para pagos vencidos",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Elige cómo deseas resaltar las tarjetas y alertas de pagos vencidos:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OverdueHighlightPalette.entries.forEach { option ->
-                    val tokens = resolveOverduePaletteTokens(option, isDark)
-                    val isSelected = option == selectedPalette
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) tokens.accent else tokens.cardBorder
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(tokens.cardBgStart, tokens.cardBgEnd)
-                                )
-                            )
-                            .clickable {
-                                onSelectPalette(option)
-                                onDismiss()
-                            }
-                            .testTag("overdue_palette_option_${option.storageKey}")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 64.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Left vertical accent stripe preview
-                            Box(
-                                modifier = Modifier
-                                    .width(6.dp)
-                                    .height(64.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(tokens.accent, tokens.accentSecondary)
-                                        )
-                                    )
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(CircleShape)
-                                                .background(tokens.accent)
-                                        )
-                                        Text(
-                                            text = option.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Text(
-                                        text = option.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(
-                                    horizontalAlignment = Alignment.End,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = tokens.badgeBg,
-                                        border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.45f))
-                                    ) {
-                                        Text(
-                                            text = "VENCIDO",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = tokens.badgeText,
-                                            fontSize = 10.sp,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "Seleccionado",
-                                            tint = tokens.accent,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Listo", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
-}

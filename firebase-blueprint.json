@@ -770,7 +770,7 @@
     },
     "PosRouteSale": {
       "title": "PosRouteSale",
-      "description": "Fast street Point of Sale transaction for Josué capturing gordita quantity, total amount, and real-time GPS lat/lng coordinates for adaptive sales route optimization.",
+      "description": "Fast Point of Sale transaction for Josué (with GPS coordinates) or registered employee points of sale (without GPS) synced in real time to the Admin Monitor dashboard.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -785,6 +785,9 @@
         "accuracyMeters": { "type": "number" },
         "hasGpsFix": { "type": "boolean" },
         "soldAtMillis": { "type": "integer" },
+        "recordedByUid": { "type": "string" },
+        "recordedByEmail": { "type": "string" },
+        "recordedByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -792,6 +795,30 @@
         "userId", "posKey", "posName", "dateKey", "quantity", "unitPrice",
         "totalAmount", "latitude", "longitude", "accuracyMeters", "hasGpsFix",
         "soldAtMillis", "createdAt", "updatedAt"
+      ]
+    },
+    "PosEmployeeAccess": {
+      "title": "PosEmployeeAccess",
+      "description": "Admin-managed access record mapping a registered employee's lowercase Google email to their assigned Point of Sale, unit price, and daily production quota without exposing Admin private collections.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "employeeEmail": { "type": "string" },
+        "posKey": { "type": "string" },
+        "posName": { "type": "string" },
+        "unitPrice": { "type": "number" },
+        "assignedDailyPieces": { "type": "integer" },
+        "assignedDateKey": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUserId", "employeeId", "employeeName", "employeeEmail",
+        "posKey", "posName", "unitPrice", "assignedDailyPieces",
+        "assignedDateKey", "isActive", "createdAt", "updatedAt"
       ]
     }
   },
@@ -856,7 +883,7 @@
     },
     "/users/{userId}/employees/{employeeId}": {
       "schema": { "$ref": "#/entities/EmployeeRecord" },
-      "description": "User-scoped employee administration records with salary and attendance."
+      "description": "User-scoped employee administration records with salary, email access, and attendance."
     },
     "/users/{userId}/payroll_records/{payrollId}": {
       "schema": { "$ref": "#/entities/PayrollRecord" },
@@ -888,7 +915,11 @@
     },
     "/users/{userId}/pos_route_sales/{saleId}": {
       "schema": { "$ref": "#/entities/PosRouteSale" },
-      "description": "User-scoped Josué POS quick sales with GPS coordinates for live hotspot clustering and optimal route generation."
+      "description": "Point of Sale quick sales for Josué (with GPS) and registered employee POS terminals (without GPS), synced live to Admin Monitor."
+    },
+    "/pos_employee_access/{emailId}": {
+      "schema": { "$ref": "#/entities/PosEmployeeAccess" },
+      "description": "Employee email-to-POS access directory managed by the Admin and readable individually by the matching signed-in employee."
     }
   }
 }

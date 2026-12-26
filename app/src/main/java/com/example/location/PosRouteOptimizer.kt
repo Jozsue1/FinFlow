@@ -5,20 +5,25 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.example.data.model.DailyRouteHistoryEntry
 import com.example.data.model.GpsCoordinateFix
 import com.example.data.model.OptimizedRoutePlan
 import com.example.data.model.PosRouteSale
 import com.example.data.model.RouteHotspot
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.atan2
@@ -53,6 +58,66 @@ object PosRouteOptimizer {
     fun isLocationEnabled(context: Context): Boolean {
         val lm = context.getSystemService(LocationManager::class.java) ?: return false
         return LocationManagerCompat.isLocationEnabled(lm)
+    }
+
+    /**
+     * Starts continuous foreground GPS + Network location updates while POS Josué is active.
+     * Returns an idempotent stop/cleanup lambda. Uses only foreground location permissions.
+     */
+    @SuppressLint("MissingPermission")
+    fun startContinuousLocationUpdates(
+        context: Context,
+        minTimeMs: Long = 5_000L,
+        minDistanceMeters: Float = 8f,
+        onLocationFix: (GpsCoordinateFix) -> Unit
+    ): () -> Unit {
+        if (!hasLocationPermission(context)) return {}
+        val lm = context.getSystemService(LocationManager::class.java) ?: return {}
+
+        // Emit freshest cached fix immediately if present
+        getBestLastKnownFix(context)?.let(onLocationFix)
+
+        val listener = LocationListener { location ->
+            if (!(location.latitude == 0.0 && location.longitude == 0.0)) {
+                onLocationFix(location.toCoordinateFix())
+            }
+        }
+
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
+            ) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+            if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+        }
+
+        var registered = false
+        for (provider in providers) {
+            runCatching {
+                lm.requestLocationUpdates(
+                    provider,
+                    minTimeMs,
+                    minDistanceMeters,
+                    listener,
+                    Looper.getMainLooper()
+                )
+                registered = true
+            }.onFailure { err ->
+                Log.w(TAG, "Unable to start continuous location updates on $provider: ${err.message}")
+            }
+        }
+
+        return {
+            if (registered) {
+                runCatching { lm.removeUpdates(listener) }
+            }
+        }
     }
 
     /**
@@ -458,6 +523,117 @@ object PosRouteOptimizer {
                 String.format(Locale.US, "%.6f,%.6f", stop.latitude, stop.longitude)
             }
             builder.appendQueryParameter("waypoints", waypointsParam)
+        }
+        return builder.build()
+    }
+
+    /**
+     * Groups all sales for a POS by dateKey (descending) and computes the exact chronological
+     * GPS path followed each day, distance traveled, time window, and totals.
+     */
+    fun buildDailyRouteHistory(
+        allSales: List<PosRouteSale>,
+        todayKey: String = PosRouteSale.todayDateKey()
+    ): List<DailyRouteHistoryEntry> {
+        if (allSales.isEmpty()) return emptyList()
+        val parseKey = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val displayFmt = SimpleDateFormat("EEE d MMM", Locale("es", "MX"))
+        val timeFmt = SimpleDateFormat("hh:mm a", Locale("es", "MX"))
+
+        return allSales
+            .groupBy { it.dateKey.ifBlank { PosRouteSale.todayDateKey(it.soldAtMillis) } }
+            .entries
+            .sortedByDescending { it.key }
+            .map { (dateKey, daySales) ->
+                val sortedDesc = daySales.sortedByDescending { it.soldAtMillis }
+                val sortedChrono = daySales.sortedBy { it.soldAtMillis }
+                val gpsSales = sortedChrono.filter {
+                    it.hasGpsFix && !(it.latitude == 0.0 && it.longitude == 0.0) &&
+                        it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0
+                }
+                var distMeters = 0.0
+                for (i in 0 until gpsSales.lastIndex) {
+                    distMeters += haversineMeters(
+                        gpsSales[i].latitude,
+                        gpsSales[i].longitude,
+                        gpsSales[i + 1].latitude,
+                        gpsSales[i + 1].longitude
+                    )
+                }
+
+                val parsedDate = runCatching { parseKey.parse(dateKey) }.getOrNull()
+                val rawLabel = if (parsedDate != null) {
+                    displayFmt.format(parsedDate)
+                        .replace(".", "")
+                        .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale("es", "MX")) else it.toString() }
+                } else {
+                    dateKey
+                }
+                val isToday = dateKey == todayKey
+                val displayDate = if (isToday) "Hoy • $rawLabel" else rawLabel
+
+                val firstMs = sortedChrono.firstOrNull { it.soldAtMillis > 0L }?.soldAtMillis ?: 0L
+                val lastMs = sortedChrono.lastOrNull { it.soldAtMillis > 0L }?.soldAtMillis ?: 0L
+                val windowLabel = when {
+                    firstMs > 0L && lastMs > firstMs ->
+                        "${timeFmt.format(Date(firstMs))} – ${timeFmt.format(Date(lastMs))}"
+                    firstMs > 0L -> timeFmt.format(Date(firstMs))
+                    else -> ""
+                }
+
+                DailyRouteHistoryEntry(
+                    dateKey = dateKey,
+                    displayDate = displayDate,
+                    isToday = isToday,
+                    totalPieces = daySales.sumOf { it.quantity },
+                    totalRevenue = daySales.sumOf { it.totalAmount },
+                    salesCount = daySales.size,
+                    allDaySales = sortedDesc,
+                    chronologicalGpsSales = gpsSales,
+                    totalDistanceMeters = distMeters,
+                    timeWindowLabel = windowLabel
+                )
+            }
+    }
+
+    /**
+     * Builds a Google Maps multi-stop URI reproducing the chronological route followed on a saved day.
+     */
+    fun buildGoogleMapsDayRouteUri(chronologicalGpsSales: List<PosRouteSale>): Uri? {
+        val valid = chronologicalGpsSales.filter {
+            it.hasGpsFix && !(it.latitude == 0.0 && it.longitude == 0.0)
+        }
+        if (valid.isEmpty()) return null
+        // Sample down to at most 10 waypoints if a day had many stops
+        val sampled = if (valid.size <= 10) {
+            valid
+        } else {
+            val step = (valid.size - 1).toDouble() / 9.0
+            (0..9).map { idx -> valid[(idx * step).toInt().coerceIn(0, valid.lastIndex)] }.distinctBy { it.id }
+        }
+        val origin = sampled.first()
+        val destination = sampled.last()
+        val builder = Uri.parse("https://www.google.com/maps/dir/").buildUpon()
+            .appendQueryParameter("api", "1")
+            .appendQueryParameter("travelmode", "driving")
+            .appendQueryParameter(
+                "destination",
+                String.format(Locale.US, "%.6f,%.6f", destination.latitude, destination.longitude)
+            )
+        if (sampled.size >= 2) {
+            builder.appendQueryParameter(
+                "origin",
+                String.format(Locale.US, "%.6f,%.6f", origin.latitude, origin.longitude)
+            )
+        }
+        val intermediates = if (sampled.size > 2) sampled.subList(1, sampled.lastIndex) else emptyList()
+        if (intermediates.isNotEmpty()) {
+            builder.appendQueryParameter(
+                "waypoints",
+                intermediates.joinToString("|") { s ->
+                    String.format(Locale.US, "%.6f,%.6f", s.latitude, s.longitude)
+                }
+            )
         }
         return builder.build()
     }

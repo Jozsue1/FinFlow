@@ -1915,6 +1915,106 @@ data class ProductionPreset(
                 distributionJson = "Rajas:5|Chile:4|Frijoles:5|Queso:4|Requesón:2|Mixtas:4|Prensado:14|Pella:4|Choriso:2|Choriqueso:4|Chorichile:0"
             ).normalized()
         )
+
+        /**
+         * Canonical daily production breakdown for a single Point of Sale, matching ProductionScreen 1:1.
+         */
+        data class PointDailyProduction(
+            val canonicalPosKey: String,
+            val totalPieces: Long,
+            val batchPieces: List<Pair<Int, Long>>
+        ) {
+            val breakdownLabel: String
+                get() = batchPieces.joinToString(" + ") { (batch, qty) -> "H$batch: $qty" }
+        }
+
+        private fun normalizeComidaKey(raw: String): String =
+            java.text.Normalizer.normalize(raw.trim().lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+
+        /**
+         * Resolves active daily production assigned per Point of Sale using the exact same rules
+         * as ProductionScreen (prioritizing ACTIVE_BOARD_CONFIG_ID, deduplicating presets,
+         * excluding hiddenComidas, and reading batches H1..H6).
+         */
+        fun computeDailyProductionByPoint(
+            productionPresets: List<ProductionPreset>,
+            cachedBoardJson: String? = null
+        ): Map<String, PointDailyProduction> {
+            val boardConfig = productionPresets.firstOrNull { it.id == ACTIVE_BOARD_CONFIG_ID }
+                ?: productionPresets.filter { isBoardConfigPreset(it) }
+                    .maxByOrNull { it.updatedAt?.seconds ?: 0L }
+            val effectiveJson = boardConfig?.distributionJson?.takeIf { it.isNotBlank() }
+                ?: cachedBoardJson?.takeIf { it.isNotBlank() }
+
+            val realFoodPresets = productionPresets
+                .filterNot { isBoardConfigPreset(it) }
+                .map { it.normalized() }
+            val deduplicatedPresets = realFoodPresets.distinctBy { preset ->
+                "${canonicalPosKey(preset.pointOfSale)}_${preset.presentation.trim().uppercase(Locale.ROOT)}"
+            }
+            val presetById = deduplicatedPresets.associateBy { it.id }
+
+            val hiddenKeys = if (!effectiveJson.isNullOrBlank()) {
+                decodeBoardHiddenComidas(effectiveJson).map { normalizeComidaKey(it) }.toSet()
+            } else {
+                emptySet()
+            }
+
+            fun visiblePiecesOf(preset: ProductionPreset): Long {
+                val dist = preset.distribution
+                if (dist.isEmpty()) return preset.totalPieces.coerceAtLeast(0L)
+                return dist.entries
+                    .filter { (comida, _) -> normalizeComidaKey(comida) !in hiddenKeys }
+                    .sumOf { it.value.coerceAtLeast(0L) }
+            }
+
+            val batchesByPos = linkedMapOf<String, MutableList<Pair<Int, Long>>>()
+
+            if (!effectiveJson.isNullOrBlank()) {
+                val decodedBatches = decodeBoardBatchSelections(effectiveJson, deduplicatedPresets).orEmpty()
+                for (batchNum in 1..6) {
+                    val batchMap = decodedBatches[batchNum].orEmpty()
+                    batchMap.forEach { (rawKey, presetId) ->
+                        val cKey = canonicalPosKey(rawKey)
+                        val preset = presetById[presetId]
+                            ?: realFoodPresets.firstOrNull { it.id == presetId }
+                        if (cKey.isNotBlank() && preset != null) {
+                            val pieces = visiblePiecesOf(preset)
+                            if (pieces > 0L) {
+                                batchesByPos.getOrPut(cKey) { mutableListOf() }.add(batchNum to pieces)
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Default initial board layout matching ProductionScreen when no board config has been saved yet
+                listOf("COLONIA" to (1 to "64"), "JACO" to (2 to "48"), "JOSUE" to (2 to "64")).forEach { (cKey, batchPres) ->
+                    val (batchNum, preferredPres) = batchPres
+                    val preset = deduplicatedPresets.firstOrNull {
+                        canonicalPosKey(it.pointOfSale) == cKey && it.presentation == preferredPres
+                    } ?: deduplicatedPresets.firstOrNull {
+                        canonicalPosKey(it.pointOfSale) == cKey
+                    }
+                    if (preset != null) {
+                        val pieces = visiblePiecesOf(preset)
+                        if (pieces > 0L) {
+                            batchesByPos.getOrPut(cKey) { mutableListOf() }.add(batchNum to pieces)
+                        }
+                    }
+                }
+            }
+
+            return batchesByPos.mapValues { (cKey, list) ->
+                PointDailyProduction(
+                    canonicalPosKey = cKey,
+                    totalPieces = list.sumOf { it.second },
+                    batchPieces = list.sortedBy { it.first }
+                )
+            }
+        }
     }
 }
 
@@ -1971,6 +2071,7 @@ data class EmployeeRecord(
     val notes: String = parseStringMeta(attendanceJson, "__NOTES"),
     val hireDateMillis: Long = parseLongMeta(attendanceJson, "__HIRE"),
     val whatsappPhone: String = parseStringMeta(attendanceJson, "__WA").ifBlank { phone },
+    val email: String = parseStringMeta(attendanceJson, "__EMAIL").trim().lowercase(Locale.ROOT),
     val activePeriods: List<EmployeeActivePeriod> = parseActivePeriods(attendanceJson),
     val hasActivePeriodHistory: Boolean = parseBooleanMeta(attendanceJson, "__ACTP_TRACKED", false) ||
         activePeriods.isNotEmpty(),
@@ -1981,6 +2082,12 @@ data class EmployeeRecord(
      * Returns the employee's preferred WhatsApp number, falling back to [phone] for legacy records.
      */
     fun resolvedWhatsAppPhone(): String = whatsappPhone.trim().ifBlank { phone.trim() }
+
+    /**
+     * Returns the employee's normalized lowercase Google email used for POS employee login.
+     */
+    fun resolvedEmail(): String =
+        email.trim().ifBlank { parseStringMeta(attendanceJson, "__EMAIL").trim() }.lowercase(Locale.ROOT)
     /**
      * Returns true if this employee was marked active during the specified (year, weekOfYear).
      * Uses tracked activePeriods when available so reactivating an employee never backfills
@@ -2162,6 +2269,9 @@ data class EmployeeRecord(
         val resolvedWa = whatsappPhone.trim().ifBlank {
             parseStringMeta(attendanceJson, "__WA").trim().ifBlank { phone.trim() }
         }
+        val resolvedEmail = email.trim().ifBlank {
+            parseStringMeta(attendanceJson, "__EMAIL").trim()
+        }.lowercase(Locale.ROOT)
         val resolvedPhone = phone.trim().ifBlank { resolvedWa }
         val resolvedActivePeriods = if (activePeriods.isNotEmpty() || hasActivePeriodHistory) {
             activePeriods
@@ -2182,11 +2292,13 @@ data class EmployeeRecord(
             isActive = isActive,
             activePeriods = resolvedActivePeriods,
             hasActivePeriodHistory = resolvedHasHistory,
-            whatsappPhone = resolvedWa
+            whatsappPhone = resolvedWa,
+            email = resolvedEmail
         )
         return copy(
             phone = resolvedPhone,
             whatsappPhone = resolvedWa,
+            email = resolvedEmail,
             assignedPosName = resolvedPos,
             assignedPointOfSale = resolvedPos,
             attendance = resolvedAtt,
@@ -2210,6 +2322,9 @@ data class EmployeeRecord(
         val resolvedWa = whatsappPhone.trim().ifBlank {
             parseStringMeta(attendanceJson, "__WA").trim().ifBlank { phone.trim() }
         }.take(40)
+        val resolvedEmail = email.trim().ifBlank {
+            parseStringMeta(attendanceJson, "__EMAIL").trim()
+        }.lowercase(Locale.ROOT).take(128)
         val resolvedPhone = phone.trim().ifBlank { resolvedWa }.take(40)
         val resolvedActivePeriods = if (activePeriods.isNotEmpty() || hasActivePeriodHistory) {
             activePeriods
@@ -2230,7 +2345,8 @@ data class EmployeeRecord(
             isActive = isActive,
             activePeriods = resolvedActivePeriods,
             hasActivePeriodHistory = resolvedHasHistory,
-            whatsappPhone = resolvedWa
+            whatsappPhone = resolvedWa,
+            email = resolvedEmail
         )
         val resolvedFreq = if (paymentFrequency in listOf("WEEKLY", "BIWEEKLY", "DAILY")) paymentFrequency else "WEEKLY"
         return mapOf(
@@ -2257,6 +2373,9 @@ data class EmployeeRecord(
         val resolvedWa = whatsappPhone.trim().ifBlank {
             parseStringMeta(attendanceJson, "__WA").trim().ifBlank { phone.trim() }
         }.take(40)
+        val resolvedEmail = email.trim().ifBlank {
+            parseStringMeta(attendanceJson, "__EMAIL").trim()
+        }.lowercase(Locale.ROOT).take(128)
         val resolvedPhone = phone.trim().ifBlank { resolvedWa }.take(40)
         val resolvedActivePeriods = if (activePeriods.isNotEmpty() || hasActivePeriodHistory) {
             activePeriods
@@ -2277,7 +2396,8 @@ data class EmployeeRecord(
             isActive = isActive,
             activePeriods = resolvedActivePeriods,
             hasActivePeriodHistory = resolvedHasHistory,
-            whatsappPhone = resolvedWa
+            whatsappPhone = resolvedWa,
+            email = resolvedEmail
         )
         val resolvedFreq = if (paymentFrequency in listOf("WEEKLY", "BIWEEKLY", "DAILY")) paymentFrequency else "WEEKLY"
         return mapOf(
@@ -2569,7 +2689,8 @@ data class EmployeeRecord(
             isActive: Boolean = true,
             activePeriods: List<EmployeeActivePeriod> = emptyList(),
             hasActivePeriodHistory: Boolean = activePeriods.isNotEmpty(),
-            whatsappPhone: String = ""
+            whatsappPhone: String = "",
+            email: String = ""
         ): String {
             val parts = mutableListOf<String>()
             parts.add("__ACTIVE:${if (isActive) 1 else 0}")
@@ -2613,6 +2734,8 @@ data class EmployeeRecord(
             if (hireDateMillis > 0L) parts.add("__HIRE:$hireDateMillis")
             val cleanWa = whatsappPhone.replace("|", "").replace(":", "").trim().take(40)
             if (cleanWa.isNotBlank()) parts.add("__WA:$cleanWa")
+            val cleanEmail = email.replace("|", "").replace(":", "").trim().lowercase(Locale.ROOT).take(128)
+            if (cleanEmail.isNotBlank()) parts.add("__EMAIL:$cleanEmail")
             return parts.joinToString("|").take(4000)
         }
     }

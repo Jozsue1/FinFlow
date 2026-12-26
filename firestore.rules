@@ -23,6 +23,34 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 128 &&
+             id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() >= 5 &&
+             request.auth.token.email_verified == true;
+    }
+
+    function employeeAccessPath() {
+      return /databases/$(database)/documents/pos_employee_access/$(request.auth.token.email.lower());
+    }
+
+    function isActiveEmployeeForOwner(ownerUid) {
+      return hasVerifiedEmail() &&
+             exists(employeeAccessPath()) &&
+             get(employeeAccessPath()).data.ownerUserId == ownerUid &&
+             get(employeeAccessPath()).data.isActive == true;
+    }
+
+    function isActiveEmployeeForPos(ownerUid, posKey) {
+      return isActiveEmployeeForOwner(ownerUid) &&
+             get(employeeAccessPath()).data.posKey == posKey;
+    }
+
     function isNumber(val) {
       return val is int || val is float;
     }
@@ -312,7 +340,7 @@ service cloud.firestore {
     }
 
     function isValidPosRouteSale(data, userId) {
-      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+      return data.userId is string && data.userId == userId &&
              data.posKey is string && data.posKey.size() >= 1 && data.posKey.size() <= 32 &&
              data.posName is string && data.posName.size() >= 1 && data.posName.size() <= 80 &&
              data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
@@ -324,6 +352,24 @@ service cloud.firestore {
              isNumber(data.accuracyMeters) && data.accuracyMeters >= 0 && data.accuracyMeters <= 50000 &&
              data.hasGpsFix is bool &&
              isNumber(data.soldAtMillis) && data.soldAtMillis > 0 &&
+             (!('recordedByUid' in data) || (data.recordedByUid is string && data.recordedByUid.size() <= 128)) &&
+             (!('recordedByEmail' in data) || (data.recordedByEmail is string && data.recordedByEmail.size() <= 128)) &&
+             (!('recordedByName' in data) || (data.recordedByName is string && data.recordedByName.size() <= 120)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPosEmployeeAccess(data, emailId) {
+      return data.ownerUserId is string && data.ownerUserId == request.auth.uid && isValidId(data.ownerUserId) &&
+             data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128 &&
+             data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120 &&
+             data.employeeEmail is string && data.employeeEmail == emailId && isValidEmailDocId(data.employeeEmail) &&
+             data.posKey is string && data.posKey.size() >= 1 && data.posKey.size() <= 32 &&
+             data.posName is string && data.posName.size() >= 1 && data.posName.size() <= 80 &&
+             isNumber(data.unitPrice) && data.unitPrice > 0 && data.unitPrice <= 10000 &&
+             isNumber(data.assignedDailyPieces) && data.assignedDailyPieces >= 0 && data.assignedDailyPieces <= 10000 &&
+             data.assignedDateKey is string && data.assignedDateKey.size() >= 8 && data.assignedDateKey.size() <= 16 &&
+             data.isActive is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -1005,15 +1051,20 @@ service cloud.firestore {
                          request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
       }
 
-      // 19. POS Josué Quick Sales with GPS Coordinates for Adaptive Route Optimization
+      // 19. POS Quick Sales (Josué GPS + Registered Employee POS Sales synced live to Admin Monitor)
       match /pos_route_sales/{saleId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
-                      request.auth.uid == userId;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (
+                      request.auth.uid == userId ||
+                      (resource != null && isActiveEmployeeForPos(userId, existing().posKey))
+                    );
 
-        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && (
+                       request.auth.uid == userId ||
+                       (isActiveEmployeeForOwner(userId) &&
+                        resource.data.posKey == get(employeeAccessPath()).data.posKey)
+                     );
 
         allow create: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
-                         request.auth.uid == userId &&
                          incoming().keys().hasAll([
                            'userId', 'posKey', 'posName', 'dateKey', 'quantity',
                            'unitPrice', 'totalAmount', 'latitude', 'longitude',
@@ -1024,9 +1075,20 @@ service cloud.firestore {
                            'userId', 'posKey', 'posName', 'dateKey', 'quantity',
                            'unitPrice', 'totalAmount', 'latitude', 'longitude',
                            'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
+                           'recordedByUid', 'recordedByEmail', 'recordedByName',
                            'createdAt', 'updatedAt'
                          ]) &&
-                         isValidPosRouteSale(incoming(), userId);
+                         isValidPosRouteSale(incoming(), userId) && (
+                           request.auth.uid == userId ||
+                           (isActiveEmployeeForPos(userId, incoming().posKey) &&
+                            incoming().hasGpsFix == false &&
+                            incoming().latitude == 0 &&
+                            incoming().longitude == 0 &&
+                            'recordedByUid' in incoming() &&
+                            incoming().recordedByUid == request.auth.uid &&
+                            'recordedByEmail' in incoming() &&
+                            incoming().recordedByEmail == request.auth.token.email.lower())
+                         );
 
         allow update: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
                          request.auth.uid == userId &&
@@ -1039,9 +1101,52 @@ service cloud.firestore {
                            'accuracyMeters', 'hasGpsFix', 'updatedAt'
                          ]);
 
-        allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
-                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (
+                         (request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid)) ||
+                         (resource != null &&
+                          isActiveEmployeeForPos(userId, existing().posKey) &&
+                          'recordedByUid' in existing() &&
+                          existing().recordedByUid == request.auth.uid)
+                       );
       }
+    }
+
+    // 20. Employee POS Email Access Directory (Managed by Admin; individually readable by matching signed-in Employee)
+    match /pos_employee_access/{emailId} {
+      allow get: if isSignedIn() && isValidEmailDocId(emailId) && (
+                    (hasVerifiedEmail() && request.auth.token.email.lower() == emailId) ||
+                    (resource != null && existing().ownerUserId == request.auth.uid)
+                  );
+
+      allow list: if isSignedIn() && resource.data.ownerUserId == request.auth.uid;
+
+      allow create: if isSignedIn() && isValidEmailDocId(emailId) &&
+                       incoming().keys().hasAll([
+                         'ownerUserId', 'employeeId', 'employeeName', 'employeeEmail',
+                         'posKey', 'posName', 'unitPrice', 'assignedDailyPieces',
+                         'assignedDateKey', 'isActive', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerUserId', 'employeeId', 'employeeName', 'employeeEmail',
+                         'posKey', 'posName', 'unitPrice', 'assignedDailyPieces',
+                         'assignedDateKey', 'isActive', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPosEmployeeAccess(incoming(), emailId);
+
+      allow update: if isSignedIn() && isValidEmailDocId(emailId) &&
+                       existing().ownerUserId == request.auth.uid &&
+                       incoming().ownerUserId == existing().ownerUserId &&
+                       incoming().employeeEmail == existing().employeeEmail &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidPosEmployeeAccess(incoming(), emailId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'employeeId', 'employeeName', 'posKey', 'posName',
+                         'unitPrice', 'assignedDailyPieces', 'assignedDateKey',
+                         'isActive', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidEmailDocId(emailId) &&
+                       (resource == null || existing().ownerUserId == request.auth.uid);
     }
   }
 }

@@ -10,9 +10,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,19 +30,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Directions
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.GpsFixed
-import androidx.compose.material.icons.rounded.GpsOff
-import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
@@ -58,16 +55,17 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,28 +76,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.model.GpsCoordinateFix
-import com.example.data.model.OptimizedRoutePlan
+import com.example.data.model.DailyRouteHistoryEntry
+import com.example.data.model.EmployeeRecord
 import com.example.data.model.PointOfSale
 import com.example.data.model.PosRouteSale
 import com.example.data.model.ProductionPreset
 import com.example.data.model.RouteHotspot
 import com.example.location.PosRouteOptimizer
+import com.example.ui.components.DailyRouteDetailDialog
+import com.example.ui.components.DailyRouteHistoryCard
+import com.example.ui.components.PosMonitorTabContent
+import com.example.ui.components.StreetRouteMapView
+import com.example.ui.components.toStreetMapPins
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
@@ -115,16 +117,18 @@ fun PosJosueScreen(
     viewModel: PosJosueViewModel,
     productionPresets: List<ProductionPreset>,
     pointsOfSale: List<PointOfSale>,
+    employees: List<EmployeeRecord>,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(productionPresets, pointsOfSale) {
-        viewModel.syncProductionAndCatalog(
+    LaunchedEffect(productionPresets, pointsOfSale, employees) {
+        viewModel.syncProductionCatalogAndEmployees(
             productionPresets = productionPresets,
-            pointsOfSale = pointsOfSale
+            pointsOfSale = pointsOfSale,
+            employees = employees
         )
     }
 
@@ -134,19 +138,14 @@ fun PosJosueScreen(
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         viewModel.onLocationPermissionResult(granted)
-        if (!granted) {
-            Toast.makeText(
-                context,
-                "Activa la ubicación para guardar puntos de venta y calcular la ruta óptima.",
-                Toast.LENGTH_LONG
-            ).show()
-        }
     }
 
-    // Automatically request location permission once when opening POS Josué if not yet granted
+    // Automatically activate continuous foreground GPS whenever POS Josué is open (no manual GPS toggle button)
     var hasAutoPromptedLocation by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(uiState.hasLocationPermission) {
-        if (!uiState.hasLocationPermission && !hasAutoPromptedLocation) {
+        if (uiState.hasLocationPermission) {
+            viewModel.startAutoGpsTracking()
+        } else if (!hasAutoPromptedLocation) {
             hasAutoPromptedLocation = true
             locationPermissionLauncher.launch(
                 arrayOf(
@@ -157,7 +156,14 @@ fun PosJosueScreen(
         }
     }
 
-    // Auto-clear success feedback after 3.2 seconds
+    DisposableEffect(Unit) {
+        viewModel.startAutoGpsTracking()
+        onDispose {
+            viewModel.stopAutoGpsTracking()
+        }
+    }
+
+    // Auto-clear success feedback after 3.2s
     LaunchedEffect(uiState.lastSaleFeedback) {
         if (uiState.lastSaleFeedback != null) {
             delay(3200L)
@@ -165,13 +171,26 @@ fun PosJosueScreen(
         }
     }
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Vender, 1 = Ruta Óptima
+    // Auto-clear live remote sale alert banner after 4.5s
+    LaunchedEffect(uiState.liveRemoteSaleBanner) {
+        if (uiState.liveRemoteSaleBanner != null) {
+            delay(4500L)
+            viewModel.clearLiveRemoteSaleBanner()
+        }
+    }
+
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Vender, 1 = Ruta, 2 = Monitor
     var selectedQuantity by rememberSaveable { mutableIntStateOf(1) }
     var showExtendedKeypad by rememberSaveable { mutableStateOf(false) }
     var showInventoryAdjustDialog by rememberSaveable { mutableStateOf(false) }
+    var selectedHistoryDateKey by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val activeDayDetail = remember(selectedHistoryDateKey, uiState.dailyHistory) {
+        selectedHistoryDateKey?.let { key -> uiState.dailyHistory.firstOrNull { it.dateKey == key } }
+    }
 
     if (showExtendedKeypad) {
-        ExtendedQuantityKeypadDialog(
+        PosExtendedQuantityKeypadDialog(
             initialQuantity = selectedQuantity,
             unitPrice = uiState.unitPrice,
             onConfirm = { qty ->
@@ -185,11 +204,27 @@ fun PosJosueScreen(
     if (showInventoryAdjustDialog) {
         InventoryAdjustmentDialog(
             productionAssigned = uiState.productionAssignedPieces,
+            productionBreakdownLabel = uiState.productionBreakdownLabel,
             manualAdjustment = uiState.manualAdjustmentPieces,
             soldToday = uiState.soldTodayPieces,
             onAdjustDelta = { delta -> viewModel.setManualInventoryAdjustment(delta) },
+            onSetExactTotal = { exact -> viewModel.setExactDailyInventory(exact) },
             onReset = { viewModel.resetManualInventoryAdjustment() },
             onDismiss = { showInventoryAdjustDialog = false }
+        )
+    }
+
+    if (activeDayDetail != null) {
+        DailyRouteDetailDialog(
+            entry = activeDayDetail,
+            onOpenDayRouteInMaps = { entry ->
+                val uri = PosRouteOptimizer.buildGoogleMapsDayRouteUri(entry.chronologicalGpsSales)
+                if (uri != null) {
+                    openExternalMapsUri(context, uri)
+                }
+            },
+            onDeleteSale = { sale -> viewModel.deleteSale(sale.id) },
+            onDismiss = { selectedHistoryDateKey = null }
         )
     }
 
@@ -207,14 +242,55 @@ fun PosJosueScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Segmented Mode Tabs: "Vender" | "Ruta Óptima"
+            // 3 Segmented Mode Tabs: "Vender" | "Ruta" | "Monitor"
             PosModeSegmentedBar(
                 selectedTab = selectedTab,
                 routeStopsCount = uiState.optimizedRoute.orderedStops.size,
+                monitorSoldCount = uiState.monitorTotalSoldPiecesToday,
                 onSelectTab = { selectedTab = it }
             )
 
-            // Instant feedback banner
+            // Subtle live banner when another Point of Sale records a sale
+            AnimatedVisibility(
+                visible = uiState.liveRemoteSaleBanner != null,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    onClick = {
+                        selectedTab = 2
+                        viewModel.clearLiveRemoteSaleBanner()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isDarkThemeActive) Color(0xFF1E3A8A) else Color(0xFFDBEAFE),
+                    border = BorderStroke(1.dp, Color(0xFF3B82F6).copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (isDarkThemeActive) Color(0xFF93C5FD) else Color(0xFF1D4ED8),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = uiState.liveRemoteSaleBanner.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isDarkThemeActive) Color(0xFFDBEAFE) else Color(0xFF1E3A8A),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Instant feedback banner for own sale / error
             AnimatedVisibility(
                 visible = uiState.lastSaleFeedback != null || uiState.errorMessage != null,
                 enter = fadeIn(),
@@ -243,7 +319,7 @@ fun PosJosueScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = if (isErr) Icons.Rounded.GpsOff else Icons.Rounded.CheckCircle,
+                            imageVector = if (isErr) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
                             contentDescription = null,
                             tint = if (isErr) MaterialTheme.colorScheme.error else Color(0xFF10B981),
                             modifier = Modifier.size(18.dp)
@@ -263,8 +339,8 @@ fun PosJosueScreen(
                 }
             }
 
-            if (selectedTab == 0) {
-                PosQuickSellTabContent(
+            when (selectedTab) {
+                0 -> PosQuickSellTabContent(
                     uiState = uiState,
                     selectedQuantity = selectedQuantity,
                     onSelectQuantity = { qty ->
@@ -276,15 +352,6 @@ fun PosJosueScreen(
                         showExtendedKeypad = true
                     },
                     onOpenInventoryAdjust = { showInventoryAdjustDialog = true },
-                    onRequestLocationPermission = {
-                        locationPermissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION
-                            )
-                        )
-                    },
-                    onRefreshGps = { viewModel.refreshGpsLocation() },
                     onConfirmSale = {
                         if (selectedQuantity > 0 && !uiState.isRecordingSale) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -295,21 +362,9 @@ fun PosJosueScreen(
                     },
                     modifier = Modifier.weight(1f)
                 )
-            } else {
-                PosRouteOptimizationTabContent(
+
+                1 -> PosRouteOptimizationTabContent(
                     uiState = uiState,
-                    onRefreshGps = {
-                        if (uiState.hasLocationPermission) {
-                            viewModel.refreshGpsLocation()
-                        } else {
-                            locationPermissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
-                            )
-                        }
-                    },
                     onLaunchFullMapsRoute = {
                         val uri = PosRouteOptimizer.buildGoogleMapsRouteUri(
                             orderedStops = uiState.optimizedRoute.orderedStops,
@@ -330,7 +385,18 @@ fun PosJosueScreen(
                         )
                         openExternalMapsUri(context, uri)
                     },
+                    onSelectHistoryDay = { entry ->
+                        selectedHistoryDateKey = entry.dateKey
+                    },
                     onDeleteSale = { sale -> viewModel.deleteSale(sale.id) },
+                    modifier = Modifier.weight(1f)
+                )
+
+                else -> PosMonitorTabContent(
+                    monitorPoints = uiState.monitorPoints,
+                    totalSoldPiecesToday = uiState.monitorTotalSoldPiecesToday,
+                    totalRevenueToday = uiState.monitorTotalRevenueToday,
+                    onDeleteRemoteSale = { sale -> viewModel.deleteSale(sale.id) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -353,6 +419,7 @@ private fun openExternalMapsUri(context: android.content.Context, uri: Uri) {
 private fun PosModeSegmentedBar(
     selectedTab: Int,
     routeStopsCount: Int,
+    monitorSoldCount: Long,
     onSelectTab: (Int) -> Unit
 ) {
     Surface(
@@ -364,73 +431,74 @@ private fun PosModeSegmentedBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            val isSell = selectedTab == 0
-            Surface(
+            PosSegmentTabButton(
+                label = "Vender",
+                icon = Icons.Rounded.PointOfSale,
+                selected = selectedTab == 0,
                 onClick = { onSelectTab(0) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (isSell) MaterialTheme.colorScheme.surface else Color.Transparent,
-                shadowElevation = if (isSell) 2.dp else 0.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("pos_tab_sell")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PointOfSale,
-                        contentDescription = null,
-                        tint = if (isSell) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Vender",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isSell) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        color = if (isSell) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            val isRoute = selectedTab == 1
-            Surface(
+                testTagName = "pos_tab_sell",
+                modifier = Modifier.weight(1f)
+            )
+            PosSegmentTabButton(
+                label = if (routeStopsCount > 0) "Ruta ($routeStopsCount)" else "Ruta",
+                icon = Icons.Rounded.Route,
+                selected = selectedTab == 1,
                 onClick = { onSelectTab(1) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (isRoute) MaterialTheme.colorScheme.surface else Color.Transparent,
-                shadowElevation = if (isRoute) 2.dp else 0.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("pos_tab_route")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Route,
-                        contentDescription = null,
-                        tint = if (isRoute) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (routeStopsCount > 0) "Ruta ($routeStopsCount)" else "Ruta Óptima",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isRoute) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        color = if (isRoute) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+                testTagName = "pos_tab_route",
+                modifier = Modifier.weight(1f)
+            )
+            PosSegmentTabButton(
+                label = if (monitorSoldCount > 0L) "Monitor ($monitorSoldCount)" else "Monitor",
+                icon = Icons.Rounded.Insights,
+                selected = selectedTab == 2,
+                onClick = { onSelectTab(2) },
+                testTagName = "pos_tab_monitor",
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PosSegmentTabButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTagName: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        shadowElevation = if (selected) 2.dp else 0.dp,
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag(testTagName)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -442,8 +510,6 @@ private fun PosQuickSellTabContent(
     onSelectQuantity: (Int) -> Unit,
     onOpenExtendedKeypad: () -> Unit,
     onOpenInventoryAdjust: () -> Unit,
-    onRequestLocationPermission: () -> Unit,
-    onRefreshGps: () -> Unit,
     onConfirmSale: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -456,7 +522,7 @@ private fun PosQuickSellTabContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Compact Daily Inventory & GPS Card linked to Josué's Producción
+        // 1. Clean Daily Inventory Card linked 1:1 to Josué's Producción (GPS runs automatically without clutter button)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -506,66 +572,16 @@ private fun PosQuickSellTabContent(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    IconButton(
+                        onClick = onOpenInventoryAdjust,
+                        modifier = Modifier.testTag("pos_adjust_inventory_btn")
                     ) {
-                        // GPS live badge / button
-                        Surface(
-                            onClick = {
-                                if (uiState.hasLocationPermission) onRefreshGps() else onRequestLocationPermission()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (uiState.currentLocation != null) {
-                                Color(0xFF10B981).copy(alpha = 0.28f)
-                            } else {
-                                Color(0xFFF59E0B).copy(alpha = 0.28f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (uiState.currentLocation != null) Color(0xFF6EE7B7) else Color(0xFFFDE68A)
-                            ),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("pos_gps_status_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (uiState.currentLocation != null) Icons.Rounded.GpsFixed else Icons.Rounded.GpsOff,
-                                    contentDescription = "Estado GPS",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = when {
-                                        !uiState.hasLocationPermission -> "Activar GPS"
-                                        uiState.isLocatingGps -> "GPS..."
-                                        uiState.currentLocation != null -> "GPS OK"
-                                        else -> "Sin señal"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-
-                        // Adjust daily stock button
-                        IconButton(
-                            onClick = onOpenInventoryAdjust,
-                            modifier = Modifier.testTag("pos_adjust_inventory_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "Ajustar inventario del día",
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Ajustar inventario del día",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
 
@@ -584,16 +600,23 @@ private fun PosQuickSellTabContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Producción: ${uiState.productionAssignedPieces}" +
+                        text = buildString {
+                            append("Producción: ${uiState.productionAssignedPieces}")
+                            if (uiState.productionBreakdownLabel.isNotBlank()) {
+                                append(" (${uiState.productionBreakdownLabel})")
+                            }
                             if (uiState.manualAdjustmentPieces != 0L) {
                                 val sign = if (uiState.manualAdjustmentPieces > 0) "+" else ""
-                                " ($sign${uiState.manualAdjustmentPieces})"
-                            } else {
-                                ""
-                            },
+                                append(" $sign${uiState.manualAdjustmentPieces}")
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.80f)
+                        color = Color.White.copy(alpha = 0.84f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Vendidas: ${uiState.soldTodayPieces} • $${formatAmount(uiState.soldTodayRevenue)}",
                         style = MaterialTheme.typography.labelSmall,
@@ -677,102 +700,12 @@ private fun PosQuickSellTabContent(
         }
 
         // 3. Ultra-Fast 1..9 Quick Quantity Keypad
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val rows = listOf(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7, 8, 9))
-            rows.forEach { rowDigits ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rowDigits.forEach { digit ->
-                        val isSelected = selectedQuantity == digit
-                        Surface(
-                            onClick = { onSelectQuantity(digit) },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                }
-                            ),
-                            shadowElevation = if (isSelected) 4.dp else 1.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(62.dp)
-                                .testTag("pos_keypad_btn_$digit")
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = digit.toString(),
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
-                                Text(
-                                    text = "$${formatAmount(digit * uiState.unitPrice)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Bottom utility row: "+ Más de 9 (Teclado)"
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onOpenExtendedKeypad,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                        .testTag("pos_more_than_9_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (selectedQuantity > 9) {
-                            "Cantidad: $selectedQuantity (Cambiar)"
-                        } else {
-                            "Más de 9 (Teclado numérico)"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
+        PosQuickNumberPad(
+            selectedQuantity = selectedQuantity,
+            unitPrice = uiState.unitPrice,
+            onSelectQuantity = onSelectQuantity,
+            onOpenExtendedKeypad = onOpenExtendedKeypad
+        )
 
         // 4. Primary Giant "Realizar Venta" Action Button
         Button(
@@ -797,7 +730,7 @@ private fun PosQuickSellTabContent(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "Guardando venta y GPS...",
+                    text = "Guardando venta...",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold
                 )
@@ -822,16 +755,116 @@ private fun PosQuickSellTabContent(
 }
 
 @Composable
+fun PosQuickNumberPad(
+    selectedQuantity: Int,
+    unitPrice: Double,
+    onSelectQuantity: (Int) -> Unit,
+    onOpenExtendedKeypad: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        val rows = listOf(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7, 8, 9))
+        rows.forEach { rowDigits ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowDigits.forEach { digit ->
+                    val isSelected = selectedQuantity == digit
+                    Surface(
+                        onClick = { onSelectQuantity(digit) },
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            }
+                        ),
+                        shadowElevation = if (isSelected) 4.dp else 1.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(62.dp)
+                            .testTag("pos_keypad_btn_$digit")
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = digit.toString(),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                text = "$${formatAmount(digit * unitPrice)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        FilledTonalButton(
+            onClick = onOpenExtendedKeypad,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .testTag("pos_more_than_9_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (selectedQuantity > 9) {
+                    "Cantidad: $selectedQuantity (Cambiar)"
+                } else {
+                    "Más de 9 (Teclado numérico)"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
 private fun PosRouteOptimizationTabContent(
     uiState: PosJosueUiState,
-    onRefreshGps: () -> Unit,
     onLaunchFullMapsRoute: () -> Unit,
     onLaunchSingleStopMaps: (RouteHotspot) -> Unit,
+    onSelectHistoryDay: (DailyRouteHistoryEntry) -> Unit,
     onDeleteSale: (PosRouteSale) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val route = uiState.optimizedRoute
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale("es", "MX")) }
+    val optimalPins = remember(route.orderedStops) { route.orderedStops.toStreetMapPins() }
 
     LazyColumn(
         modifier = modifier
@@ -840,7 +873,7 @@ private fun PosRouteOptimizationTabContent(
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Route Overview & Google Maps Launch Hero
+        // 1. Real Street Map + Optimal Route Hero
         item(key = "route_hero_card") {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -855,58 +888,50 @@ private fun PosRouteOptimizationTabContent(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "RUTA ÓPTIMA INTELIGENTE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (route.orderedStops.isNotEmpty()) {
+                                "${route.orderedStops.size} zonas clave • ${PosRouteOptimizer.formatDistance(route.totalRouteDistanceMeters)}"
+                            } else {
+                                "Mapa en vivo de tus ventas"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        if (route.totalGeotaggedSales > 0) {
                             Text(
-                                text = "RUTA ÓPTIMA INTELIGENTE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = if (route.orderedStops.isNotEmpty()) {
-                                    "${route.orderedStops.size} zonas clave • ${PosRouteOptimizer.formatDistance(route.totalRouteDistanceMeters)}"
-                                } else {
-                                    "Aprende de tus ventas con GPS"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            if (route.totalGeotaggedSales > 0) {
-                                Text(
-                                    text = "Basada en ${route.totalGeotaggedSales} ventas (${route.totalGeotaggedGorditas} gorditas)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = onRefreshGps,
-                            modifier = Modifier.testTag("route_refresh_gps_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MyLocation,
-                                contentDescription = "Actualizar ubicación GPS",
-                                tint = MaterialTheme.colorScheme.primary
+                                text = "Basada en ${route.totalGeotaggedSales} ventas (${route.totalGeotaggedGorditas} gorditas)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    if (route.orderedStops.isNotEmpty()) {
-                        SpatialRouteCanvas(
-                            routePlan = route,
+                    if (optimalPins.isNotEmpty() || uiState.currentLocation != null) {
+                        StreetRouteMapView(
+                            stops = optimalPins,
                             currentLocation = uiState.currentLocation,
+                            routeColor = Color(0xFF2563EB),
+                            titleBadge = if (optimalPins.isNotEmpty()) {
+                                "Ruta óptima • ${optimalPins.size} paradas"
+                            } else {
+                                "Tu ubicación actual"
+                            },
+                            allowExpand = true,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(190.dp)
+                                .height(220.dp)
                         )
+                    }
 
+                    if (route.orderedStops.isNotEmpty()) {
                         Button(
                             onClick = onLaunchFullMapsRoute,
                             shape = RoundedCornerShape(14.dp),
@@ -937,36 +962,50 @@ private fun PosRouteOptimizationTabContent(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Route,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                                Text(
-                                    text = "Aún sin puntos GPS registrados",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Cada vez que registres una venta en la pestaña Vender con GPS activo, guardaremos tus coordenadas y recalcularemos automáticamente la mejor ruta por los lugares donde vendes más gorditas.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                            Text(
+                                text = "Registra tus ventas en la pestaña Vender: guardaremos automáticamente cada ubicación para trazar la mejor ruta por donde vendes más gorditas.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(14.dp)
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 2. Ordered Recommended Stops
+        // 2. Saved Days History (Today + Past Days with tap-to-view day route on real street map)
+        if (uiState.dailyHistory.isNotEmpty()) {
+            item(key = "history_days_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "HISTORIAL DE DÍAS GUARDADOS (${uiState.dailyHistory.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Toca un día para ver en el mapa la ruta exacta que seguiste para lograr esa venta",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            items(
+                items = uiState.dailyHistory,
+                key = { "history_day_${it.dateKey}" }
+            ) { dayEntry ->
+                DailyRouteHistoryCard(
+                    entry = dayEntry,
+                    onSelectDay = onSelectHistoryDay
+                )
+            }
+        }
+
+        // 3. Ordered Recommended Stops
         if (route.orderedStops.isNotEmpty()) {
             item(key = "stops_header") {
                 Text(
@@ -997,27 +1036,32 @@ private fun PosRouteOptimizationTabContent(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (stop.rank == 1) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(38.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = "#${stop.rank}",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = "${stop.rank}",
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    color = Color.White
                                 )
                             }
                         }
 
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "${stop.zoneLabel} • ${stop.totalGorditasSold} gorditas vendidas",
+                                text = "${stop.zoneLabel} • ${stop.totalGorditasSold} gorditas",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "${stop.salesCount} ${if (stop.salesCount == 1) "venta" else "ventas"} • $${formatAmount(stop.totalRevenue)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1026,31 +1070,23 @@ private fun PosRouteOptimizationTabContent(
                                 Icon(
                                     imageVector = Icons.Rounded.Schedule,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = "${stop.peakHourWindow} • ${stop.salesCount} ${if (stop.salesCount == 1) "venta" else "ventas"}",
+                                    text = buildString {
+                                        append(stop.peakHourWindow)
+                                        stop.distanceFromCurrentMeters?.let { dist ->
+                                            append(" • a ${PosRouteOptimizer.formatDistance(dist)}")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            val distText = stop.distanceFromCurrentMeters?.let {
-                                "A ${PosRouteOptimizer.formatDistance(it)} de ti • "
-                            }.orEmpty()
-                            Text(
-                                text = "$distText${String.format(Locale.US, "%.4f, %.4f", stop.latitude, stop.longitude)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
 
-                        IconButton(
-                            onClick = { onLaunchSingleStopMaps(stop) },
-                            modifier = Modifier.testTag("navigate_stop_${stop.rank}")
-                        ) {
+                        IconButton(onClick = { onLaunchSingleStopMaps(stop) }) {
                             Icon(
                                 imageVector = Icons.Rounded.Navigation,
                                 contentDescription = "Ir a ${stop.zoneLabel}",
@@ -1062,54 +1098,24 @@ private fun PosRouteOptimizationTabContent(
             }
         }
 
-        // 3. Today's Sales Log with Undo/Delete
-        item(key = "today_sales_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // 4. Today's Individual Sales Quick Log
+        if (uiState.todaySales.isNotEmpty()) {
+            item(key = "today_sales_header") {
                 Text(
-                    text = "VENTAS DE HOY (${uiState.todaySales.size})",
+                    text = "VENTAS DE HOY (${uiState.todaySalesCount})",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.6.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
-                    text = "${uiState.soldTodayPieces} pz • $${formatAmount(uiState.soldTodayRevenue)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFF10B981)
-                )
             }
-        }
 
-        if (uiState.todaySales.isEmpty()) {
-            item(key = "empty_today_sales") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Aún no registras ventas hoy en el punto de venta de Josué.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            }
-        } else {
             items(
                 items = uiState.todaySales,
-                key = { it.id }
+                key = { "sale_${it.id}" }
             ) { sale ->
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
@@ -1117,38 +1123,52 @@ private fun PosRouteOptimizationTabContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            val timeStr = remember(sale.soldAtMillis) {
-                                timeFormatter.format(Date(sale.soldAtMillis))
-                            }
-                            val gpsLabel = if (sale.hasGpsFix) {
-                                String.format(Locale.US, "GPS %.4f, %.4f", sale.latitude, sale.longitude)
-                            } else {
-                                "Sin ubicación GPS"
-                            }
-                            Text(
-                                text = "$timeStr • $gpsLabel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(
-                            onClick = { onDeleteSale(sale) },
-                            modifier = Modifier.testTag("delete_pos_sale_${sale.id}")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${sale.quantity}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else "Hoy")
+                                        if (sale.hasGpsFix) append(" • GPS guardado")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        IconButton(onClick = { onDeleteSale(sale) }) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = "Eliminar venta",
-                                tint = MaterialTheme.colorScheme.error
+                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -1158,183 +1178,43 @@ private fun PosRouteOptimizationTabContent(
     }
 }
 
-/**
- * Spatial coordinate map plotting real GPS hotspots scaled by demand volume,
- * connected along the computed optimal route sequence plus live seller GPS dot.
- */
 @Composable
-private fun SpatialRouteCanvas(
-    routePlan: OptimizedRoutePlan,
-    currentLocation: GpsCoordinateFix?,
-    modifier: Modifier = Modifier
-) {
-    val stops = routePlan.orderedStops
-    val bgTop = if (isDarkThemeActive) Color(0xFF0F172A) else Color(0xFFEEF2FF)
-    val bgBottom = if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFE0E7FF)
-    val gridColor = if (isDarkThemeActive) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.06f)
-    val pathColor = Color(0xFF38BDF8)
-    val hotspotColor = Color(0xFF10B981)
-    val peakHotspotColor = Color(0xFFF59E0B)
-    val userDotColor = Color(0xFF3B82F6)
-
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            // Subtle radar grid
-            val stepX = size.width / 6f
-            val stepY = size.height / 4f
-            for (i in 1..5) {
-                drawLine(gridColor, Offset(stepX * i, 0f), Offset(stepX * i, size.height), strokeWidth = 1f)
-            }
-            for (j in 1..3) {
-                drawLine(gridColor, Offset(0f, stepY * j), Offset(size.width, stepY * j), strokeWidth = 1f)
-            }
-
-            if (stops.isEmpty()) return@Canvas
-
-            val allLats = buildList {
-                stops.forEach { add(it.latitude) }
-                currentLocation?.let { add(it.latitude) }
-            }
-            val allLngs = buildList {
-                stops.forEach { add(it.longitude) }
-                currentLocation?.let { add(it.longitude) }
-            }
-            val minLat = allLats.min()
-            val maxLat = allLats.max()
-            val minLng = allLngs.min()
-            val maxLng = allLngs.max()
-            val latSpan = (maxLat - minLat).coerceAtLeast(0.0015)
-            val lngSpan = (maxLng - minLng).coerceAtLeast(0.0015)
-
-            val padX = size.width * 0.14f
-            val padY = size.height * 0.18f
-            val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
-            val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
-
-            fun project(lat: Double, lng: Double): Offset {
-                val nx = ((lng - minLng) / lngSpan).toFloat().coerceIn(0f, 1f)
-                val ny = (1.0 - (lat - minLat) / latSpan).toFloat().coerceIn(0f, 1f)
-                return Offset(padX + nx * usableW, padY + ny * usableH)
-            }
-
-            val projectedStops = stops.map { project(it.latitude, it.longitude) }
-            val userPos = currentLocation?.let { project(it.latitude, it.longitude) }
-
-            // Draw dashed leg from user to first stop
-            if (userPos != null && projectedStops.isNotEmpty()) {
-                drawLine(
-                    color = userDotColor.copy(alpha = 0.75f),
-                    start = userPos,
-                    end = projectedStops.first(),
-                    strokeWidth = 4f,
-                    cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                )
-            }
-
-            // Draw connected optimal route lines
-            for (i in 0 until projectedStops.lastIndex) {
-                drawLine(
-                    color = pathColor,
-                    start = projectedStops[i],
-                    end = projectedStops[i + 1],
-                    strokeWidth = 5f,
-                    cap = StrokeCap.Round
-                )
-            }
-
-            // Draw demand-scaled hotspot circles
-            val maxSold = stops.maxOf { it.totalGorditasSold }.coerceAtLeast(1L).toFloat()
-            stops.forEachIndexed { idx, stop ->
-                val center = projectedStops[idx]
-                val ratio = (stop.totalGorditasSold.toFloat() / maxSold).coerceIn(0.25f, 1f)
-                val baseColor = if (stop.totalGorditasSold == stops.maxOf { it.totalGorditasSold }) {
-                    peakHotspotColor
-                } else {
-                    hotspotColor
-                }
-                val outerR = 14f + ratio * 18f
-                drawCircle(color = baseColor.copy(alpha = 0.24f), radius = outerR, center = center)
-                drawCircle(color = baseColor, radius = 9f + ratio * 5f, center = center)
-                drawCircle(color = Color.White, radius = 3.5f, center = center)
-            }
-
-            // Draw current user GPS dot
-            if (userPos != null) {
-                drawCircle(color = userDotColor.copy(alpha = 0.28f), radius = 18f, center = userPos)
-                drawCircle(color = Color.White, radius = 9f, center = userPos)
-                drawCircle(color = userDotColor, radius = 6.5f, center = userPos)
-            }
-        }
-
-        // Compact legend pills
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Color.Black.copy(alpha = 0.45f)
-            ) {
-                Text(
-                    text = "● Zonas top  ● Ruta óptima  ● Tu GPS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExtendedQuantityKeypadDialog(
+fun PosExtendedQuantityKeypadDialog(
     initialQuantity: Int,
     unitPrice: Double,
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var inputText by remember {
+    var inputText by rememberSaveable {
         mutableStateOf(if (initialQuantity > 9) initialQuantity.toString() else "")
     }
-    val parsedQty = inputText.toIntOrNull()?.coerceIn(1, 500) ?: 0
+    val parsedQty = inputText.toIntOrNull()?.coerceIn(0, 500) ?: 0
     val previewTotal = parsedQty * unitPrice
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
         title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column {
                 Text(
-                    text = "Cantidad mayor a 9",
+                    text = "Cantidad personalizada",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.ExtraBold
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cerrar")
-                }
+                Text(
+                    text = "Ingresa más de 9 gorditas rápidamente",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Live readout
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1345,54 +1225,55 @@ private fun ExtendedQuantityKeypadDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (inputText.isEmpty()) "0" else inputText,
-                            style = MaterialTheme.typography.headlineLarge,
+                            text = if (inputText.isBlank()) "0" else inputText,
+                            style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("extended_keypad_value")
                         )
                         Text(
                             text = "$${formatAmount(previewTotal)}",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFF10B981)
+                            color = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF047857)
                         )
                     }
                 }
 
-                // Quick popular bulk presets
+                // Quick preset chips for common large orders
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(10, 12, 15, 20, 25).forEach { preset ->
+                    listOf(10, 12, 15, 20, 30).forEach { preset ->
                         Surface(
                             onClick = { inputText = preset.toString() },
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = preset.toString(),
+                                    text = "$preset",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
                         }
                     }
                 }
 
-                // Full 0..9 Numeric Keypad
-                val keypadRows = listOf(
+                // Full 0-9 keypad + Clear + Backspace
+                val numRows = listOf(
                     listOf("1", "2", "3"),
                     listOf("4", "5", "6"),
                     listOf("7", "8", "9"),
                     listOf("C", "0", "DEL")
                 )
-                keypadRows.forEach { row ->
+                numRows.forEach { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1403,29 +1284,34 @@ private fun ExtendedQuantityKeypadDialog(
                                     when (key) {
                                         "C" -> inputText = ""
                                         "DEL" -> if (inputText.isNotEmpty()) inputText = inputText.dropLast(1)
-                                        else -> if (inputText.length < 3) {
-                                            inputText = (inputText + key).trimStart('0')
+                                        else -> {
+                                            val candidate = (inputText + key).trimStart('0')
+                                            if (candidate.length <= 3) {
+                                                inputText = candidate
+                                            }
                                         }
                                     }
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
+                                    .testTag("ext_key_$key")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     if (key == "DEL") {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                                            contentDescription = "Borrar",
+                                            contentDescription = "Borrar dígito",
                                             modifier = Modifier.size(20.dp)
                                         )
                                     } else {
                                         Text(
                                             text = key,
                                             style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.ExtraBold
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
@@ -1437,7 +1323,7 @@ private fun ExtendedQuantityKeypadDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (parsedQty > 0) onConfirm(parsedQty) },
+                onClick = { onConfirm(parsedQty.coerceAtLeast(1)) },
                 enabled = parsedQty > 0,
                 modifier = Modifier.testTag("extended_keypad_confirm_btn")
             ) {
@@ -1455,31 +1341,41 @@ private fun ExtendedQuantityKeypadDialog(
 @Composable
 private fun InventoryAdjustmentDialog(
     productionAssigned: Long,
+    productionBreakdownLabel: String,
     manualAdjustment: Long,
     soldToday: Long,
     onAdjustDelta: (Long) -> Unit,
+    onSetExactTotal: (Long) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val totalToday = (productionAssigned + manualAdjustment).coerceAtLeast(0L)
     val remaining = (totalToday - soldToday).coerceAtLeast(0L)
+    var exactText by rememberSaveable(totalToday) { mutableStateOf(totalToday.toString()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(22.dp),
         title = {
             Text(
-                text = "Inventario del día (Josué)",
+                text = "Ajustar inventario de hoy",
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.ExtraBold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "El inventario inicia automáticamente con las gorditas asignadas a Josué en Producción. Si llevas piezas extra hoy, puedes sumarlas aquí:",
+                    text = buildString {
+                        append("Producción asignada a Josué: $productionAssigned gorditas")
+                        if (productionBreakdownLabel.isNotBlank()) {
+                            append(" ($productionBreakdownLabel)")
+                        }
+                        append(".")
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -1489,38 +1385,84 @@ private fun InventoryAdjustmentDialog(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("Asignadas en Producción: $productionAssigned", style = MaterialTheme.typography.bodyMedium)
-                        Text("Ajuste manual hoy: $manualAdjustment", style = MaterialTheme.typography.bodyMedium)
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text(
-                            text = "Total hoy: $totalToday • Quedan: $remaining",
+                            text = "Total disponible hoy: $totalToday",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Vendidas: $soldToday • Restantes: $remaining",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
+
+                // Direct exact total override
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = exactText,
+                        onValueChange = { exactText = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Fijar total exacto") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            exactText.toLongOrNull()?.let { onSetExactTotal(it) }
+                        },
+                        enabled = exactText.toLongOrNull() != null,
+                        modifier = Modifier.height(52.dp)
+                    ) {
+                        Text("Aplicar", fontWeight = FontWeight.Bold)
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf(-10L, -1L, 1L, 10L, 16L).forEach { delta ->
-                        Surface(
-                            onClick = { onAdjustDelta(delta) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (delta > 0) Color(0xFF10B981).copy(alpha = 0.16f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = if (delta > 0) "+$delta" else "$delta",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        }
+                    OutlinedButton(
+                        onClick = { onAdjustDelta(-10L) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) { Text("-10") }
+                    OutlinedButton(
+                        onClick = { onAdjustDelta(-1L) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Remove, contentDescription = "Restar 1", modifier = Modifier.size(16.dp))
+                    }
+                    OutlinedButton(
+                        onClick = { onAdjustDelta(1L) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Sumar 1", modifier = Modifier.size(16.dp))
+                    }
+                    OutlinedButton(
+                        onClick = { onAdjustDelta(10L) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) { Text("+10") }
+                }
+
+                if (manualAdjustment != 0L) {
+                    TextButton(
+                        onClick = onReset,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Restaurar valor de Producción ($productionAssigned)")
                     }
                 }
             }
@@ -1528,13 +1470,6 @@ private fun InventoryAdjustmentDialog(
         confirmButton = {
             Button(onClick = onDismiss) {
                 Text("Listo", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            if (manualAdjustment != 0L) {
-                TextButton(onClick = onReset) {
-                    Text("Reiniciar ajuste")
-                }
             }
         }
     )

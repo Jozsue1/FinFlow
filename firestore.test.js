@@ -1139,5 +1139,184 @@ test("PosRouteSale rules enforce GPS bounds, positive quantity, and multi-user i
   await assertSucceeds(saleRef.delete());
 });
 
+test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const adminDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "admin@finflow.mx",
+    email_verified: true,
+  }).firestore();
+  const empUid = "employee_colonia_uid_1";
+  const empEmail = "colonia.vendedor@gmail.com";
+  const empDb = testEnv.authenticatedContext(empUid, {
+    email: empEmail,
+    email_verified: true,
+  }).firestore();
+  const unverifiedEmpDb = testEnv.authenticatedContext("unverified_uid", {
+    email: empEmail,
+    email_verified: false,
+  }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "outsider@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const accessDoc = {
+    ownerUserId: ALICE_UID,
+    employeeId: "emp_colonia_1",
+    employeeName: "Carlos Colonia",
+    employeeEmail: empEmail,
+    posKey: "COLONIA",
+    posName: "Colonia",
+    unitPrice: 20.0,
+    assignedDailyPieces: 64,
+    assignedDateKey: "2026-12-26",
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated cannot read or write pos_employee_access
+  await assertFails(unauthDb.collection("pos_employee_access").doc(empEmail).set(accessDoc));
+  await assertFails(unauthDb.collection("pos_employee_access").doc(empEmail).get());
+
+  // Admin creates employee access record
+  await assertSucceeds(adminDb.collection("pos_employee_access").doc(empEmail).set(accessDoc));
+
+  // Admin can list their own employee access records
+  await assertSucceeds(
+    adminDb.collection("pos_employee_access").where("ownerUserId", "==", ALICE_UID).get()
+  );
+
+  // Registered verified employee can get their own access doc
+  await assertSucceeds(empDb.collection("pos_employee_access").doc(empEmail).get());
+
+  // Unverified email cannot read employee access doc
+  await assertFails(unverifiedEmpDb.collection("pos_employee_access").doc(empEmail).get());
+
+  // Outsider cannot read another employee's access doc or list collection
+  await assertFails(outsiderDb.collection("pos_employee_access").doc(empEmail).get());
+  await assertFails(outsiderDb.collection("pos_employee_access").get());
+
+  // Employee cannot modify or delete their own access doc
+  await assertFails(
+    empDb.collection("pos_employee_access").doc(empEmail).update({
+      assignedDailyPieces: 999,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(empDb.collection("pos_employee_access").doc(empEmail).delete());
+
+  // Employee can create a valid non-GPS sale strictly for their assigned posKey (COLONIA)
+  const validEmpSale = {
+    userId: ALICE_UID,
+    posKey: "COLONIA",
+    posName: "Colonia",
+    dateKey: "2026-12-26",
+    quantity: 3,
+    unitPrice: 20.0,
+    totalAmount: 60.0,
+    latitude: 0.0,
+    longitude: 0.0,
+    accuracyMeters: 0.0,
+    hasGpsFix: false,
+    soldAtMillis: Date.now() - 500,
+    recordedByUid: empUid,
+    recordedByEmail: empEmail,
+    recordedByName: "Carlos Colonia",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_1")
+      .set(validEmpSale)
+  );
+
+  // Employee CANNOT submit GPS coordinates or hasGpsFix=true
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_gps_bad")
+      .set({ ...validEmpSale, hasGpsFix: true, latitude: 20.67, longitude: -103.34 })
+  );
+
+  // Employee CANNOT record a sale for another POS (e.g. JOSUE)
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_wrong_pos")
+      .set({ ...validEmpSale, posKey: "JOSUE", posName: "Josué" })
+  );
+
+  // Employee can list ONLY sales filtered to their own posKey
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .where("posKey", "==", "COLONIA")
+      .get()
+  );
+
+  // Employee CANNOT list all Admin sales unfiltered or another POS's sales
+  await assertFails(
+    empDb.collection("users").doc(ALICE_UID).collection("pos_route_sales").get()
+  );
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .where("posKey", "==", "JOSUE")
+      .get()
+  );
+
+  // Employee has ZERO access to Admin private collections (transactions, accounts, vault)
+  await assertFails(
+    empDb.collection("users").doc(ALICE_UID).collection("transactions").get()
+  );
+  await assertFails(
+    empDb.collection("users").doc(ALICE_UID).collection("vault_accounts").get()
+  );
+
+  // Employee can delete their own recorded sale
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_1")
+      .delete()
+  );
+
+  // Admin updates employee access to inactive -> employee can no longer create sales
+  await assertSucceeds(
+    adminDb.collection("pos_employee_access").doc(empEmail).update({
+      isActive: false,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_after_revoke")
+      .set(validEmpSale)
+  );
+
+  // Admin cleans up access record
+  await assertSucceeds(adminDb.collection("pos_employee_access").doc(empEmail).delete());
+});
+
+
 
 

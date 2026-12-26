@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.example.data.model.PosEmployeeAccess
 import com.example.data.model.PosRouteSale
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -17,7 +18,8 @@ import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 /**
- * Firestore repository for Josué's fast street POS sales with GPS coordinates.
+ * Firestore repository for POS sales (Josué GPS + Employee POS live Monitor sync)
+ * and the Employee POS email access directory (/pos_employee_access/{email}).
  * Always targets the named Firestore database configured in R.string.firestore_database_id.
  */
 class PosRouteSaleRepository(
@@ -35,15 +37,18 @@ class PosRouteSaleRepository(
         return uid
     }
 
-    private fun salesCollection(uid: String) =
-        firestore.collection("users").document(uid).collection("pos_route_sales")
+    private fun salesCollection(ownerUid: String) =
+        firestore.collection("users").document(ownerUid).collection("pos_route_sales")
+
+    private fun employeeAccessCollection() =
+        firestore.collection("pos_employee_access")
 
     private fun handleFirestoreError(operation: String, path: String, error: Throwable): Exception {
         val uid = auth.currentUser?.uid ?: "null"
         Log.e(tag, "Firestore error [$operation] on $path (uid=$uid): ${error.message}")
         val friendly = when ((error as? FirebaseFirestoreException)?.code) {
             FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                "Sin permisos para guardar ventas del punto de venta."
+                "Sin permisos para acceder o guardar ventas del punto de venta."
             FirebaseFirestoreException.Code.UNAVAILABLE ->
                 "Sin conexión con el servidor. Intenta de nuevo."
             else ->
@@ -52,16 +57,19 @@ class PosRouteSaleRepository(
         return IllegalStateException(friendly, error)
     }
 
-    fun observeAllRouteSales(uid: String): Flow<List<PosRouteSale>> = callbackFlow {
-        if (uid.isBlank()) {
+    /**
+     * Admin observer: listens in real time to ALL POS sales (Josué + all employee POS points).
+     */
+    fun observeAllRouteSales(ownerUid: String): Flow<List<PosRouteSale>> = callbackFlow {
+        if (ownerUid.isBlank()) {
             trySend(emptyList())
             close()
             return@callbackFlow
         }
-        val path = "users/$uid/pos_route_sales"
-        val listener = salesCollection(uid)
+        val path = "users/$ownerUid/pos_route_sales"
+        val listener = salesCollection(ownerUid)
             .orderBy("soldAtMillis", Query.Direction.DESCENDING)
-            .limit(500L)
+            .limit(800L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(handleFirestoreError("LIST", path, error))
@@ -78,32 +86,177 @@ class PosRouteSaleRepository(
         awaitClose { listener.remove() }
     }
 
+    /**
+     * Employee observer: strictly filters by posKey so Firestore security rules authorize the query
+     * without requiring any composite index (sorts by soldAtMillis descending in memory).
+     */
+    fun observeSalesForPos(ownerUid: String, posKey: String): Flow<List<PosRouteSale>> = callbackFlow {
+        if (ownerUid.isBlank() || posKey.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val path = "users/$ownerUid/pos_route_sales?posKey=$posKey"
+        val listener = salesCollection(ownerUid)
+            .whereEqualTo("posKey", posKey)
+            .limit(500L)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(handleFirestoreError("LIST_POS", path, error))
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(PosRouteSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.getOrNull()
+                }
+                    .orEmpty()
+                    .sortedByDescending { it.soldAtMillis }
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
     suspend fun recordSale(sale: PosRouteSale): Result<PosRouteSale> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        return recordSaleForOwner(ownerUid = uid, sale = sale)
+    }
+
+    suspend fun recordSaleForOwner(ownerUid: String, sale: PosRouteSale): Result<PosRouteSale> {
         return try {
-            val uid = requireUserId()
+            requireUserId()
+            require(ownerUid.isNotBlank()) { "Cuenta principal no válida." }
             val saleId = sale.id.ifBlank { "pos_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}" }
-            val path = "users/$uid/pos_route_sales/$saleId"
-            val payload = sale.toCreateMap(uid)
-            salesCollection(uid).document(saleId).set(payload).await()
-            Result.success(sale.copy(id = saleId, userId = uid))
+            val path = "users/$ownerUid/pos_route_sales/$saleId"
+            val payload = sale.toCreateMap(ownerUid)
+            salesCollection(ownerUid).document(saleId).set(payload).await()
+            Result.success(sale.copy(id = saleId, userId = ownerUid))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(handleFirestoreError("CREATE", "pos_route_sales", e))
+            Result.failure(handleFirestoreError("CREATE", "users/$ownerUid/pos_route_sales", e))
         }
     }
 
     suspend fun deleteSale(saleId: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        return deleteSaleForOwner(ownerUid = uid, saleId = saleId)
+    }
+
+    suspend fun deleteSaleForOwner(ownerUid: String, saleId: String): Result<Unit> {
         return try {
-            val uid = requireUserId()
-            if (saleId.isBlank()) return Result.success(Unit)
-            val path = "users/$uid/pos_route_sales/$saleId"
-            salesCollection(uid).document(saleId).delete().await()
+            requireUserId()
+            if (ownerUid.isBlank() || saleId.isBlank()) return Result.success(Unit)
+            salesCollection(ownerUid).document(saleId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(handleFirestoreError("DELETE", "pos_route_sales/$saleId", e))
+            Result.failure(handleFirestoreError("DELETE", "users/$ownerUid/pos_route_sales/$saleId", e))
+        }
+    }
+
+    /**
+     * Real-time document listener for a signed-in user checking whether their Google email
+     * is registered as an active POS employee.
+     * Emits null if no employee access document exists or cannot be read.
+     */
+    fun observeMyEmployeeAccess(email: String?): Flow<PosEmployeeAccess?> = callbackFlow {
+        val cleanEmail = PosEmployeeAccess.normalizeEmail(email)
+        if (!PosEmployeeAccess.isValidEmail(cleanEmail)) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val listener = employeeAccessCollection()
+            .document(cleanEmail)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w(tag, "Employee access lookup for $cleanEmail returned: ${error.message}")
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                if (snapshot == null || !snapshot.exists()) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                val parsed = runCatching {
+                    snapshot.toObject(PosEmployeeAccess::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.copy(id = snapshot.id)
+                }.getOrNull()
+                trySend(parsed)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun listOwnerEmployeeAccess(ownerUid: String): Result<List<PosEmployeeAccess>> {
+        return try {
+            if (ownerUid.isBlank()) return Result.success(emptyList())
+            val snap = employeeAccessCollection()
+                .whereEqualTo("ownerUserId", ownerUid)
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                runCatching {
+                    doc.toObject(PosEmployeeAccess::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.copy(id = doc.id)
+                }.getOrNull()
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError("LIST_ACCESS", "pos_employee_access", e))
+        }
+    }
+
+    /**
+     * Upserts a PosEmployeeAccess document obeying strict create vs update security rules
+     * (preserving immutable createdAt on updates).
+     */
+    suspend fun upsertEmployeeAccess(ownerUid: String, access: PosEmployeeAccess): Result<Unit> {
+        return try {
+            val cleanEmail = PosEmployeeAccess.normalizeEmail(access.employeeEmail)
+            if (!PosEmployeeAccess.isValidEmail(cleanEmail)) {
+                return Result.failure(IllegalArgumentException("Correo electrónico no válido."))
+            }
+            val docRef = employeeAccessCollection().document(cleanEmail)
+            val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+            if (existingSnap != null && existingSnap.exists()) {
+                val existingOwner = existingSnap.getString("ownerUserId").orEmpty()
+                if (existingOwner == ownerUid) {
+                    docRef.update(access.toUpdateMap()).await()
+                }
+            } else {
+                docRef.set(access.toCreateMap(ownerUid)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError("UPSERT_ACCESS", "pos_employee_access/${access.employeeEmail}", e))
+        }
+    }
+
+    suspend fun deleteEmployeeAccess(email: String): Result<Unit> {
+        return try {
+            val cleanEmail = PosEmployeeAccess.normalizeEmail(email)
+            if (!PosEmployeeAccess.isValidEmail(cleanEmail)) return Result.success(Unit)
+            employeeAccessCollection().document(cleanEmail).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError("DELETE_ACCESS", "pos_employee_access/$email", e))
         }
     }
 }

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Phone
@@ -512,6 +513,29 @@ private fun EmployeeCatalogCard(
                                 )
                             }
                         }
+                        val resolvedEmail = employee.resolvedEmail()
+                        if (resolvedEmail.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Email,
+                                    contentDescription = "Correo acceso POS",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = resolvedEmail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -666,6 +690,7 @@ private fun EmployeeEditorDialog(
         mutableStateOf(initialEmployee?.resolvedWhatsAppPhone() ?: "")
     }
     var phone by rememberSaveable(empKey) { mutableStateOf(initialEmployee?.phone ?: "") }
+    var email by rememberSaveable(empKey) { mutableStateOf(initialEmployee?.resolvedEmail() ?: "") }
     var assignedPos by rememberSaveable(empKey) { mutableStateOf(initialEmployee?.assignedPointOfSale ?: "") }
     var baseSalaryStr by rememberSaveable(empKey) {
         mutableStateOf(initialEmployee?.baseSalary?.takeIf { it > 0.0 }?.toString() ?: "")
@@ -806,6 +831,29 @@ private fun EmployeeEditorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("employee_whatsapp_input")
+                )
+
+                // Google account email for Employee-only Point of Sale access
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Correo electrónico (acceso Punto de Venta)") },
+                    placeholder = { Text("ejemplo@gmail.com") },
+                    supportingText = {
+                        Text("Al iniciar sesión con este correo de Google solo verá su Punto de Venta asignado y se sincronizará con tu Monitor.")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Email,
+                            contentDescription = "Correo electrónico",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("employee_email_input")
                 )
 
                 // Point of Sale assignment
@@ -950,6 +998,7 @@ private fun EmployeeEditorDialog(
                                         role = role.trim().ifBlank { initialEmployee.role.ifBlank { "Operativo" } },
                                         phone = cleanPhone,
                                         whatsappPhone = cleanWa,
+                                        email = email.trim().lowercase(Locale.ROOT),
                                         assignedPointOfSale = assignedPos.trim(),
                                         baseSalary = base,
                                         dailySalary = daily,
@@ -1013,6 +1062,7 @@ private fun EmployeeEditorDialog(
                                     role = role.trim().ifBlank { "Operativo" },
                                     phone = cleanPhone,
                                     whatsappPhone = cleanWa,
+                                    email = email.trim().lowercase(Locale.ROOT),
                                     assignedPointOfSale = assignedPos.trim(),
                                     baseSalary = base,
                                     dailySalary = daily,
