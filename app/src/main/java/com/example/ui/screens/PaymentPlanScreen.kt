@@ -201,6 +201,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.WarningAmber
+import com.example.ui.components.OverdueAlertQuickStrip
+import com.example.ui.components.OverdueHighlightPalette
+import com.example.ui.components.OverduePalettePickerDialog
+import com.example.ui.components.PaymentProgressRing
+import com.example.ui.components.rememberOverduePaletteTokens
 import com.example.ui.components.KeyboardDismissOnBackHandler
 import com.example.ui.components.LongPressSuccessBurstController
 import com.example.ui.components.SafeFormAlertDialog
@@ -227,9 +236,9 @@ private val TrafficGreen: Color
 private val TrafficGreenBg: Color
     @Composable get() = if (isDarkThemeActive) Color(0xFF1C352C) else Color(0xFFDCFCE7)
 private val TrafficRed: Color
-    @Composable get() = if (isDarkThemeActive) Color(0xFFD9957E) else Color(0xFFA04E3E)
+    @Composable get() = if (isDarkThemeActive) Color(0xFFFF4D6D) else Color(0xFFE11D48)
 private val TrafficRedBg: Color
-    @Composable get() = if (isDarkThemeActive) Color(0xFF2B1F1C) else Color(0xFFF5ECE8)
+    @Composable get() = if (isDarkThemeActive) Color(0xFF2D121C) else Color(0xFFFFE4E6)
 private val TrafficAmber: Color
     @Composable get() = if (isDarkThemeActive) Color(0xFFFBBF24) else Color(0xFFF59E0B)
 private val TrafficInactiveDot: Color
@@ -408,8 +417,20 @@ fun PaymentPlanScreen(
 
     val showTrafficLightChart by PaymentPlanPreferences.showTrafficLightChartFlow.collectAsStateWithLifecycle()
     val dailyReserveScope by PaymentPlanPreferences.dailyReserveScopeFlow.collectAsStateWithLifecycle()
+    val overduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
+    var showOverduePalettePicker by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(context) {
         PaymentPlanPreferences.ensureLoaded(context)
+    }
+
+    if (showOverduePalettePicker) {
+        OverduePalettePickerDialog(
+            selectedPalette = overduePalette,
+            onSelectPalette = { picked ->
+                PaymentPlanPreferences.setOverduePalette(context, picked)
+            },
+            onDismiss = { showOverduePalettePicker = false }
+        )
     }
 
     var pinnedPlanIds by remember {
@@ -887,6 +908,27 @@ fun PaymentPlanScreen(
 
     val isMultiSelectBarVisible = selectedPlansWithAmounts.isNotEmpty()
 
+    val overdueSummary = remember(data.paymentPlans, todayStartMillis) {
+        val overdueList = data.paymentPlans.filter { planUi ->
+            val hasFull = planUi.isCompleted ||
+                planUi.remainingAmount <= 0.009 ||
+                (planUi.plan.totalAmount > 0.0 && planUi.paidAmount >= planUi.plan.totalAmount - 0.009)
+            !planUi.plan.isFlexibleMinimumPlan &&
+                !hasFull &&
+                !planUi.isMarkedAsPaid &&
+                PaymentPlan.startOfDayMillis(planUi.plan.dueDateMillis) < todayStartMillis
+        }
+        val readyCount = data.paymentPlans.count { planUi ->
+            !planUi.isMarkedAsPaid && (planUi.isCompleted || planUi.remainingAmount <= 0.009)
+        }
+        val activeUnpaidCount = data.paymentPlans.count { !it.isMarkedAsPaid }
+        Triple(overdueList.size, overdueList.sumOf { it.remainingAmount }, readyCount to activeUnpaidCount)
+    }
+    val overdueCount = overdueSummary.first
+    val overdueTotalAmount = overdueSummary.second
+    val readyToPayCount = overdueSummary.third.first
+    val activeUnpaidTotalCount = overdueSummary.third.second
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -913,7 +955,10 @@ fun PaymentPlanScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "payment_plan_daily_summary") {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     AnimatedVisibility(
                         visible = !isSearchActive && !isMultiSelectBarVisible,
                         enter = slideInVertically(
@@ -931,15 +976,31 @@ fun PaymentPlanScreen(
                             animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
                         ) + fadeOut(animationSpec = tween(durationMillis = 180))
                     ) {
-                        DailyPaymentPlanSummaryCard(
-                            todaySuggestedTotal = scopedTodaySuggestedTotal,
-                            dailyReserveScope = dailyReserveScope,
-                            todayAlreadyContributedTotal = todayAlreadyContributedTotal,
-                            todayContributions = todayContributions,
-                            payTodayTotal = payTodayTotal,
-                            paymentsDueToday = paymentsDueToday,
-                            onSelectPlan = onSelectPlan
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            DailyPaymentPlanSummaryCard(
+                                todaySuggestedTotal = scopedTodaySuggestedTotal,
+                                dailyReserveScope = dailyReserveScope,
+                                todayAlreadyContributedTotal = todayAlreadyContributedTotal,
+                                todayContributions = todayContributions,
+                                payTodayTotal = payTodayTotal,
+                                paymentsDueToday = paymentsDueToday,
+                                overdueCount = overdueCount,
+                                readyToPayCount = readyToPayCount,
+                                activePlansCount = activeUnpaidTotalCount,
+                                overduePalette = overduePalette,
+                                onOpenPalettePicker = { showOverduePalettePicker = true },
+                                onSelectPlan = onSelectPlan
+                            )
+
+                            if (overdueCount > 0) {
+                                OverdueAlertQuickStrip(
+                                    overdueCount = overdueCount,
+                                    overdueTotalAmountText = "$${formatAmount(overdueTotalAmount)}",
+                                    palette = overduePalette,
+                                    onOpenPalettePicker = { showOverduePalettePicker = true }
+                                )
+                            }
+                        }
                     }
 
                     AnimatedVisibility(
@@ -1110,10 +1171,23 @@ fun PaymentPlanScreen(
                             }
 
                             FilledTonalIconButton(
+                                onClick = { showOverduePalettePicker = true },
+                                modifier = Modifier.testTag("open_overdue_palette_picker_button"),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = rememberOverduePaletteTokens(overduePalette).badgeBg,
+                                    contentColor = rememberOverduePaletteTokens(overduePalette).accent
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = "Elegir color para pagos vencidos",
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+
+                            FilledTonalIconButton(
                                 onClick = { showFinancialCalculator = true },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("open_financial_calculator_button"),
+                                modifier = Modifier.testTag("open_financial_calculator_button"),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = if (showFinancialCalculator) {
                                         MaterialTheme.colorScheme.primaryContainer
@@ -2261,10 +2335,16 @@ private fun DailyPaymentPlanSummaryCard(
     todayContributions: List<TodayContributionEntry>,
     payTodayTotal: Double,
     paymentsDueToday: List<DueTodayPaymentEntry>,
+    overdueCount: Int = 0,
+    readyToPayCount: Int = 0,
+    activePlansCount: Int = 0,
+    overduePalette: OverdueHighlightPalette = OverdueHighlightPalette.CRIMSON_PULSE,
+    onOpenPalettePicker: () -> Unit = {},
     onSelectPlan: (PaymentPlanUiModel) -> Unit
 ) {
     val themePreset = LocalFinFlowThemePreset.current
-    val heroGradient = Brush.verticalGradient(
+    val overdueTokens = rememberOverduePaletteTokens(overduePalette)
+    val heroGradient = Brush.linearGradient(
         colors = themePreset.incomeHeroGradient
     )
     var isTodayListExpanded by rememberSaveable { mutableStateOf(false) }
@@ -2282,59 +2362,183 @@ private fun DailyPaymentPlanSummaryCard(
         }
     }
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale("es", "MX")) }
+    val dailyTotalTarget = (todaySuggestedTotal + todayAlreadyContributedTotal).coerceAtLeast(0.0)
+    val dailyRingProgress = if (dailyTotalTarget > 0.009) {
+        (todayAlreadyContributedTotal / dailyTotalTarget).toFloat().coerceIn(0f, 1f)
+    } else if (activePlansCount > 0) {
+        1f
+    } else {
+        0f
+    }
+    val dailyRingPercent = (dailyRingProgress * 100f).toInt().coerceIn(0, 100)
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("payment_plan_summary_card"),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(26.dp),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(heroGradient)
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Total a aportar hoy",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.90f)
-                )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.White.copy(alpha = 0.18f),
-                    modifier = Modifier.testTag("daily_reserve_scope_badge")
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "APORTE DE HOY",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = Color.White.copy(alpha = 0.82f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.White.copy(alpha = 0.18f),
+                            modifier = Modifier.testTag("daily_reserve_scope_badge")
+                        ) {
+                            Text(
+                                text = dailyReserveScope.badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.96f),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
                     Text(
-                        text = dailyReserveScope.badgeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.95f),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        text = "$${formatAmount(todaySuggestedTotal)}",
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontSize = 36.sp,
+                            letterSpacing = (-0.8).sp
+                        ),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        modifier = Modifier.testTag("today_suggested_total_text")
+                    )
+
+                    Text(
+                        text = if (todaySuggestedTotal <= 0.009) {
+                            "¡Meta diaria al corriente!"
+                        } else {
+                            "Pendiente por apartar hoy"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f)
                     )
                 }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                PaymentProgressRing(
+                    progress = dailyRingProgress,
+                    ringColor = Color(0xFF34D399),
+                    trackColor = Color.White.copy(alpha = 0.18f),
+                    centerLabel = "$dailyRingPercent%",
+                    centerSubLabel = "hoy",
+                    labelColor = Color.White,
+                    size = 76.dp,
+                    strokeWidth = 7.dp
+                )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-                text = "$${formatAmount(todaySuggestedTotal)}",
-                style = MaterialTheme.typography.displaySmall.copy(
-                    fontSize = 38.sp,
-                    letterSpacing = (-0.5).sp
-                ),
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
-                modifier = Modifier.testTag("today_suggested_total_text")
-            )
+            // Crisp overview KPI pills row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = activePlansCount.toString(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Activos",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF10B981).copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = readyToPayCount.toString(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFA7F3D0)
+                        )
+                        Text(
+                            text = "Listos",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.84f)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onOpenPalettePicker,
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (overdueCount > 0) overdueTokens.accent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.16f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (overdueCount > 0) overdueTokens.accentSecondary.copy(alpha = 0.70f) else Color.White.copy(alpha = 0.14f)
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = overdueCount.toString(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (overdueCount > 0) Color.White else Color.White.copy(alpha = 0.72f)
+                        )
+                        Text(
+                            text = "Vencidos",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.88f)
+                        )
+                    }
+                }
+            }
 
             AnimatedVisibility(
                 visible = showAlreadyContributedToday,
@@ -2796,9 +3000,12 @@ fun PaymentPlanAccountCard(
         }
     }
 
+    val overduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
+    val overdueTokens = rememberOverduePaletteTokens(overduePalette)
+
     val cardContainerColor = when {
         isSelectedForBatch -> if (isDarkThemeActive) Color(0xFF132A23) else Color(0xFFECFDF5)
-        isOverdue -> if (isDarkThemeActive) Color(0xFF211A18) else Color(0xFFFAF6F4)
+        isOverdue -> Color.Transparent
         else -> MaterialTheme.colorScheme.surface
     }
 
@@ -2810,27 +3017,27 @@ fun PaymentPlanAccountCard(
                 onLongClick = onLongClick
             )
             .testTag("payment_plan_card_${plan.id}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = cardContainerColor
         ),
         border = BorderStroke(
             width = when {
                 isSelectedForBatch -> 2.dp
-                isPinned -> 1.4.dp
-                isOverdue -> 1.25.dp
+                isPinned -> 1.5.dp
+                isOverdue -> 1.5.dp
                 else -> 1.dp
             },
             color = when {
                 isSelectedForBatch -> TrafficGreen
-                isPinned -> PinStarGold.copy(alpha = 0.7f)
-                hasFullContributions && !planUi.isMarkedAsPaid -> TrafficGreen.copy(alpha = 0.55f)
-                isOverdue -> TrafficRed.copy(alpha = 0.45f)
-                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                isPinned -> PinStarGold.copy(alpha = 0.75f)
+                hasFullContributions && !planUi.isMarkedAsPaid -> TrafficGreen.copy(alpha = 0.6f)
+                isOverdue -> overdueTokens.cardBorder
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f)
             }
         ),
         elevation = CardDefaults.cardElevation(
-            defaultElevation = if (isSelectedForBatch) 4.dp else if (isPinned) 3.dp else 2.dp
+            defaultElevation = if (isSelectedForBatch) 4.dp else if (isOverdue || isPinned) 4.dp else 2.dp
         )
     ) {
         if (isSelectionMode && planUi.remainingAmount > 0.009) {
@@ -3045,86 +3252,147 @@ fun PaymentPlanAccountCard(
                 }
             }
         } else if (isOverdue) {
-            // Summarized overdue card: displays only account name, overdue date (e.g. "Vencido 14 nov"),
-            // amount to pay, star pin button, and the "Liquidar ahora" slide-to-confirm button in place of the traffic light.
-            Column(
+            // Redesigned high-contrast overdue card driven by user-selected OverdueHighlightPalette:
+            // Features a left vertical accent bar, tinted gradient wash, glowing "VENCIDO" pill,
+            // optional partial progress bar, and palette-matched "Liquidar ahora" slider.
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .testTag("overdue_plan_summary_${plan.id}"),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .height(IntrinsicSize.Min)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(overdueTokens.cardBgStart, overdueTokens.cardBgEnd)
+                        )
+                    )
+                    .testTag("overdue_plan_summary_${plan.id}")
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    modifier = Modifier
+                        .width(5.dp)
+                        .fillMaxHeight()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(overdueTokens.accent, overdueTokens.accentSecondary)
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 15.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
                     ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = formattedPlanTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (hasWhatsAppContribution) {
+                                    WhatsAppOriginBadge(
+                                        modifier = Modifier.testTag("plan_whatsapp_badge_${plan.id}")
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = overdueTokens.badgeBg,
+                                border = BorderStroke(1.dp, overdueTokens.accent.copy(alpha = 0.42f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = overdueTokens.accent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "VENCIDO • ${formatShortDueDayMonth(plan.dueDateMillis)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = overdueTokens.badgeText
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = formattedPlanTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (hasWhatsAppContribution) {
-                                WhatsAppOriginBadge(
-                                    modifier = Modifier.testTag("plan_whatsapp_badge_${plan.id}")
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "$${formatAmount(planUi.remainingAmount)}",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = overdueTokens.accent
+                                )
+                                if (planUi.paidAmount > 0.009) {
+                                    Text(
+                                        text = "Abonado $${formatAmount(planUi.paidAmount)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (!isSelectionMode) {
+                                PinCardStarButton(
+                                    isPinned = isPinned,
+                                    onTogglePin = onTogglePin,
+                                    testTag = "pin_plan_star_${plan.id}"
                                 )
                             }
                         }
-                        Text(
-                            text = "Vencido ${formatShortDueDayMonth(plan.dueDateMillis)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = TrafficRed
-                        )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "$${formatAmount(planUi.remainingAmount)}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = TrafficRed
-                        )
-                        if (!isSelectionMode) {
-                            PinCardStarButton(
-                                isPinned = isPinned,
-                                onTogglePin = onTogglePin,
-                                testTag = "pin_plan_star_${plan.id}"
-                            )
-                        }
-                    }
-                }
 
-                AnimatedVisibility(
-                    visible = !isSelectionMode,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    LongPressMarkAsPaidButton(
-                        onMarkAsPaid = onMarkAsPaid,
-                        label = "Liquidar ahora",
-                        isOverdueStyle = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .testTag("settle_overdue_plan_${plan.id}")
-                    )
+                    if (progress > 0.01f) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = overdueTokens.accent,
+                            trackColor = overdueTokens.accent.copy(alpha = 0.16f)
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = !isSelectionMode,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        LongPressMarkAsPaidButton(
+                            onMarkAsPaid = onMarkAsPaid,
+                            label = "Liquidar ahora",
+                            isOverdueStyle = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("settle_overdue_plan_${plan.id}")
+                        )
+                    }
                 }
             }
         } else if (isFarFutureScheduled) {
@@ -4635,18 +4903,58 @@ fun PaymentPlanDetailScreen(
                 }
             }
 
-            // Main Account Overview Card
+            // Main Redesigned Executive Hero Account Overview Card
             item(key = "detail_overview_card") {
+                val detailContext = LocalContext.current
+                val detailOverduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
+                val detailOverdueTokens = rememberOverduePaletteTokens(detailOverduePalette)
+                var showDetailPalettePicker by remember { mutableStateOf(false) }
+                if (showDetailPalettePicker) {
+                    OverduePalettePickerDialog(
+                        selectedPalette = detailOverduePalette,
+                        onSelectPalette = { picked ->
+                            PaymentPlanPreferences.setOverduePalette(detailContext, picked)
+                        },
+                        onDismiss = { showDetailPalettePicker = false }
+                    )
+                }
+
+                val themePreset = LocalFinFlowThemePreset.current
+                val heroBrush = when {
+                    isDetailOverdue -> Brush.linearGradient(
+                        colors = listOf(
+                            detailOverdueTokens.heroGradientStart,
+                            detailOverdueTokens.heroGradientEnd
+                        )
+                    )
+                    isFullyCompleted || hasFullContributions -> Brush.linearGradient(
+                        colors = listOf(Color(0xFF065F46), Color(0xFF0F766E))
+                    )
+                    else -> Brush.linearGradient(colors = themePreset.incomeHeroGradient)
+                }
+                val heroBorderColor = when {
+                    isDetailOverdue -> detailOverdueTokens.accent.copy(alpha = 0.65f)
+                    isFullyCompleted || hasFullContributions -> Color(0xFF34D399).copy(alpha = 0.55f)
+                    else -> Color.White.copy(alpha = 0.16f)
+                }
+                val ringAccent = when {
+                    isDetailOverdue -> detailOverdueTokens.accentSecondary
+                    isFullyCompleted || hasFullContributions -> Color(0xFF34D399)
+                    else -> Color(0xFF38BDF8)
+                }
+                val progressPercent = (progress * 100f).toInt().coerceIn(0, 100)
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    )
+                    shape = RoundedCornerShape(26.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    border = BorderStroke(1.2.dp, heroBorderColor),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(heroBrush)
                             .padding(20.dp)
                     ) {
                         Row(
@@ -4675,7 +4983,7 @@ fun PaymentPlanDetailScreen(
                                     },
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = Color.White
                                 )
                                 if (isRecurringOrInstallmentPlan && !isFlexMinPlan) {
                                     Spacer(modifier = Modifier.height(6.dp))
@@ -4685,11 +4993,8 @@ fun PaymentPlanDetailScreen(
                                             .clickable { showGlobalRecurringPlanView = true }
                                             .testTag("open_global_recurring_plan_btn"),
                                         shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                        )
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -4699,21 +5004,21 @@ fun PaymentPlanDetailScreen(
                                             Icon(
                                                 imageVector = Icons.Default.EventRepeat,
                                                 contentDescription = "Ver plan global $basePlanName",
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = Color.White,
                                                 modifier = Modifier.size(14.dp)
                                             )
                                             Text(
                                                 text = basePlanName,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = Color.White,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Icon(
                                                 imageVector = Icons.Default.ChevronRight,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = Color.White,
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         }
@@ -4721,173 +5026,225 @@ fun PaymentPlanDetailScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            if (isFullyCompleted) {
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .testTag("completed_info_badge"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = TrafficGreenBg,
-                                    border = BorderStroke(1.dp, TrafficGreen.copy(alpha = 0.5f))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                            when {
+                                isFullyCompleted -> {
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .testTag("completed_info_badge"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFF10B981).copy(alpha = 0.26f),
+                                        border = BorderStroke(1.dp, Color(0xFF6EE7B7).copy(alpha = 0.65f))
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = "Liquidado",
-                                            tint = TrafficGreen,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = "Liquidado",
+                                                tint = Color(0xFFA7F3D0),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Pagado",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                                hasFullContributions -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFF10B981).copy(alpha = 0.26f),
+                                        border = BorderStroke(1.dp, Color(0xFF6EE7B7).copy(alpha = 0.65f))
+                                    ) {
                                         Text(
-                                            text = "Pagado",
+                                            text = "Meta cumplida",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = TrafficGreen
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                         )
                                     }
                                 }
-                            } else if (hasFullContributions) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = TrafficGreenBg,
-                                    border = BorderStroke(1.dp, TrafficGreen.copy(alpha = 0.5f))
-                                ) {
-                                    Text(
-                                        text = "Meta cumplida",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = TrafficGreen,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                                isDetailOverdue -> {
+                                    Surface(
+                                        onClick = { showDetailPalettePicker = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, detailOverdueTokens.accentSecondary.copy(alpha = 0.7f)),
+                                        modifier = Modifier.testTag("detail_overdue_palette_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Palette,
+                                                contentDescription = "Cambiar estilo vencido",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "Estilo",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
 
                         val detailDueLabel = remember(plan.dueDateMillis, todayStartMillis) {
                             formatPlanDueLabel(plan.dueDateMillis, todayStartMillis) {
                                 "Vence: ${formatReadableDate(plan.dueDateMillis)} (${dayOfWeekSpanishName(plan.dueDateMillis)})"
                             }
                         }
-                        Text(
-                            text = when {
-                                isFlexMinPlan -> {
-                                    val freqText = if (planUi.flexiblePaymentFrequency != FlexiblePaymentFrequency.NONE) {
-                                        " (${planUi.flexiblePaymentFrequency.shortLabel})"
-                                    } else {
-                                        ""
-                                    }
-                                    "Regla: Abono mínimo $${formatAmount(flexMinAmount)}$freqText • Puedes abonar más cuando quieras"
-                                }
-                                isDetailOverdue -> "Vencido ${formatShortDueDayMonth(plan.dueDateMillis)}"
-                                else -> detailDueLabel
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isDetailOverdue) {
+                                detailOverdueTokens.accent.copy(alpha = 0.26f)
+                            } else {
+                                Color.White.copy(alpha = 0.12f)
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (isDetailOverdue) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isDetailOverdue) TrafficRed else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        if (hasFullContributions) {
-                            val showPendingEnCajaOnly = !isFullyCompleted &&
-                                planUi.pagadoAmount > 0.009 &&
-                                planUi.enCajaAmount > 0.009
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = if (showPendingEnCajaOnly) "PENDIENTE EN CAJA" else "TOTAL A PAGAR",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                    )
-                                    Text(
-                                        text = "$${formatAmount(if (showPendingEnCajaOnly) planUi.enCajaAmount else plan.totalAmount)}",
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = TrafficGreen
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = if (showPendingEnCajaOnly) "YA PAGADO" else "APORTADO",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                    )
-                                    Text(
-                                        text = "$${formatAmount(if (showPendingEnCajaOnly) planUi.pagadoAmount else planUi.paidAmount)}",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
+                            border = if (isDetailOverdue) {
+                                BorderStroke(1.dp, detailOverdueTokens.accentSecondary.copy(alpha = 0.65f))
+                            } else {
+                                null
                             }
-                        } else {
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column {
-                                    Text(
-                                        text = "META TOTAL",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                    )
-                                    Text(
-                                        text = "$${formatAmount(plan.totalAmount)}",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                if (isDetailOverdue) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = "APORTADO",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                    )
-                                    Text(
-                                        text = "$${formatAmount(planUi.paidAmount)}",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = TrafficGreen
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = "RESTANTE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                    )
-                                    Text(
-                                        text = "$${formatAmount(planUi.remainingAmount)}",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
+                                Text(
+                                    text = when {
+                                        isFlexMinPlan -> {
+                                            val freqText = if (planUi.flexiblePaymentFrequency != FlexiblePaymentFrequency.NONE) {
+                                                " (${planUi.flexiblePaymentFrequency.shortLabel})"
+                                            } else {
+                                                ""
+                                            }
+                                            "Abono mínimo $${formatAmount(flexMinAmount)}$freqText • Libre"
+                                        }
+                                        isDetailOverdue -> "VENCIDO EL ${formatShortDueDayMonth(plan.dueDateMillis).uppercase(Locale.ROOT)}"
+                                        else -> detailDueLabel
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isDetailOverdue) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = Color.White
+                                )
                             }
+                        }
 
-                            Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(18.dp))
 
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(10.dp)
-                                    .clip(RoundedCornerShape(5.dp)),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f)
+                        // Centerpiece Circular Progress Ring + Key Financial Figures
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            PaymentProgressRing(
+                                progress = if (hasFullContributions) 1f else progress,
+                                ringColor = ringAccent,
+                                trackColor = Color.White.copy(alpha = 0.18f),
+                                centerLabel = if (hasFullContributions) "100%" else "$progressPercent%",
+                                centerSubLabel = "avance",
+                                labelColor = Color.White,
+                                size = 86.dp,
+                                strokeWidth = 8.dp
                             )
 
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val showPendingEnCajaOnly = hasFullContributions &&
+                                    !isFullyCompleted &&
+                                    planUi.pagadoAmount > 0.009 &&
+                                    planUi.enCajaAmount > 0.009
+                                Column {
+                                    Text(
+                                        text = when {
+                                            showPendingEnCajaOnly -> "PENDIENTE EN CAJA"
+                                            hasFullContributions -> "TOTAL LIQUIDADO"
+                                            else -> "RESTANTE POR REUNIR"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        letterSpacing = 0.6.sp,
+                                        color = Color.White.copy(alpha = 0.78f)
+                                    )
+                                    Text(
+                                        text = "$${formatAmount(
+                                            when {
+                                                showPendingEnCajaOnly -> planUi.enCajaAmount
+                                                hasFullContributions -> plan.totalAmount
+                                                else -> planUi.remainingAmount
+                                            }
+                                        )}",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "META TOTAL",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.70f),
+                                            fontSize = 10.sp
+                                        )
+                                        Text(
+                                            text = "$${formatAmount(plan.totalAmount)}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "APORTADO",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.70f),
+                                            fontSize = 10.sp
+                                        )
+                                        Text(
+                                            text = "$${formatAmount(planUi.paidAmount)}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF6EE7B7)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!hasFullContributions) {
+                            Spacer(modifier = Modifier.height(14.dp))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -4895,64 +5252,67 @@ fun PaymentPlanDetailScreen(
                             ) {
                                 Surface(
                                     modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color.Black.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Savings,
                                             contentDescription = null,
-                                            tint = TrafficGreen,
+                                            tint = Color(0xFF34D399),
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Column {
                                             Text(
                                                 text = "EN CAJA",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = Color.White.copy(alpha = 0.72f),
+                                                fontSize = 10.sp
                                             )
                                             Text(
                                                 text = "$${formatAmount(planUi.enCajaAmount)}",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                color = TrafficGreen
+                                                color = Color(0xFF6EE7B7)
                                             )
                                         }
                                     }
                                 }
 
-                                val directBlue = if (isDarkThemeActive) Color(0xFF60A5FA) else Color(0xFF2563EB)
                                 Surface(
                                     modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color.Black.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = null,
-                                            tint = directBlue,
+                                            tint = Color(0xFF93C5FD),
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Column {
                                             Text(
                                                 text = "PAGADO",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = Color.White.copy(alpha = 0.72f),
+                                                fontSize = 10.sp
                                             )
                                             Text(
                                                 text = "$${formatAmount(planUi.pagadoAmount)}",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                color = directBlue
+                                                color = Color(0xFFBFDBFE)
                                             )
                                         }
                                     }
@@ -4964,7 +5324,7 @@ fun PaymentPlanDetailScreen(
 
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Box(modifier = Modifier.padding(12.dp)) {
@@ -4975,7 +5335,7 @@ fun PaymentPlanDetailScreen(
                                     }
                                 }
                             } else if (isDetailOverdue) {
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(14.dp))
                                 LongPressMarkAsPaidButton(
                                     onMarkAsPaid = onMarkPlanAsPaid,
                                     label = "Liquidar ahora",
@@ -5782,16 +6142,19 @@ private fun LongPressMarkAsPaidButton(
         label = "armedTransition"
     )
 
-    // Distinct palettes: Overdue ("Liquidar ahora") uses refined muted terracotta-copper
-    // aligned with the Executive Slate theme; regular completed plans use emerald green.
-    val idleStartColor = if (isOverdueStyle) Color(0xFF7C3A2D) else Color(0xFF047857)
-    val idleEndColor = if (isOverdueStyle) Color(0xFFA0523E) else Color(0xFF10B981)
-    val trackDarkColor = if (isOverdueStyle) Color(0xFF281A17) else Color(0xFF064E3B)
-    val trackMidColor = if (isOverdueStyle) Color(0xFF422722) else Color(0xFF065F46)
-    val fillBrightColor = if (isOverdueStyle) Color(0xFF964B3A) else Color(0xFF10B981)
-    val fillLuminousColor = if (isOverdueStyle) Color(0xFFC27B63) else Color(0xFF34D399)
-    val accentBorderColor = if (isOverdueStyle) Color(0xFFC27B63) else Color(0xFF34D399)
-    val thumbArrowTint = if (isOverdueStyle) Color(0xFF7C3A2D) else Color(0xFF047857)
+    val overduePalette by PaymentPlanPreferences.overduePaletteFlow.collectAsStateWithLifecycle()
+    val overdueTokens = rememberOverduePaletteTokens(overduePalette)
+
+    // Overdue ("Liquidar ahora") dynamically reflects the user-selected OverdueHighlightPalette;
+    // regular completed plans use emerald green.
+    val idleStartColor = if (isOverdueStyle) overdueTokens.sliderStart else Color(0xFF047857)
+    val idleEndColor = if (isOverdueStyle) overdueTokens.sliderEnd else Color(0xFF10B981)
+    val trackDarkColor = if (isOverdueStyle) overdueTokens.sliderTrackDark else Color(0xFF064E3B)
+    val trackMidColor = if (isOverdueStyle) overdueTokens.sliderTrackMid else Color(0xFF065F46)
+    val fillBrightColor = if (isOverdueStyle) overdueTokens.sliderFillBright else Color(0xFF10B981)
+    val fillLuminousColor = if (isOverdueStyle) overdueTokens.sliderFillGlow else Color(0xFF34D399)
+    val accentBorderColor = if (isOverdueStyle) overdueTokens.sliderFillGlow else Color(0xFF34D399)
+    val thumbArrowTint = if (isOverdueStyle) overdueTokens.sliderThumbTint else Color(0xFF047857)
 
     val currentOnMarkAsPaid by rememberUpdatedState(onMarkAsPaid)
 

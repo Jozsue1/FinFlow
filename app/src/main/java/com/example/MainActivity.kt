@@ -239,6 +239,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
+import com.example.ui.screens.PosJosueScreen
+import com.example.ui.viewmodel.PosJosueViewModel
+
 enum class LedgerTab(val titleRes: Int) {
     HOME(R.string.app_name),
     INCOME(R.string.nav_income),
@@ -255,7 +258,8 @@ enum class LedgerTab(val titleRes: Int) {
     PAYROLL(R.string.nav_expenses),
     VEHICLES(R.string.nav_vehicles),
     AGUINALDOS(R.string.nav_aguinaldos),
-    VAULT(R.string.nav_vault)
+    VAULT(R.string.nav_vault),
+    POS_JOSUE(R.string.nav_pos_josue)
 }
 
 class MainActivity : FragmentActivity() {
@@ -651,6 +655,17 @@ fun AuthenticatedLedgerShell(
 
     val vaultViewModel: VaultViewModel = viewModel()
     val vaultUiState by vaultViewModel.uiState.collectAsStateWithLifecycle()
+    val posJosueViewModel: PosJosueViewModel = viewModel(
+        key = "pos_josue_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                PosJosueViewModel(app.applicationContext, currentUserId)
+            }
+        }
+    )
 
     // Handle Back button on non-home tabs (closes keyboard first if open; navigates on second tap)
     BackHandler(
@@ -1198,7 +1213,7 @@ fun AuthenticatedLedgerShell(
             .filterNot { it in favSet }
         (favoriteTabs + remainingWorkspace + extraDrawerTabs)
             .distinct()
-            .filterNot { it == LedgerTab.VAULT }
+            .filterNot { it == LedgerTab.VAULT || it == LedgerTab.POS_JOSUE }
     }
 
     val underlyingTab = if (currentTab == LedgerTab.SETTINGS) {
@@ -1241,7 +1256,8 @@ fun AuthenticatedLedgerShell(
             if (currentTab == LedgerTab.HOME ||
                 currentTab == LedgerTab.ASSISTANT ||
                 currentTab == LedgerTab.SETTINGS ||
-                currentTab == LedgerTab.VAULT
+                currentTab == LedgerTab.VAULT ||
+                currentTab == LedgerTab.POS_JOSUE
             ) return@collect
             val swipedTab = pagerTabs.getOrNull(pageIdx)
             if (swipedTab != null && swipedTab != currentTab) {
@@ -1374,6 +1390,11 @@ fun AuthenticatedLedgerShell(
                             LedgerTab.AGUINALDOS,
                             "Aguinaldos" to getLedgerTabModernIcon(LedgerTab.AGUINALDOS),
                             "drawer_item_aguinaldos"
+                        ),
+                        Triple(
+                            LedgerTab.POS_JOSUE,
+                            "Punto de Venta (Josué)" to getLedgerTabModernIcon(LedgerTab.POS_JOSUE),
+                            "drawer_item_pos_josue"
                         ),
                         Triple(
                             LedgerTab.VAULT,
@@ -1757,6 +1778,7 @@ fun AuthenticatedLedgerShell(
                 currentTab != LedgerTab.VEHICLES &&
                 currentTab != LedgerTab.AGUINALDOS &&
                 currentTab != LedgerTab.VAULT &&
+                currentTab != LedgerTab.POS_JOSUE &&
                 !isShowingFullScreenPlanDetail &&
                 !(currentTab == LedgerTab.PAYMENT_PLAN && isPaymentPlanMultiSelectActive) &&
                 !(currentTab == LedgerTab.EXPENSES && isExpenseMultiSelectActive)
@@ -1811,6 +1833,7 @@ fun AuthenticatedLedgerShell(
                 currentTab != LedgerTab.SETTINGS &&
                 currentTab != LedgerTab.ASSISTANT &&
                 currentTab != LedgerTab.VAULT &&
+                currentTab != LedgerTab.POS_JOSUE &&
                 !isShowingFullScreenPlanDetail &&
                 !(currentTab == LedgerTab.PAYMENT_PLAN && isPaymentPlanMultiSelectActive) &&
                 !(currentTab == LedgerTab.EXPENSES && isExpenseMultiSelectActive) &&
@@ -2546,6 +2569,13 @@ fun AuthenticatedLedgerShell(
                                     userId = currentUserId,
                                     isActiveTab = currentTab == LedgerTab.VAULT,
                                     vaultViewModel = vaultViewModel
+                                )
+                            }
+                            LedgerTab.POS_JOSUE -> {
+                                PosJosueScreen(
+                                    viewModel = posJosueViewModel,
+                                    productionPresets = productionPresets,
+                                    pointsOfSale = currentDashboardData.pointsOfSale
                                 )
                             }
                             LedgerTab.SETTINGS -> {}

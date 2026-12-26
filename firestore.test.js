@@ -1078,5 +1078,66 @@ test("VaultItem (SAT/IDENTITY/PROPERTY) and VaultFileChunk rules enforce encrypt
   await assertSucceeds(satRef.delete());
 });
 
+test("PosRouteSale rules enforce GPS bounds, positive quantity, and multi-user isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const saleRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("pos_route_sales")
+    .doc("pos_sale_1");
+
+  const validSale = {
+    userId: ALICE_UID,
+    posKey: "JOSUE",
+    posName: "Josué",
+    dateKey: "2026-12-26",
+    quantity: 4,
+    unitPrice: 20.0,
+    totalAmount: 80.0,
+    latitude: 20.6736,
+    longitude: -103.344,
+    accuracyMeters: 12.5,
+    hasGpsFix: true,
+    soldAtMillis: Date.now() - 1000,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("pos_route_sales").doc("pos_sale_1").set(validSale)
+  );
+
+  // Invalid latitude (> 90) denied
+  await assertFails(
+    saleRef.set({ ...validSale, latitude: 123.45 })
+  );
+
+  // Zero quantity denied
+  await assertFails(
+    saleRef.set({ ...validSale, quantity: 0 })
+  );
+
+  // Valid GPS sale succeeds
+  await assertSucceeds(saleRef.set(validSale));
+
+  // Cross-user read denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("pos_route_sales").doc("pos_sale_1").get()
+  );
+
+  // Owner list succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("pos_route_sales").get()
+  );
+
+  // Owner delete (undo sale) succeeds
+  await assertSucceeds(saleRef.delete());
+});
+
 
 

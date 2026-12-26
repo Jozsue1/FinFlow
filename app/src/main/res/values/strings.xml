@@ -12,6 +12,7 @@
     <string name="nav_vehicles">Mis Autos</string>
     <string name="nav_aguinaldos">Aguinaldos</string>
     <string name="nav_vault">Bóveda Segura</string>
+    <string name="nav_pos_josue">Punto de Venta</string>
     <string name="add_income">Agregar Ingreso</string>
     <string name="add_expense">Agregar Gasto</string>
     <string name="add_category">Agregar Categoría</string>

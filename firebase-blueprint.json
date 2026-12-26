@@ -767,6 +767,32 @@
         "userId", "fileId", "chunkIndex", "totalChunks", "encryptedChunkBase64",
         "ivBase64", "aadVersion", "createdAt", "updatedAt"
       ]
+    },
+    "PosRouteSale": {
+      "title": "PosRouteSale",
+      "description": "Fast street Point of Sale transaction for Josué capturing gordita quantity, total amount, and real-time GPS lat/lng coordinates for adaptive sales route optimization.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "posKey": { "type": "string" },
+        "posName": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "unitPrice": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "hasGpsFix": { "type": "boolean" },
+        "soldAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "posKey", "posName", "dateKey", "quantity", "unitPrice",
+        "totalAmount", "latitude", "longitude", "accuracyMeters", "hasGpsFix",
+        "soldAtMillis", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -859,6 +885,10 @@
     "/users/{userId}/vault_files/{chunkDocId}": {
       "schema": { "$ref": "#/entities/VaultFileChunk" },
       "description": "User-scoped end-to-end AES-256-GCM encrypted binary file chunks (.cer, .key, PDF, images) loaded on demand."
+    },
+    "/users/{userId}/pos_route_sales/{saleId}": {
+      "schema": { "$ref": "#/entities/PosRouteSale" },
+      "description": "User-scoped Josué POS quick sales with GPS coordinates for live hotspot clustering and optimal route generation."
     }
   }
 }

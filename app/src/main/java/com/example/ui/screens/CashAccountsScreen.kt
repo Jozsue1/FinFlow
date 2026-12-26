@@ -9,10 +9,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -309,6 +316,15 @@ fun CashAccountsScreen(
         accounts.chunked(2)
     }
 
+    var isWhereIsMoneyExpanded by rememberSaveable { mutableStateOf(false) }
+    val whereIsMoneyChevronRotation by animateFloatAsState(
+        targetValue = if (isWhereIsMoneyExpanded) 180f else 0f,
+        label = "whereIsMoneyChevronRotation"
+    )
+    val totalInListedAccounts = remember(accounts) {
+        accounts.sumOf { it.availableBalance }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -334,79 +350,191 @@ fun CashAccountsScreen(
                 )
             }
 
-            // 2. "¿EN DÓNDE ESTÁ EL DINERO?" Section Header
-            item(key = "where_is_the_money_header") {
-                Row(
+            // 2. Collapsible "¿Dónde está el dinero?" Dropdown Card (collapsed by default to keep screen compact)
+            item(key = "where_is_the_money_collapsible") {
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "¿EN DÓNDE ESTÁ EL DINERO?",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp,
-                        color = if (isDarkThemeActive) Color(0xFF94A3B8) else Color(0xFF64748B),
-                        modifier = Modifier.testTag("where_is_the_money_title")
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = {
-                                transferPreselectedFromId = null
-                                showTransferDialog = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("open_transfer_dialog_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SwapHoriz,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Transferir", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        .testTag("where_is_the_money_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isWhereIsMoneyExpanded) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
                         }
-                        TextButton(
-                            onClick = { showAddAccountDialog = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("header_add_account_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text("Cuenta", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // 3. Compact 2-Column Grid of Account Mini-Cards
-            items(
-                items = accountPairs,
-                key = { pair -> pair.joinToString("_") { it.account.id } }
-            ) { rowAccounts ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isWhereIsMoneyExpanded) 3.dp else 1.dp)
                 ) {
-                    rowAccounts.forEach { accountUi ->
-                        AccountMiniCard(
-                            accountUi = accountUi,
-                            onClick = { selectedAccountIdForDetail = accountUi.account.id },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    if (rowAccounts.size == 1) {
-                        AddAccountMiniCard(
-                            onClick = { showAddAccountDialog = true },
-                            modifier = Modifier.weight(1f)
-                        )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clickable { isWhereIsMoneyExpanded = !isWhereIsMoneyExpanded }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("where_is_the_money_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.AccountBalanceWallet,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "¿Dónde está el dinero?",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.testTag("where_is_the_money_title")
+                                    )
+                                    Text(
+                                        text = "${accounts.size} ${if (accounts.size == 1) "cuenta" else "cuentas"} • $${formatAmount(totalInListedAccounts)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                ) {
+                                    Text(
+                                        text = if (isWhereIsMoneyExpanded) "Ocultar" else "Ver",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.ExpandMore,
+                                    contentDescription = if (isWhereIsMoneyExpanded) {
+                                        "Ocultar cuentas"
+                                    } else {
+                                        "Mostrar dónde está el dinero"
+                                    },
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .rotate(whereIsMoneyChevronRotation)
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = isWhereIsMoneyExpanded,
+                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            transferPreselectedFromId = null
+                                            showTransferDialog = true
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("open_transfer_dialog_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SwapHoriz,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Transferir",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showAddAccountDialog = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("header_add_account_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Nueva Cuenta",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                accountPairs.forEach { rowAccounts ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        rowAccounts.forEach { accountUi ->
+                                            AccountMiniCard(
+                                                accountUi = accountUi,
+                                                onClick = { selectedAccountIdForDetail = accountUi.account.id },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (rowAccounts.size == 1) {
+                                            AddAccountMiniCard(
+                                                onClick = { showAddAccountDialog = true },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

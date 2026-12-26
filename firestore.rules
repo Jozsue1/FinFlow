@@ -311,6 +311,23 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidPosRouteSale(data, userId) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.posKey is string && data.posKey.size() >= 1 && data.posKey.size() <= 32 &&
+             data.posName is string && data.posName.size() >= 1 && data.posName.size() <= 80 &&
+             data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
+             isNumber(data.quantity) && data.quantity >= 1 && data.quantity <= 500 &&
+             isNumber(data.unitPrice) && data.unitPrice >= 0 && data.unitPrice <= 10000 &&
+             isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 500000 &&
+             isNumber(data.latitude) && data.latitude >= -90 && data.latitude <= 90 &&
+             isNumber(data.longitude) && data.longitude >= -180 && data.longitude <= 180 &&
+             isNumber(data.accuracyMeters) && data.accuracyMeters >= 0 && data.accuracyMeters <= 50000 &&
+             data.hasGpsFix is bool &&
+             isNumber(data.soldAtMillis) && data.soldAtMillis > 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidVaultFileChunk(data, userId) {
       return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
              data.fileId is string && data.fileId.size() >= 4 && data.fileId.size() <= 128 &&
@@ -985,6 +1002,44 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(chunkDocId) &&
+                         request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
+      }
+
+      // 19. POS Josué Quick Sales with GPS Coordinates for Adaptive Route Optimization
+      match /pos_route_sales/{saleId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'posKey', 'posName', 'dateKey', 'quantity',
+                           'unitPrice', 'totalAmount', 'latitude', 'longitude',
+                           'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'posKey', 'posName', 'dateKey', 'quantity',
+                           'unitPrice', 'totalAmount', 'latitude', 'longitude',
+                           'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPosRouteSale(incoming(), userId);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidPosRouteSale(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'quantity', 'unitPrice', 'totalAmount', 'latitude', 'longitude',
+                           'accuracyMeters', 'hasGpsFix', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
                          request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
       }
     }

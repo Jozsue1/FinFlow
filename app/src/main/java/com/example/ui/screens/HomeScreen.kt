@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Factory
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Star
@@ -112,6 +113,7 @@ object HomeFavoritesStore {
         LedgerTab.AGUINALDOS,
         LedgerTab.PRODUCTION,
         LedgerTab.POINTS_OF_SALE,
+        LedgerTab.POS_JOSUE,
         LedgerTab.VAULT
     )
 
@@ -149,6 +151,7 @@ fun getLedgerTabModernIcon(tab: LedgerTab): ImageVector {
         LedgerTab.ASSISTANT -> Icons.Rounded.SmartToy
         LedgerTab.SETTINGS -> Icons.Rounded.Settings
         LedgerTab.VAULT -> Icons.Rounded.VerifiedUser
+        LedgerTab.POS_JOSUE -> Icons.Rounded.PointOfSale
     }
 }
 
@@ -170,6 +173,7 @@ fun getLedgerTabShortLabel(tab: LedgerTab): String {
         LedgerTab.ASSISTANT -> "Asistente"
         LedgerTab.SETTINGS -> "Ajustes"
         LedgerTab.VAULT -> "Bóveda"
+        LedgerTab.POS_JOSUE -> "POS Josué"
     }
 }
 
@@ -191,6 +195,7 @@ fun getLedgerTabFullTitle(tab: LedgerTab): String {
         LedgerTab.ASSISTANT -> "Asistente"
         LedgerTab.SETTINGS -> "Ajustes"
         LedgerTab.VAULT -> "Bóveda Segura"
+        LedgerTab.POS_JOSUE -> "Punto de Venta"
     }
 }
 
@@ -378,8 +383,16 @@ fun HomeScreen(
                 accentColor = emeraldTone
             ),
             HomeShortcutSpec(
-                tab = LedgerTab.VAULT,
+                tab = LedgerTab.POS_JOSUE,
                 defaultOrder = 10,
+                title = "Punto de Venta",
+                metricText = "Josué • Ruta GPS",
+                icon = getLedgerTabModernIcon(LedgerTab.POS_JOSUE),
+                accentColor = emeraldTone
+            ),
+            HomeShortcutSpec(
+                tab = LedgerTab.VAULT,
+                defaultOrder = 11,
                 title = "Bóveda Segura",
                 metricText = "AES-256 • Privada",
                 icon = getLedgerTabModernIcon(LedgerTab.VAULT),
