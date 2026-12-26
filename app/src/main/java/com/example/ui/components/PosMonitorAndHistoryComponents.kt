@@ -606,12 +606,12 @@ fun PosMonitorTabContent(
                             modifier = Modifier.size(36.dp)
                         )
                         Text(
-                            text = "Sin otros puntos de venta configurados",
+                            text = "Sin puntos de venta con producción hoy",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Registra puntos de venta y asigna el correo de Google de cada empleado en la sección Empleados para ver aquí su avance en vivo.",
+                            text = "Solo aparecen los puntos de venta que tienen producción asignada en Producción. Cada día el contador se reinicia automáticamente con la nueva producción.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

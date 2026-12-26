@@ -19,6 +19,7 @@ import com.example.location.PosRouteOptimizer
 import com.example.util.AdminSaleBellPlayer
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,6 +108,7 @@ class PosJosueViewModel(
     init {
         loadTodayManualAdjustment()
         observeAllPosSales()
+        startDayRolloverWatcher()
     }
 
     override fun onCleared() {
@@ -120,6 +122,28 @@ class PosJosueViewModel(
         val dateKey = PosRouteSale.todayDateKey()
         val savedAdj = prefs.getLong(adjustmentPrefKey(dateKey), 0L)
         _uiState.update { it.copy(todayDateKey = dateKey, manualAdjustmentPieces = savedAdj) }
+    }
+
+    /**
+     * Watches for day change (midnight rollover) so daily counters for Josué and Monitor
+     * automatically reset to 0 with the new day's production without needing an app restart.
+     */
+    private fun startDayRolloverWatcher() {
+        viewModelScope.launch {
+            while (true) {
+                delay(30_000L)
+                val currentKey = PosRouteSale.todayDateKey()
+                if (currentKey != _uiState.value.todayDateKey) {
+                    loadTodayManualAdjustment()
+                    recomputeDerivedUiState(remoteAlertBanner = null)
+                    syncEmployeeAccessDirectory(
+                        employees = latestEmployees,
+                        pointsOfSale = latestPointsOfSale,
+                        productionByPoint = latestProductionByPoint
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -296,10 +320,17 @@ class PosJosueViewModel(
         val monitorSoldPieces = monitorList.sumOf { it.soldTodayPieces }
         val monitorRevenue = monitorList.sumOf { it.soldTodayRevenue }
 
+        val todayAdjustment = if (_uiState.value.todayDateKey != todayKey) {
+            prefs.getLong(adjustmentPrefKey(todayKey), 0L)
+        } else {
+            _uiState.value.manualAdjustmentPieces
+        }
+
         _uiState.update { state ->
             state.copy(
                 isLoading = false,
                 todayDateKey = todayKey,
+                manualAdjustmentPieces = todayAdjustment,
                 allSales = josueSales,
                 todaySales = todayList,
                 soldTodayPieces = soldPieces,
@@ -323,27 +354,17 @@ class PosJosueViewModel(
             it.dateKey == todayKey && ProductionPreset.canonicalPosKey(it.posKey) != "JOSUE"
         }
 
-        // Collect all non-Josué canonical POS keys from catalog, active production, employees, and today's sales
-        val canonicalKeys = linkedSetOf<String>()
-        latestPointsOfSale
-            .filter { it.isActive }
-            .forEach { pos ->
-                val key = ProductionPreset.canonicalPosKey(pos.name)
-                if (key.isNotBlank() && key != "JOSUE") canonicalKeys.add(key)
+        // Only show Points of Sale that actually have active production assigned (> 0 pieces).
+        // If a point with production has 0 sales today, it still shows cleanly at 0 sold and resets next day.
+        val canonicalKeys = latestProductionByPoint.entries
+            .filter { (key, prod) ->
+                key.isNotBlank() &&
+                    key != "JOSUE" &&
+                    key != "PEDIDOS" &&
+                    prod.totalPieces > 0L
             }
-        latestProductionByPoint.keys.forEach { key ->
-            if (key.isNotBlank() && key != "JOSUE" && key != "PEDIDOS") canonicalKeys.add(key)
-        }
-        latestEmployees
-            .filter { it.isActive && it.assignedPosName.isNotBlank() }
-            .forEach { emp ->
-                val key = ProductionPreset.canonicalPosKey(emp.assignedPosName)
-                if (key.isNotBlank() && key != "JOSUE") canonicalKeys.add(key)
-            }
-        todayRemoteSales.forEach { sale ->
-            val key = ProductionPreset.canonicalPosKey(sale.posKey.ifBlank { sale.posName })
-            if (key.isNotBlank() && key != "JOSUE") canonicalKeys.add(key)
-        }
+            .map { it.key }
+            .toCollection(linkedSetOf())
 
         val defaultPrice = latestPointsOfSale.firstOrNull { it.sellingPrice > 0.0 }?.sellingPrice ?: 20.0
 

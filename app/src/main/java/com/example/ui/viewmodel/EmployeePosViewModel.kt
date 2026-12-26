@@ -10,6 +10,7 @@ import com.example.data.repository.PosRouteSaleRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +76,7 @@ class EmployeePosViewModel(
     private val normalizedEmail = PosEmployeeAccess.normalizeEmail(employeeEmail)
     private var salesObserverJob: Job? = null
     private var observedOwnerAndPos: Pair<String, String>? = null
+    private var latestPosSales: List<PosRouteSale> = emptyList()
 
     private val _uiState = MutableStateFlow(
         EmployeePosUiState(
@@ -88,6 +90,19 @@ class EmployeePosViewModel(
     init {
         observeAccessDocument(initialAccess)
         startObservingPosSales(initialAccess.ownerUserId, initialAccess.posKey)
+        startDayRolloverWatcher()
+    }
+
+    private fun startDayRolloverWatcher() {
+        viewModelScope.launch {
+            while (true) {
+                delay(30_000L)
+                val currentKey = PosRouteSale.todayDateKey()
+                if (currentKey != _uiState.value.todayDateKey) {
+                    recomputeSalesState(latestPosSales)
+                }
+            }
+        }
     }
 
     private fun observeAccessDocument(fallback: PosEmployeeAccess) {
@@ -134,21 +149,26 @@ class EmployeePosViewModel(
                     }
                 }
                 .collect { posSales ->
-                    val todayKey = PosRouteSale.todayDateKey()
-                    val todayList = posSales.filter { it.dateKey == todayKey }
-                    val grouped = groupSalesByDay(posSales, todayKey)
-                    _uiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            todayDateKey = todayKey,
-                            todaySales = todayList,
-                            soldTodayPieces = todayList.sumOf { it.quantity },
-                            soldTodayRevenue = todayList.sumOf { it.totalAmount },
-                            todaySalesCount = todayList.size,
-                            historyByDay = grouped
-                        )
-                    }
+                    latestPosSales = posSales
+                    recomputeSalesState(posSales)
                 }
+        }
+    }
+
+    private fun recomputeSalesState(posSales: List<PosRouteSale>) {
+        val todayKey = PosRouteSale.todayDateKey()
+        val todayList = posSales.filter { it.dateKey == todayKey }
+        val grouped = groupSalesByDay(posSales, todayKey)
+        _uiState.update { state ->
+            state.copy(
+                isLoading = false,
+                todayDateKey = todayKey,
+                todaySales = todayList,
+                soldTodayPieces = todayList.sumOf { it.quantity },
+                soldTodayRevenue = todayList.sumOf { it.totalAmount },
+                todaySalesCount = todayList.size,
+                historyByDay = grouped
+            )
         }
     }
 
