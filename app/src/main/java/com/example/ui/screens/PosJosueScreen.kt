@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
@@ -113,8 +114,10 @@ import com.example.data.model.RouteHotspot
 import com.example.location.PosRouteOptimizer
 import com.example.ui.components.DailyRouteDetailDialog
 import com.example.ui.components.DailyRouteHistoryCard
+import com.example.ui.components.PosDayProgressDetailDialog
 import com.example.ui.components.PosMonitorTabContent
 import com.example.ui.components.PosPaymentCheckoutDialog
+import com.example.ui.components.PosSlimAnimatedProgressBar
 import com.example.ui.components.StreetRouteMapView
 import com.example.ui.components.toStreetMapPins
 import com.example.ui.theme.LocalFinFlowThemePreset
@@ -220,6 +223,7 @@ fun PosJosueScreen(
     var showExtendedKeypad by rememberSaveable { mutableStateOf(false) }
     var showInventoryAdjustDialog by rememberSaveable { mutableStateOf(false) }
     var showLunchConfigDialog by rememberSaveable { mutableStateOf(false) }
+    var showDayDetailDialog by rememberSaveable { mutableStateOf(false) }
     var showPaymentCheckoutDialog by rememberSaveable { mutableStateOf(false) }
     var selectedHistoryDateKey by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -244,6 +248,40 @@ fun PosJosueScreen(
                 showExtendedKeypad = false
             },
             onDismiss = { showExtendedKeypad = false }
+        )
+    }
+
+    if (showDayDetailDialog) {
+        PosDayProgressDetailDialog(
+            posName = uiState.posDisplayName,
+            remainingPieces = uiState.remainingInventory,
+            totalDailyPieces = uiState.totalDailyInventory,
+            productionAssignedPieces = uiState.productionAssignedPieces,
+            productionBreakdownLabel = uiState.productionBreakdownLabel,
+            manualAdjustmentPieces = uiState.manualAdjustmentPieces,
+            soldTodayPieces = uiState.soldTodayPieces,
+            soldTodayRevenue = uiState.soldTodayRevenue,
+            todaySalesCount = uiState.todaySalesCount,
+            unitPrice = uiState.unitPrice,
+            progressFraction = uiState.inventorySoldProgress,
+            todayManualDiscountTotal = uiState.todayManualDiscountTotal,
+            todayDiscountedSalesCount = uiState.todayDiscountedSalesCount,
+            todaySales = uiState.todaySales,
+            configuredLunchPieces = uiState.configuredLunchPieces,
+            lunchPiecesToday = uiState.lunchPiecesToday,
+            isLunchActive = uiState.isLunchActiveToday,
+            isTogglingLunch = uiState.isTogglingLunch,
+            onToggleLunch = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.toggleTodayLunch()
+            },
+            onConfigureLunch = if (josuePointOfSale != null && onUpdatePointOfSale != null) {
+                { showLunchConfigDialog = true }
+            } else {
+                null
+            },
+            onOpenInventoryAdjust = { showInventoryAdjustDialog = true },
+            onDismiss = { showDayDetailDialog = false }
         )
     }
 
@@ -280,8 +318,8 @@ fun PosJosueScreen(
             totalAmount = selectedQuantity * uiState.unitPrice,
             isRecordingSale = uiState.isRecordingSale,
             errorMessage = uiState.errorMessage,
-            onConfirmPayment = {
-                viewModel.recordQuickSale(selectedQuantity) {
+            onConfirmPayment = { manualDiscount ->
+                viewModel.recordQuickSale(selectedQuantity, manualDiscount) {
                     selectedQuantity = 1
                     showPaymentCheckoutDialog = false
                 }
@@ -440,16 +478,15 @@ fun PosJosueScreen(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         showExtendedKeypad = true
                     },
+                    onOpenDayDetail = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showDayDetailDialog = true
+                    },
                     onOpenInventoryAdjust = { showInventoryAdjustDialog = true },
                     onOpenRouteTab = { selectedTab = 1 },
                     onToggleLunch = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.toggleTodayLunch()
-                    },
-                    onConfigureLunch = if (josuePointOfSale != null && onUpdatePointOfSale != null) {
-                        { showLunchConfigDialog = true }
-                    } else {
-                        null
                     },
                     onConfirmSale = {
                         if (selectedQuantity > 0 && !uiState.isRecordingSale) {
@@ -606,14 +643,13 @@ private fun PosQuickSellTabContent(
     selectedQuantity: Int,
     onSelectQuantity: (Int) -> Unit,
     onOpenExtendedKeypad: () -> Unit,
+    onOpenDayDetail: () -> Unit,
     onOpenInventoryAdjust: () -> Unit,
     onOpenRouteTab: () -> Unit,
     onToggleLunch: () -> Unit,
-    onConfigureLunch: (() -> Unit)? = null,
     onConfirmSale: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val themePreset = LocalFinFlowThemePreset.current
     val totalAmount = selectedQuantity * uiState.unitPrice
     val isSoldOutForToday = uiState.totalDailyInventory > 0L && uiState.remainingInventory == 0L
 
@@ -623,117 +659,16 @@ private fun PosQuickSellTabContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Daily Inventory Progress Card — hidden automatically when the finished summary banner is active
+        // 1. Slim Animated Progress Bar — tap to open full detail card (including Almuerzo & deductions)
         if (!isSoldOutForToday) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pos_josue_inventory_card"),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.linearGradient(themePreset.incomeHeroGradient))
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "PUNTO DE VENTA • ${uiState.posDisplayName.uppercase(Locale.ROOT)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                color = Color.White.copy(alpha = 0.78f)
-                            )
-                            Row(
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "${uiState.remainingInventory}",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White,
-                                    modifier = Modifier.testTag("pos_remaining_inventory_text")
-                                )
-                                Text(
-                                    text = "disponibles de ${uiState.totalDailyInventory}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.padding(bottom = 4.dp)
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = onOpenInventoryAdjust,
-                            modifier = Modifier.testTag("pos_adjust_inventory_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "Ajustar inventario del día",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
-                    LinearProgressIndicator(
-                        progress = { uiState.inventorySoldProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = Color(0xFF34D399),
-                        trackColor = Color.White.copy(alpha = 0.20f)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = buildString {
-                                append("Producción: ${uiState.productionAssignedPieces}")
-                                if (uiState.productionBreakdownLabel.isNotBlank()) {
-                                    append(" (${uiState.productionBreakdownLabel})")
-                                }
-                                if (uiState.manualAdjustmentPieces != 0L) {
-                                    val sign = if (uiState.manualAdjustmentPieces > 0) "+" else ""
-                                    append(" $sign${uiState.manualAdjustmentPieces}")
-                                }
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.84f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = buildString {
-                                append("Vendidas: ${uiState.soldTodayPieces}")
-                                if (uiState.lunchPiecesToday > 0L) {
-                                    append(" • Alm: ${uiState.lunchPiecesToday}")
-                                }
-                                append(" • $${formatAmount(uiState.soldTodayRevenue)}")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFA7F3D0)
-                        )
-                    }
-                }
-            }
+            PosSlimAnimatedProgressBar(
+                progress = uiState.inventorySoldProgress,
+                remainingPieces = uiState.remainingInventory,
+                totalDailyPieces = uiState.totalDailyInventory,
+                soldTodayPieces = uiState.soldTodayPieces,
+                onClick = onOpenDayDetail,
+                testTagName = "pos_josue_inventory_card"
+            )
         }
 
         // Notice when no production has been assigned today for Josué
@@ -785,6 +720,8 @@ private fun PosQuickSellTabContent(
                 todaySalesCount = uiState.todaySalesCount,
                 unitPrice = uiState.unitPrice,
                 lunchPiecesToday = uiState.lunchPiecesToday,
+                manualDiscountToday = uiState.todayManualDiscountTotal,
+                discountedSalesCountToday = uiState.todayDiscountedSalesCount,
                 isTogglingLunch = uiState.isTogglingLunch,
                 onToggleLunch = if (uiState.isLunchActiveToday) onToggleLunch else null,
                 primaryActionLabel = "Ver ruta y ventas de hoy",
@@ -793,17 +730,6 @@ private fun PosQuickSellTabContent(
                 onSecondaryAction = onOpenInventoryAdjust
             )
         } else {
-            // Almuerzo quick toggle card (deducts configured POS lunch pieces from the daily count & cash due)
-            PosLunchToggleCard(
-                configuredLunchPieces = uiState.configuredLunchPieces,
-                lunchPiecesToday = uiState.lunchPiecesToday,
-                isLunchActive = uiState.isLunchActiveToday,
-                isToggling = uiState.isTogglingLunch,
-                unitPrice = uiState.unitPrice,
-                onToggleLunch = onToggleLunch,
-                onConfigureLunch = onConfigureLunch
-            )
-
             // 2. Giant High-Contrast Total & Quantity Readout
             Card(
                 modifier = Modifier
@@ -941,6 +867,8 @@ fun PosSoldOutDaySummaryCard(
     todaySalesCount: Int,
     unitPrice: Double,
     lunchPiecesToday: Long = 0L,
+    manualDiscountToday: Double = 0.0,
+    discountedSalesCountToday: Int = 0,
     isTogglingLunch: Boolean = false,
     onToggleLunch: (() -> Unit)? = null,
     primaryActionLabel: String? = null,
@@ -1068,6 +996,39 @@ fun PosSoldOutDaySummaryCard(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            if (manualDiscountToday > 0.005) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = amberBg,
+                    border = BorderStroke(1.dp, amberBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pos_sold_out_deductions_badge")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalOffer,
+                            contentDescription = null,
+                            tint = amberText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Deducciones manuales: -$${formatAmount(manualDiscountToday)} ($discountedSalesCountToday ${if (discountedSalesCountToday == 1) "venta" else "ventas"})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = amberText,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -1649,35 +1610,19 @@ fun PosQuickNumberPad(
                             .height(52.dp)
                             .testTag("pos_keypad_btn_$digit")
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = digit.toString(),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.onPrimary
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                            Text(
-                                text = "$${formatAmount(digit * unitPrice)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 9.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
                         }
@@ -2120,10 +2065,15 @@ private fun PosRouteOptimizationTabContent(
                 items = uiState.todaySales,
                 key = { "sale_${it.id}" }
             ) { sale ->
+                val isLunch = sale.lunchEntry
+                val amberTint = if (isDarkThemeActive) Color(0xFFFCD34D) else Color(0xFFB45309)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isLunch) amberTint.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -2140,31 +2090,52 @@ private fun PosRouteOptimizationTabContent(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                color = if (isLunch) amberTint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "${sale.quantity}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    if (isLunch) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Restaurant,
+                                            contentDescription = null,
+                                            tint = amberTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "${sale.quantity}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                             Column {
                                 Text(
-                                    text = "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}",
+                                    text = if (isLunch) {
+                                        "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
+                                    } else {
+                                        "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isLunch) amberTint else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = buildString {
                                         append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else "Hoy")
-                                        if (sale.hasGpsFix) append(" • GPS guardado")
+                                        if (isLunch) {
+                                            append(" • Descontado de la cuenta")
+                                        } else {
+                                            if (sale.manualDiscount > 0.005) {
+                                                append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
+                                            }
+                                            if (sale.hasGpsFix) append(" • GPS guardado")
+                                        }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (!isLunch && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -2172,7 +2143,7 @@ private fun PosRouteOptimizationTabContent(
                         IconButton(onClick = { onDeleteSale(sale) }) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Eliminar venta",
+                                contentDescription = if (isLunch) "Quitar almuerzo" else "Eliminar venta",
                                 tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                                 modifier = Modifier.size(20.dp)
                             )

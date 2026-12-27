@@ -53,6 +53,8 @@ data class PosJosueUiState(
     val manualAdjustmentPieces: Long = 0L,
     val soldTodayPieces: Long = 0L,
     val soldTodayRevenue: Double = 0.0,
+    val todayManualDiscountTotal: Double = 0.0,
+    val todayDiscountedSalesCount: Int = 0,
     val todaySalesCount: Int = 0,
     val todaySales: List<PosRouteSale> = emptyList(),
     val allSales: List<PosRouteSale> = emptyList(),
@@ -412,6 +414,8 @@ class PosJosueViewModel(
         val todayLunchPieces = todayList.filter { it.lunchEntry }.sumOf { it.quantity }
         val soldPieces = todayPaidSales.sumOf { it.quantity }
         val soldRev = todayPaidSales.sumOf { it.totalAmount }
+        val todayDiscountTotal = todayPaidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
+        val todayDiscountCount = todayPaidSales.count { it.manualDiscount > 0.005 }
         val currentFix = _uiState.value.currentLocation
         val routePlan = PosRouteOptimizer.computeOptimalRoute(
             allSales = josueSales.filter { !it.lunchEntry },
@@ -445,6 +449,8 @@ class PosJosueViewModel(
                 todaySales = todayList,
                 soldTodayPieces = soldPieces,
                 soldTodayRevenue = soldRev,
+                todayManualDiscountTotal = todayDiscountTotal,
+                todayDiscountedSalesCount = todayDiscountCount,
                 todaySalesCount = todayPaidSales.size,
                 dailyHistory = dailyHistory,
                 monitorPoints = monitorList,
@@ -507,6 +513,8 @@ class PosJosueViewModel(
 
             val paidSalesForPoint = salesForPoint.filter { !it.lunchEntry }
             val lunchPiecesForPoint = salesForPoint.filter { it.lunchEntry }.sumOf { it.quantity }
+            val manualDiscountForPoint = paidSalesForPoint.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
+            val discountedCountForPoint = paidSalesForPoint.count { it.manualDiscount > 0.005 }
 
             MonitorPosStatusUiModel(
                 posKey = posKey,
@@ -525,7 +533,9 @@ class PosJosueViewModel(
                     ?: 0L,
                 todaySales = salesForPoint,
                 lunchPiecesToday = lunchPiecesForPoint,
-                configuredLunchPieces = posMatch?.lunchPieces?.coerceIn(0L, 50L) ?: 0L
+                configuredLunchPieces = posMatch?.lunchPieces?.coerceIn(0L, 50L) ?: 0L,
+                manualDiscountToday = manualDiscountForPoint,
+                discountedSalesCountToday = discountedCountForPoint
             )
         }.sortedWith(
             compareByDescending<MonitorPosStatusUiModel> { it.accountedTodayPieces > 0L }
@@ -953,7 +963,11 @@ class PosJosueViewModel(
         _uiState.update { it.copy(todayDateKey = dateKey, manualAdjustmentPieces = 0L) }
     }
 
-    fun recordQuickSale(quantity: Int, onCompleted: () -> Unit = {}) {
+    fun recordQuickSale(
+        quantity: Int,
+        manualDiscount: Double = 0.0,
+        onCompleted: () -> Unit = {}
+    ) {
         val cleanQty = quantity.coerceIn(1, 500)
         if (_uiState.value.isRecordingSale) return
 
@@ -970,7 +984,10 @@ class PosJosueViewModel(
             val nowMillis = System.currentTimeMillis()
             val todayKey = PosRouteSale.todayDateKey(nowMillis)
             val price = _uiState.value.unitPrice.coerceAtLeast(0.01)
-            val total = (cleanQty.toDouble() * price)
+            val grossTotal = cleanQty.toDouble() * price
+            val maxAllowedDiscount = (grossTotal - 0.01).coerceAtLeast(0.0).coerceAtMost(10000.0)
+            val safeDiscount = kotlin.math.round(manualDiscount.coerceIn(0.0, maxAllowedDiscount) * 100.0) / 100.0
+            val netTotal = (kotlin.math.round((grossTotal - safeDiscount) * 100.0) / 100.0).coerceAtLeast(0.01)
 
             val newSale = PosRouteSale(
                 userId = userId,
@@ -979,7 +996,7 @@ class PosJosueViewModel(
                 dateKey = todayKey,
                 quantity = cleanQty.toLong(),
                 unitPrice = price,
-                totalAmount = total,
+                totalAmount = netTotal,
                 latitude = liveFix?.latitude ?: 0.0,
                 longitude = liveFix?.longitude ?: 0.0,
                 accuracyMeters = liveFix?.accuracyMeters ?: 0.0,
@@ -987,18 +1004,24 @@ class PosJosueViewModel(
                 soldAtMillis = nowMillis,
                 recordedByUid = userId,
                 recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
-                recordedByName = _uiState.value.posDisplayName.ifBlank { "Josué" }
+                recordedByName = _uiState.value.posDisplayName.ifBlank { "Josué" },
+                manualDiscount = safeDiscount
             )
 
             val result = repository.recordSale(newSale)
             result.fold(
                 onSuccess = {
                     val gpsSuffix = if (liveFix != null) " • Ubicación guardada" else ""
+                    val discountSuffix = if (safeDiscount > 0.005) {
+                        " • Desc. -$${LedgerViewModel.formatAmount(safeDiscount)}"
+                    } else {
+                        ""
+                    }
                     _uiState.update { state ->
                         state.copy(
                             isRecordingSale = false,
                             currentLocation = liveFix ?: state.currentLocation,
-                            lastSaleFeedback = "Venta de $cleanQty ${if (cleanQty == 1) "gordita" else "gorditas"} ($${LedgerViewModel.formatAmount(total)})$gpsSuffix"
+                            lastSaleFeedback = "Venta de $cleanQty ${if (cleanQty == 1) "gordita" else "gorditas"} ($${LedgerViewModel.formatAmount(netTotal)})$discountSuffix$gpsSuffix"
                         )
                     }
                     onCompleted()

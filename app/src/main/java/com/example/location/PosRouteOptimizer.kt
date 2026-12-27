@@ -583,6 +583,8 @@ object PosRouteOptimizer {
 
                 val paidSales = daySales.filter { !it.lunchEntry }
                 val lunchPiecesDay = daySales.filter { it.lunchEntry }.sumOf { it.quantity }
+                val totalDiscountDay = paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
+                val discountedCountDay = paidSales.count { it.manualDiscount > 0.005 }
 
                 DailyRouteHistoryEntry(
                     dateKey = dateKey,
@@ -595,7 +597,9 @@ object PosRouteOptimizer {
                     chronologicalGpsSales = gpsSales,
                     totalDistanceMeters = distMeters,
                     timeWindowLabel = windowLabel,
-                    lunchPieces = lunchPiecesDay
+                    lunchPieces = lunchPiecesDay,
+                    totalManualDiscount = totalDiscountDay,
+                    discountedSalesCount = discountedCountDay
                 )
             }
     }

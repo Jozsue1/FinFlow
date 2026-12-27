@@ -348,8 +348,9 @@ service cloud.firestore {
              isNumber(data.quantity) && data.quantity >= 1 && data.quantity <= 500 &&
              isNumber(data.unitPrice) && data.unitPrice >= 0 && data.unitPrice <= 10000 &&
              (!('lunchEntry' in data) || data.lunchEntry is bool) &&
+             (!('manualDiscount' in data) || (isNumber(data.manualDiscount) && data.manualDiscount >= 0 && data.manualDiscount <= 10000)) &&
              (
-               (('lunchEntry' in data) && data.lunchEntry == true && isNumber(data.totalAmount) && data.totalAmount == 0 && data.quantity <= 50) ||
+               (('lunchEntry' in data) && data.lunchEntry == true && isNumber(data.totalAmount) && data.totalAmount == 0 && data.quantity <= 50 && (!('manualDiscount' in data) || data.manualDiscount == 0)) ||
                ((!('lunchEntry' in data) || data.lunchEntry == false) && isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 500000)
              ) &&
              isNumber(data.latitude) && data.latitude >= -90 && data.latitude <= 90 &&
@@ -1086,7 +1087,7 @@ service cloud.firestore {
                            'unitPrice', 'totalAmount', 'latitude', 'longitude',
                            'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
                            'recordedByUid', 'recordedByEmail', 'recordedByName',
-                           'lunchEntry',
+                           'lunchEntry', 'manualDiscount',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidPosRouteSale(incoming(), userId) && (
@@ -1109,7 +1110,7 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'quantity', 'unitPrice', 'totalAmount', 'latitude', 'longitude',
-                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'updatedAt'
+                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'manualDiscount', 'updatedAt'
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (

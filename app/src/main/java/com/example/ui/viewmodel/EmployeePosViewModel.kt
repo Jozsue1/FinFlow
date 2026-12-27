@@ -30,7 +30,9 @@ data class EmployeeDayHistoryGroup(
     val totalRevenue: Double,
     val salesCount: Int,
     val sales: List<PosRouteSale>,
-    val lunchPieces: Long = 0L
+    val lunchPieces: Long = 0L,
+    val totalManualDiscount: Double = 0.0,
+    val discountedSalesCount: Int = 0
 )
 
 @Immutable
@@ -43,6 +45,8 @@ data class EmployeePosUiState(
     val soldTodayPieces: Long = 0L,
     val lunchPiecesToday: Long = 0L,
     val soldTodayRevenue: Double = 0.0,
+    val todayManualDiscountTotal: Double = 0.0,
+    val todayDiscountedSalesCount: Int = 0,
     val todaySalesCount: Int = 0,
     val todaySales: List<PosRouteSale> = emptyList(),
     val historyByDay: List<EmployeeDayHistoryGroup> = emptyList(),
@@ -172,6 +176,8 @@ class EmployeePosViewModel(
         val todayList = posSales.filter { it.dateKey == todayKey }
         val todayPaidSales = todayList.filter { !it.lunchEntry }
         val todayLunchPieces = todayList.filter { it.lunchEntry }.sumOf { it.quantity }
+        val todayDiscountTotal = todayPaidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
+        val todayDiscountCount = todayPaidSales.count { it.manualDiscount > 0.005 }
         val grouped = groupSalesByDay(posSales, todayKey)
         _uiState.update { state ->
             state.copy(
@@ -181,6 +187,8 @@ class EmployeePosViewModel(
                 soldTodayPieces = todayPaidSales.sumOf { it.quantity },
                 lunchPiecesToday = todayLunchPieces,
                 soldTodayRevenue = todayPaidSales.sumOf { it.totalAmount },
+                todayManualDiscountTotal = todayDiscountTotal,
+                todayDiscountedSalesCount = todayDiscountCount,
                 todaySalesCount = todayPaidSales.size,
                 historyByDay = grouped
             )
@@ -203,6 +211,8 @@ class EmployeePosViewModel(
                 val sorted = daySales.sortedByDescending { it.soldAtMillis }
                 val paidSales = daySales.filter { !it.lunchEntry }
                 val lunchDayPieces = daySales.filter { it.lunchEntry }.sumOf { it.quantity }
+                val discountDayTotal = paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
+                val discountDayCount = paidSales.count { it.manualDiscount > 0.005 }
                 val parsed = runCatching { parseKey.parse(dateKey) }.getOrNull()
                 val label = if (parsed != null) {
                     displayFmt.format(parsed)
@@ -220,12 +230,18 @@ class EmployeePosViewModel(
                     totalRevenue = paidSales.sumOf { it.totalAmount },
                     salesCount = paidSales.size,
                     sales = sorted,
-                    lunchPieces = lunchDayPieces
+                    lunchPieces = lunchDayPieces,
+                    totalManualDiscount = discountDayTotal,
+                    discountedSalesCount = discountDayCount
                 )
             }
     }
 
-    fun recordQuickSale(quantity: Int, onCompleted: () -> Unit = {}) {
+    fun recordQuickSale(
+        quantity: Int,
+        manualDiscount: Double = 0.0,
+        onCompleted: () -> Unit = {}
+    ) {
         val cleanQty = quantity.coerceIn(1, 500)
         val currentState = _uiState.value
         if (currentState.isRecordingSale) return
@@ -241,7 +257,10 @@ class EmployeePosViewModel(
             val nowMillis = System.currentTimeMillis()
             val todayKey = PosRouteSale.todayDateKey(nowMillis)
             val price = access.unitPrice.coerceAtLeast(0.01)
-            val total = cleanQty.toDouble() * price
+            val grossTotal = cleanQty.toDouble() * price
+            val maxAllowedDiscount = (grossTotal - 0.01).coerceAtLeast(0.0).coerceAtMost(10000.0)
+            val safeDiscount = kotlin.math.round(manualDiscount.coerceIn(0.0, maxAllowedDiscount) * 100.0) / 100.0
+            val netTotal = (kotlin.math.round((grossTotal - safeDiscount) * 100.0) / 100.0).coerceAtLeast(0.01)
 
             // Strictly NO GPS coordinates for employee POS points
             val newSale = PosRouteSale(
@@ -251,7 +270,7 @@ class EmployeePosViewModel(
                 dateKey = todayKey,
                 quantity = cleanQty.toLong(),
                 unitPrice = price,
-                totalAmount = total,
+                totalAmount = netTotal,
                 latitude = 0.0,
                 longitude = 0.0,
                 accuracyMeters = 0.0,
@@ -259,17 +278,23 @@ class EmployeePosViewModel(
                 soldAtMillis = nowMillis,
                 recordedByUid = employeeUid,
                 recordedByEmail = normalizedEmail,
-                recordedByName = access.employeeName.ifBlank { normalizedEmail }
+                recordedByName = access.employeeName.ifBlank { normalizedEmail },
+                manualDiscount = safeDiscount
             )
 
             val result = repository.recordSaleForOwner(access.ownerUserId, newSale)
             result.fold(
                 onSuccess = {
                     val unitWord = if (cleanQty == 1) "gordita" else "gorditas"
+                    val discountSuffix = if (safeDiscount > 0.005) {
+                        " • Desc. -$${LedgerViewModel.formatAmount(safeDiscount)}"
+                    } else {
+                        ""
+                    }
                     _uiState.update {
                         it.copy(
                             isRecordingSale = false,
-                            lastSaleFeedback = "Venta registrada: $cleanQty $unitWord ($${LedgerViewModel.formatAmount(total)})"
+                            lastSaleFeedback = "Venta registrada: $cleanQty $unitWord ($${LedgerViewModel.formatAmount(netTotal)})$discountSuffix"
                         )
                     }
                     onCompleted()

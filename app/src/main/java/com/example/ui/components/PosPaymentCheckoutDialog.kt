@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ShoppingBag
@@ -47,7 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,6 +85,7 @@ private val MXN_BILLS = listOf(
 )
 
 private val MXN_COINS = listOf(1, 2, 5, 10)
+private val QUICK_DISCOUNT_STEPS = listOf(1, 2, 5)
 
 private fun formatEditableCurrency(value: Double): String {
     val rounded = round(value * 100.0) / 100.0
@@ -95,13 +97,14 @@ private fun formatEditableCurrency(value: Double): String {
 }
 
 /**
- * Interactive POS cash-payment & change-calculator dialog.
+ * Interactive POS cash-payment, manual rounding/discount & change-calculator dialog.
  *
  * Behavior:
  * - "Pago con" starts pre-filled with the exact purchase total (1-tap exact payment).
  * - Tapping a bill/coin while in the default exact state replaces the pre-filled amount with that denomination.
  * - Tapping additional bills/coins accumulates their values (e.g., total $130 -> tap $100 -> "Faltan $30" -> tap $50 -> $150 -> "Cambio $20").
- * - Users can also type any custom amount directly, undo the last bill, or reset to exact payment in one tap.
+ * - Users can apply a manual cash deduction/rounding discount (e.g., $66 -> -$1 -> $65 so a $100 bill gives $35 change)
+ *   which is persisted on the sale record for daily & historical tracking.
  */
 @Composable
 fun PosPaymentCheckoutDialog(
@@ -110,25 +113,46 @@ fun PosPaymentCheckoutDialog(
     totalAmount: Double,
     isRecordingSale: Boolean,
     errorMessage: String? = null,
-    onConfirmPayment: () -> Unit,
+    onConfirmPayment: (manualDiscount: Double) -> Unit,
     onDismiss: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val isDark = isDarkThemeActive
     val themePreset = LocalFinFlowThemePreset.current
 
-    var paidAmountText by remember(totalAmount) {
-        mutableStateOf(formatEditableCurrency(totalAmount))
+    val grossTotal = totalAmount.coerceAtLeast(0.01)
+    val maxDiscount = (grossTotal - 0.01).coerceAtLeast(0.0).coerceAtMost(10000.0)
+
+    var manualDiscountText by remember(grossTotal) { mutableStateOf("") }
+    var showCustomDiscountField by remember(grossTotal) { mutableStateOf(false) }
+
+    val manualDiscount = (manualDiscountText.replace(",", ".").toDoubleOrNull() ?: 0.0)
+        .coerceIn(0.0, maxDiscount)
+        .let { round(it * 100.0) / 100.0 }
+    val effectiveTotal = (round((grossTotal - manualDiscount) * 100.0) / 100.0).coerceAtLeast(0.01)
+    val hasDiscount = manualDiscount > 0.005
+
+    var paidAmountText by remember(grossTotal) {
+        mutableStateOf(formatEditableCurrency(grossTotal))
     }
-    var isDefaultExact by remember(totalAmount) { mutableStateOf(true) }
-    var selectedDenominations by remember(totalAmount) { mutableStateOf<List<Int>>(emptyList()) }
+    var isDefaultExact by remember(grossTotal) { mutableStateOf(true) }
+    var selectedDenominations by remember(grossTotal) { mutableStateOf<List<Int>>(emptyList()) }
+
+    val applyDiscountAmount: (Double) -> Unit = { candidate ->
+        val safe = (round(candidate.coerceIn(0.0, maxDiscount) * 100.0) / 100.0)
+        manualDiscountText = if (safe <= 0.005) "" else formatEditableCurrency(safe)
+        if (isDefaultExact) {
+            val nextEffective = (round((grossTotal - safe) * 100.0) / 100.0).coerceAtLeast(0.01)
+            paidAmountText = formatEditableCurrency(nextEffective)
+        }
+    }
 
     val parsedPaidAmount = paidAmountText
         .replace(",", ".")
         .toDoubleOrNull()
         ?.coerceAtLeast(0.0) ?: 0.0
 
-    val rawDiff = parsedPaidAmount - totalAmount
+    val rawDiff = parsedPaidAmount - effectiveTotal
     val isSufficient = rawDiff >= -0.005
     val changeAmount = if (rawDiff > 0.005) rawDiff else 0.0
     val missingAmount = if (rawDiff < -0.005) -rawDiff else 0.0
@@ -169,7 +193,7 @@ fun PosPaymentCheckoutDialog(
             shadowElevation = 12.dp
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Header banner with purchase summary
+                // Header banner with purchase summary + active discount indicator
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -194,20 +218,43 @@ fun PosPaymentCheckoutDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "$${formatAmount(totalAmount)}",
+                                    text = "$${formatAmount(effectiveTotal)}",
                                     style = MaterialTheme.typography.headlineMedium,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color.White,
                                     modifier = Modifier.testTag("pos_checkout_total_text")
                                 )
-                                Text(
-                                    text = "$quantity ${if (quantity == 1) "gordita" else "gorditas"} ($${formatAmount(unitPrice)} c/u)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.padding(bottom = 4.dp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (hasDiscount) {
+                                    Text(
+                                        text = "$${formatAmount(grossTotal)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        textDecoration = TextDecoration.LineThrough,
+                                        color = Color.White.copy(alpha = 0.65f),
+                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFF59E0B),
+                                        modifier = Modifier.padding(bottom = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = "-$${formatAmount(manualDiscount)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF1C1917),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "$quantity ${if (quantity == 1) "gordita" else "gorditas"} ($${formatAmount(unitPrice)} c/u)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.padding(bottom = 4.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -232,7 +279,7 @@ fun PosPaymentCheckoutDialog(
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(11.dp)
                 ) {
                     // Dynamic Change / Remaining Hero Status Card
                     val statusBg = when {
@@ -284,7 +331,7 @@ fun PosPaymentCheckoutDialog(
                                 Text(
                                     text = when {
                                         !isSufficient -> "Recibido: $${formatAmount(parsedPaidAmount)} • Selecciona otro billete"
-                                        changeAmount > 0.005 -> "Pagó con $${formatAmount(parsedPaidAmount)} • Total $${formatAmount(totalAmount)}"
+                                        changeAmount > 0.005 -> "Pagó con $${formatAmount(parsedPaidAmount)} • Cobra $${formatAmount(effectiveTotal)}"
                                         else -> "Sin cambio pendiente"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -308,6 +355,184 @@ fun PosPaymentCheckoutDialog(
                                 color = statusAccent,
                                 modifier = Modifier.testTag("pos_checkout_change_amount_text")
                             )
+                        }
+                    }
+
+                    // Manual Discount / Rounding Deduction Strip (e.g., $66 -> -$1 -> $65 for easy change)
+                    val discountAccent = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                    val discountBg = if (hasDiscount) {
+                        if (isDark) Color(0xFF451A03) else Color(0xFFFFFBEB)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = discountBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasDiscount) discountAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pos_checkout_discount_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocalOffer,
+                                        contentDescription = null,
+                                        tint = if (hasDiscount) discountAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (hasDiscount) {
+                                            "Descuento manual: -$${formatAmount(manualDiscount)}"
+                                        } else {
+                                            "Descontar / redondear cobro"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (hasDiscount) discountAccent else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (hasDiscount) {
+                                    TextButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showCustomDiscountField = false
+                                            applyDiscountAmount(0.0)
+                                        },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("pos_checkout_clear_discount_btn")
+                                    ) {
+                                        Text(
+                                            text = "Quitar",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = discountAccent
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                QUICK_DISCOUNT_STEPS.forEach { step ->
+                                    val canApply = manualDiscount + step.toDouble() <= maxDiscount
+                                    Surface(
+                                        onClick = {
+                                            if (canApply) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                applyDiscountAmount(manualDiscount + step.toDouble())
+                                            }
+                                        },
+                                        enabled = canApply,
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (hasDiscount) {
+                                            discountAccent.copy(alpha = if (isDark) 0.22f else 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (canApply) discountAccent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("pos_checkout_discount_minus_$step")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "-$$step",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (canApply) discountAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showCustomDiscountField = !showCustomDiscountField
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (showCustomDiscountField) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (showCustomDiscountField) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("pos_checkout_discount_custom_toggle")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Otro",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (showCustomDiscountField) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = showCustomDiscountField) {
+                                OutlinedTextField(
+                                    value = manualDiscountText,
+                                    onValueChange = { input ->
+                                        val filtered = input.filter { it.isDigit() || it == '.' }
+                                        if (filtered.count { it == '.' } <= 1 && filtered.length <= 7) {
+                                            val parsed = filtered.toDoubleOrNull()
+                                            if (filtered.isEmpty()) {
+                                                applyDiscountAmount(0.0)
+                                            } else if (parsed != null && parsed <= maxDiscount) {
+                                                manualDiscountText = filtered
+                                                if (isDefaultExact) {
+                                                    val nextEff = (round((grossTotal - parsed) * 100.0) / 100.0).coerceAtLeast(0.01)
+                                                    paidAmountText = formatEditableCurrency(nextEff)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    label = { Text("Descuento manual ($)") },
+                                    prefix = { Text("-$ ", fontWeight = FontWeight.Bold) },
+                                    placeholder = { Text("0") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("pos_checkout_discount_custom_input")
+                                )
+                            }
                         }
                     }
 
@@ -421,7 +646,7 @@ fun PosPaymentCheckoutDialog(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         isDefaultExact = true
                                         selectedDenominations = emptyList()
-                                        paidAmountText = formatEditableCurrency(totalAmount)
+                                        paidAmountText = formatEditableCurrency(effectiveTotal)
                                     },
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 48.dp)
@@ -605,7 +830,7 @@ fun PosPaymentCheckoutDialog(
                         onClick = {
                             if (isSufficient && !isRecordingSale) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onConfirmPayment()
+                                onConfirmPayment(manualDiscount)
                             }
                         },
                         enabled = isSufficient && !isRecordingSale,
@@ -650,7 +875,7 @@ fun PosPaymentCheckoutDialog(
                                 text = if (changeAmount > 0.005) {
                                     "COBRAR • CAMBIO $${formatAmount(changeAmount)}"
                                 } else {
-                                    "COBRAR $${formatAmount(totalAmount)}"
+                                    "COBRAR $${formatAmount(effectiveTotal)}"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.ExtraBold,

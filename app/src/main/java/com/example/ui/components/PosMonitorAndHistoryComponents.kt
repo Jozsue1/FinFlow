@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
@@ -156,6 +157,9 @@ fun DailyRouteHistoryCard(
                         append("${entry.totalPieces} gorditas • ${entry.salesCount} ${if (entry.salesCount == 1) "venta" else "ventas"}")
                         if (entry.lunchPieces > 0L) {
                             append(" • Alm: ${entry.lunchPieces}")
+                        }
+                        if (entry.totalManualDiscount > 0.005) {
+                            append(" • Desc: -$${formatAmount(entry.totalManualDiscount)}")
                         }
                         if (entry.totalDistanceMeters > 10.0) {
                             append(" • ${PosRouteOptimizer.formatDistance(entry.totalDistanceMeters)}")
@@ -334,6 +338,34 @@ fun DailyRouteDetailDialog(
                                     }
                                 }
                             }
+                            if (entry.totalManualDiscount > 0.005) {
+                                val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isDark) Color(0xFF451A03) else Color(0xFFFFFBEB),
+                                    border = BorderStroke(1.dp, amberTint.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalOffer,
+                                            contentDescription = null,
+                                            tint = amberTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Deducciones manuales: -$${formatAmount(entry.totalManualDiscount)} (${entry.discountedSalesCount} ${if (entry.discountedSalesCount == 1) "venta" else "ventas"})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = amberTint
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -481,12 +513,17 @@ fun DailyRouteDetailDialog(
                                                 append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else if (isLunch) "Almuerzo" else "Venta")
                                                 if (isLunch) {
                                                     append(" • Descontado de la cuenta")
-                                                } else if (sale.hasGpsFix) {
-                                                    append(" • GPS guardado")
+                                                } else {
+                                                    if (sale.manualDiscount > 0.005) {
+                                                        append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
+                                                    }
+                                                    if (sale.hasGpsFix) {
+                                                        append(" • GPS guardado")
+                                                    }
                                                 }
                                             },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (!isLunch && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -855,13 +892,17 @@ private fun MonitorPointProgressCard(
                         if (point.lunchPiecesToday > 0L) {
                             append(" • Alm: ${point.lunchPiecesToday}")
                         }
+                        if (point.manualDiscountToday > 0.005) {
+                            append(" • Desc: -$${formatAmount(point.manualDiscountToday)}")
+                        }
                         if (point.assignedDailyPieces > 0L) {
                             append(" • Restan: ${point.remainingPieces}")
                         }
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
 
                 Surface(
@@ -983,13 +1024,17 @@ private fun MonitorPointProgressCard(
                                     Text(
                                         text = buildString {
                                             if (sale.soldAtMillis > 0L) append(timeFormatter.format(Date(sale.soldAtMillis)))
+                                            if (!isLunch && sale.manualDiscount > 0.005) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append("Desc. -$${formatAmount(sale.manualDiscount)}")
+                                            }
                                             if (sale.recordedByName.isNotBlank()) {
                                                 if (isNotEmpty()) append(" • ")
                                                 append(sale.recordedByName)
                                             }
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (!isLunch && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 IconButton(onClick = { onDeleteSale(sale) }) {

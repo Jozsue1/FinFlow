@@ -32,12 +32,14 @@ data class PosRouteSale(
     val recordedByEmail: String = "",
     val recordedByName: String = "",
     val lunchEntry: Boolean = false,
+    val manualDiscount: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toCreateMap(ownerUserId: String): Map<String, Any> {
         val safeQty = if (lunchEntry) quantity.coerceIn(1L, 50L) else quantity.coerceIn(1L, 500L)
         val safeTotal = if (lunchEntry) 0.0 else totalAmount.coerceIn(0.01, 500000.0)
+        val safeDiscount = if (lunchEntry) 0.0 else manualDiscount.coerceIn(0.0, 10000.0)
         val map = linkedMapOf<String, Any>(
             "userId" to ownerUserId,
             "posKey" to posKey.trim().ifBlank { "JOSUE" }.take(32),
@@ -56,6 +58,9 @@ data class PosRouteSale(
         )
         if (lunchEntry) {
             map["lunchEntry"] = true
+        }
+        if (safeDiscount > 0.005) {
+            map["manualDiscount"] = safeDiscount
         }
         if (recordedByUid.isNotBlank()) {
             map["recordedByUid"] = recordedByUid.trim().take(128)
@@ -212,7 +217,9 @@ data class DailyRouteHistoryEntry(
     val chronologicalGpsSales: List<PosRouteSale>,
     val totalDistanceMeters: Double,
     val timeWindowLabel: String,
-    val lunchPieces: Long = 0L
+    val lunchPieces: Long = 0L,
+    val totalManualDiscount: Double = 0.0,
+    val discountedSalesCount: Int = 0
 )
 
 @Immutable
@@ -231,7 +238,9 @@ data class MonitorPosStatusUiModel(
     val lastSaleMillis: Long,
     val todaySales: List<PosRouteSale>,
     val lunchPiecesToday: Long = 0L,
-    val configuredLunchPieces: Long = 0L
+    val configuredLunchPieces: Long = 0L,
+    val manualDiscountToday: Double = 0.0,
+    val discountedSalesCountToday: Int = 0
 ) {
     val accountedTodayPieces: Long
         get() = (soldTodayPieces + lunchPiecesToday).coerceAtLeast(0L)

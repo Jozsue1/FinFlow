@@ -1384,6 +1384,59 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
       .delete()
   );
 
+  // Employee can record a sale with a valid manualDiscount (e.g., $66 subtotal - $1 rounding = $65 collected)
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_discount_ok")
+      .set({
+        ...validEmpSale,
+        quantity: 3,
+        unitPrice: 22.0,
+        totalAmount: 65.0,
+        manualDiscount: 1.0,
+      })
+  );
+
+  // Negative or oversized manualDiscount is rejected
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_discount_neg")
+      .set({ ...validEmpSale, manualDiscount: -2.0 })
+  );
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_discount_huge")
+      .set({ ...validEmpSale, manualDiscount: 20000.0 })
+  );
+
+  // Lunch entry with non-zero manualDiscount is rejected
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("lunch_discount_bad")
+      .set({ ...validLunchEntry, manualDiscount: 1.0 })
+  );
+
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_discount_ok")
+      .delete()
+  );
+
   // Admin can configure lunchPieces on PointOfSale and invalid negative lunchPieces fails
   const posLunchRef = adminDb
     .collection("users")
