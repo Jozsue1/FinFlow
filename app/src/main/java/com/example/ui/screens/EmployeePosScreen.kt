@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.PosRouteSale
+import com.example.ui.components.PosPaymentCheckoutDialog
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.EmployeeDayHistoryGroup
@@ -112,6 +113,7 @@ fun EmployeePosScreen(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Vender, 1 = Historial
     var selectedQuantity by rememberSaveable { mutableIntStateOf(1) }
     var showExtendedKeypad by rememberSaveable { mutableStateOf(false) }
+    var showPaymentCheckoutDialog by rememberSaveable { mutableStateOf(false) }
     var showSignOutConfirm by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.lastSaleFeedback) {
@@ -130,6 +132,24 @@ fun EmployeePosScreen(
                 showExtendedKeypad = false
             },
             onDismiss = { showExtendedKeypad = false }
+        )
+    }
+
+    if (showPaymentCheckoutDialog) {
+        val unitPrice = uiState.access.unitPrice.coerceAtLeast(0.01)
+        PosPaymentCheckoutDialog(
+            quantity = selectedQuantity,
+            unitPrice = unitPrice,
+            totalAmount = selectedQuantity * unitPrice,
+            isRecordingSale = uiState.isRecordingSale,
+            errorMessage = uiState.errorMessage,
+            onConfirmPayment = {
+                viewModel.recordQuickSale(selectedQuantity) {
+                    selectedQuantity = 1
+                    showPaymentCheckoutDialog = false
+                }
+            },
+            onDismiss = { showPaymentCheckoutDialog = false }
         )
     }
 
@@ -345,10 +365,8 @@ fun EmployeePosScreen(
                             },
                             onConfirmSale = {
                                 if (selectedQuantity > 0 && !uiState.isRecordingSale) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.recordQuickSale(selectedQuantity) {
-                                        selectedQuantity = 1
-                                    }
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showPaymentCheckoutDialog = true
                                 }
                             },
                             modifier = Modifier.weight(1f)
