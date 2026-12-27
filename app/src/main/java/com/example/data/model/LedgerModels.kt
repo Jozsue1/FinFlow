@@ -1809,12 +1809,12 @@ data class ProductionPreset(
          * CHEV = Jaco, COLO = Colonia, HUAR = Jacobo, JOSU = Josue, PEDI = Pedidos, RUTH = Ruth.
          */
         fun canonicalPosKey(raw: String): String {
-            val norm = raw.trim().uppercase(Locale.ROOT)
-                .replace("Á", "A")
-                .replace("É", "E")
-                .replace("Í", "I")
-                .replace("Ó", "O")
-                .replace("Ú", "U")
+            val norm = java.text.Normalizer.normalize(raw.trim().uppercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                .replace(Regex("^(?:PV:?\\s*|PUNTO(?:\\s+DE\\s+VENTA)?\\s+|LA\\s+|EL\\s+)"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (norm.isBlank()) return ""
             return when (norm) {
                 "CHEV", "CHE", "JACO" -> "JACO"
                 "COLO", "COL", "COLONIA" -> "COLONIA"
@@ -1822,7 +1822,18 @@ data class ProductionPreset(
                 "JOSU", "JOS", "JOSUE" -> "JOSUE"
                 "PEDI", "PED", "PEDIDOS", "PEDIDO" -> "PEDIDOS"
                 "RUTH", "RUT" -> "RUTH"
-                else -> norm
+                else -> {
+                    val tokens = norm.replace(Regex("[^A-Z0-9]+"), " ").trim().split(" ")
+                    when {
+                        tokens.any { it == "COLONIA" || it == "COLO" } -> "COLONIA"
+                        tokens.any { it == "JACO" || it == "CHEV" } -> "JACO"
+                        tokens.any { it == "JACOBO" || it == "HUAR" || it == "HUARACHE" } -> "JACOBO"
+                        tokens.any { it == "JOSUE" || it == "JOSU" } -> "JOSUE"
+                        tokens.any { it == "PEDIDOS" || it == "PEDIDO" || it == "PEDI" } -> "PEDIDOS"
+                        tokens.any { it == "RUTH" } -> "RUTH"
+                        else -> norm
+                    }
+                }
             }
         }
 
@@ -1975,7 +1986,7 @@ data class ProductionPreset(
 
             if (!effectiveJson.isNullOrBlank()) {
                 val decodedBatches = decodeBoardBatchSelections(effectiveJson, deduplicatedPresets).orEmpty()
-                for (batchNum in 1..6) {
+                for (batchNum in 1..8) {
                     val batchMap = decodedBatches[batchNum].orEmpty()
                     batchMap.forEach { (rawKey, presetId) ->
                         val cKey = canonicalPosKey(rawKey)

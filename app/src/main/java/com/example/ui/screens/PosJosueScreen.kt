@@ -131,20 +131,33 @@ fun PosJosueScreen(
     payrollRecords: List<PayrollRecord> = emptyList(),
     expenseTransactions: List<LedgerTransaction> = emptyList(),
     paymentPlans: List<PaymentPlanUiModel> = emptyList(),
+    completedPaymentPlans: List<PaymentPlanUiModel> = emptyList(),
+    isDashboardReady: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(productionPresets, pointsOfSale, employees, payrollRecords, expenseTransactions, paymentPlans) {
+    LaunchedEffect(
+        productionPresets,
+        pointsOfSale,
+        employees,
+        payrollRecords,
+        expenseTransactions,
+        paymentPlans,
+        completedPaymentPlans,
+        isDashboardReady
+    ) {
         viewModel.syncProductionCatalogAndEmployees(
             productionPresets = productionPresets,
             pointsOfSale = pointsOfSale,
             employees = employees,
             payrollRecords = payrollRecords,
             expenseTransactions = expenseTransactions,
-            paymentPlans = paymentPlans
+            paymentPlans = paymentPlans,
+            completedPaymentPlans = completedPaymentPlans,
+            isDashboardReady = isDashboardReady
         )
     }
 

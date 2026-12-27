@@ -780,14 +780,18 @@ fun AuthenticatedLedgerShell(
     val activeData = (dashboardState as? UiState.Success)?.data ?: LedgerDashboardData()
     val configuredTaxiFare by AppOperationalPreferences.taxiFareFlow.collectAsStateWithLifecycle()
 
+    val isDashboardReady = dashboardState is UiState.Success
+
     // Keep Employee POS access directory (production + pending payroll summary) & live Admin Monitor synced across the entire Admin session
     LaunchedEffect(
+        isDashboardReady,
         productionPresets,
         activeData.pointsOfSale,
         employees,
         payrollRecords,
         activeData.expenseTransactions,
-        activeData.paymentPlans
+        activeData.paymentPlans,
+        activeData.completedPaymentPlans
     ) {
         posJosueViewModel.syncProductionCatalogAndEmployees(
             productionPresets = productionPresets,
@@ -795,7 +799,9 @@ fun AuthenticatedLedgerShell(
             employees = employees,
             payrollRecords = payrollRecords,
             expenseTransactions = activeData.expenseTransactions,
-            paymentPlans = activeData.paymentPlans
+            paymentPlans = activeData.paymentPlans,
+            completedPaymentPlans = activeData.completedPaymentPlans,
+            isDashboardReady = isDashboardReady
         )
     }
 
@@ -2683,7 +2689,9 @@ fun AuthenticatedLedgerShell(
                                     employees = employees,
                                     payrollRecords = payrollRecords,
                                     expenseTransactions = currentDashboardData.expenseTransactions,
-                                    paymentPlans = currentDashboardData.paymentPlans
+                                    paymentPlans = currentDashboardData.paymentPlans,
+                                    completedPaymentPlans = currentDashboardData.completedPaymentPlans,
+                                    isDashboardReady = isDashboardReady
                                 )
                             }
                             LedgerTab.SETTINGS -> {}

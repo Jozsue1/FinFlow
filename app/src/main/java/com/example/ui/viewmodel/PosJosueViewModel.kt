@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
@@ -12,6 +13,8 @@ import com.example.data.model.GpsCoordinateFix
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.MonitorPosStatusUiModel
 import com.example.data.model.OptimizedRoutePlan
+import com.example.data.model.PaymentContribution
+import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PayrollRecord
 import com.example.data.model.PointOfSale
@@ -24,6 +27,7 @@ import com.example.location.PosRouteOptimizer
 import com.example.util.AdminSaleBellPlayer
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -108,12 +112,15 @@ class PosJosueViewModel(
 
     // Cached snapshots for live Monitor & employee directory sync
     private var latestAllSales: List<PosRouteSale> = emptyList()
+    private var latestProductionPresets: List<ProductionPreset> = emptyList()
     private var latestPointsOfSale: List<PointOfSale> = emptyList()
     private var latestEmployees: List<EmployeeRecord> = emptyList()
     private var latestProductionByPoint: Map<String, ProductionPreset.Companion.PointDailyProduction> = emptyMap()
     private var latestPayrollRecords: List<PayrollRecord> = emptyList()
     private var latestExpenseTransactions: List<LedgerTransaction> = emptyList()
     private var latestPaymentPlans: List<PaymentPlanUiModel> = emptyList()
+    private var latestCompletedPaymentPlans: List<PaymentPlanUiModel> = emptyList()
+    private var latestIsDashboardReady: Boolean = false
 
     // Remote bell alert deduplication (never chimes on initial Firestore snapshot load)
     private var hasReceivedInitialSalesSnapshot = false
@@ -122,16 +129,36 @@ class PosJosueViewModel(
     // Active continuous foreground GPS listener cleanup
     private var stopGpsUpdates: (() -> Unit)? = null
 
-    // Avoid redundant Firestore upserts when nothing changed in employee/production/POS/payroll inputs
+    // Serialized Firestore access directory sync job (prevents out-of-order race overwrites)
+    private var syncAccessJob: Job? = null
     private var lastSyncedAccessSignature: String = ""
+
+    // Listen to local ProductionScreen board changes so POS quota syncs immediately even before Firestore echoes back
+    private val boardPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key != null && key.startsWith("board_json_") && latestProductionPresets.isNotEmpty()) {
+            syncProductionCatalogAndEmployees(
+                productionPresets = latestProductionPresets,
+                pointsOfSale = latestPointsOfSale,
+                employees = latestEmployees,
+                payrollRecords = latestPayrollRecords,
+                expenseTransactions = latestExpenseTransactions,
+                paymentPlans = latestPaymentPlans,
+                completedPaymentPlans = latestCompletedPaymentPlans,
+                isDashboardReady = latestIsDashboardReady
+            )
+        }
+    }
 
     init {
         loadTodayManualAdjustment()
         observeAllPosSales()
         startDayRolloverWatcher()
+        boardPrefs.registerOnSharedPreferenceChangeListener(boardPrefsListener)
     }
 
     override fun onCleared() {
+        boardPrefs.unregisterOnSharedPreferenceChangeListener(boardPrefsListener)
+        syncAccessJob?.cancel()
         stopAutoGpsTracking()
         super.onCleared()
     }
@@ -156,14 +183,17 @@ class PosJosueViewModel(
                 if (currentKey != _uiState.value.todayDateKey) {
                     loadTodayManualAdjustment()
                     recomputeDerivedUiState(remoteAlertBanner = null)
-                    syncEmployeeAccessDirectory(
-                        employees = latestEmployees,
-                        pointsOfSale = latestPointsOfSale,
-                        productionByPoint = latestProductionByPoint,
-                        payrollRecords = latestPayrollRecords,
-                        expenseTransactions = latestExpenseTransactions,
-                        paymentPlans = latestPaymentPlans
-                    )
+                    if (latestIsDashboardReady && latestProductionPresets.isNotEmpty()) {
+                        syncEmployeeAccessDirectory(
+                            employees = latestEmployees,
+                            pointsOfSale = latestPointsOfSale,
+                            productionByPoint = latestProductionByPoint,
+                            payrollRecords = latestPayrollRecords,
+                            expenseTransactions = latestExpenseTransactions,
+                            paymentPlans = latestPaymentPlans,
+                            completedPaymentPlans = latestCompletedPaymentPlans
+                        )
+                    }
                 }
             }
         }
@@ -276,15 +306,21 @@ class PosJosueViewModel(
         employees: List<EmployeeRecord>,
         payrollRecords: List<PayrollRecord> = emptyList(),
         expenseTransactions: List<LedgerTransaction> = emptyList(),
-        paymentPlans: List<PaymentPlanUiModel> = emptyList()
+        paymentPlans: List<PaymentPlanUiModel> = emptyList(),
+        completedPaymentPlans: List<PaymentPlanUiModel> = emptyList(),
+        isDashboardReady: Boolean = true
     ) {
+        latestProductionPresets = productionPresets
         latestPointsOfSale = pointsOfSale
         latestEmployees = employees
         latestPayrollRecords = payrollRecords
         latestExpenseTransactions = expenseTransactions
         latestPaymentPlans = paymentPlans
+        latestCompletedPaymentPlans = completedPaymentPlans
+        latestIsDashboardReady = isDashboardReady
 
         val cachedBoardJson = boardPrefs.getString("board_json_$userId", null)?.takeIf { it.isNotBlank() }
+            ?: boardPrefs.getString("board_json_default_user", null)?.takeIf { it.isNotBlank() }
         val productionByPoint = ProductionPreset.computeDailyProductionByPoint(
             productionPresets = productionPresets,
             cachedBoardJson = cachedBoardJson
@@ -306,16 +342,20 @@ class PosJosueViewModel(
 
         val firstTokenCounts = buildFirstTokenCounts(employees)
         val josueEmployee = employees.firstOrNull { emp ->
-            ProductionPreset.canonicalPosKey(emp.assignedPosName) == "JOSUE" ||
+            val assignedRaw = emp.assignedPointOfSale.ifBlank { emp.assignedPosName }
+            ProductionPreset.canonicalPosKey(assignedRaw) == "JOSUE" ||
                 normalizeForMatch(emp.name) == "josue"
         }
         val josuePayroll = computePendingPayrollForPerson(
+            employee = josueEmployee,
             employeeId = josueEmployee?.id.orEmpty(),
             personName = josueEmployee?.name?.trim()?.ifBlank { resolvedName } ?: resolvedName,
+            allEmployees = employees,
             firstTokenCounts = firstTokenCounts,
             payrollRecords = payrollRecords,
             expenseTransactions = expenseTransactions,
-            paymentPlans = paymentPlans
+            paymentPlans = paymentPlans,
+            completedPaymentPlans = completedPaymentPlans
         )
 
         _uiState.update { state ->
@@ -332,14 +372,19 @@ class PosJosueViewModel(
         }
 
         recomputeDerivedUiState(remoteAlertBanner = null)
-        syncEmployeeAccessDirectory(
-            employees = employees,
-            pointsOfSale = pointsOfSale,
-            productionByPoint = productionByPoint,
-            payrollRecords = payrollRecords,
-            expenseTransactions = expenseTransactions,
-            paymentPlans = paymentPlans
-        )
+
+        // Guard against cold-start overwrites: NEVER push 0L / false while Firestore dashboard or presets are still loading
+        if (isDashboardReady && productionPresets.isNotEmpty() && employees.isNotEmpty()) {
+            syncEmployeeAccessDirectory(
+                employees = employees,
+                pointsOfSale = pointsOfSale,
+                productionByPoint = productionByPoint,
+                payrollRecords = payrollRecords,
+                expenseTransactions = expenseTransactions,
+                paymentPlans = paymentPlans,
+                completedPaymentPlans = completedPaymentPlans
+            )
+        }
     }
 
     private fun recomputeDerivedUiState(remoteAlertBanner: String?) {
@@ -423,9 +468,11 @@ class PosJosueViewModel(
                 ProductionPreset.canonicalPosKey(it.name) == posKey
             }
             val matchingEmp = latestEmployees.firstOrNull { emp ->
-                emp.isActive && ProductionPreset.canonicalPosKey(emp.assignedPosName) == posKey
+                val rawAssigned = emp.assignedPointOfSale.ifBlank { emp.assignedPosName }
+                emp.isActive && ProductionPreset.canonicalPosKey(rawAssigned) == posKey
             } ?: latestEmployees.firstOrNull { emp ->
-                ProductionPreset.canonicalPosKey(emp.assignedPosName) == posKey
+                val rawAssigned = emp.assignedPointOfSale.ifBlank { emp.assignedPosName }
+                ProductionPreset.canonicalPosKey(rawAssigned) == posKey
             }
 
             val prod = latestProductionByPoint[posKey]
@@ -434,6 +481,7 @@ class PosJosueViewModel(
                 .sortedByDescending { it.soldAtMillis }
 
             val displayName = posMatch?.name?.trim()?.ifBlank { null }
+                ?: matchingEmp?.assignedPointOfSale?.trim()?.ifBlank { null }
                 ?: matchingEmp?.assignedPosName?.trim()?.ifBlank { null }
                 ?: salesForPoint.firstOrNull()?.posName?.trim()?.ifBlank { null }
                 ?: posKey.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
@@ -465,6 +513,42 @@ class PosJosueViewModel(
     }
 
     /**
+     * Resolves an employee's canonical Point of Sale key and display name using assignedPointOfSale,
+     * assignedPosName, POS catalog matching, and EmployeeRecord.findManagerForPointOfSale fallback.
+     */
+    private fun resolveEmployeePosKeyAndName(
+        emp: EmployeeRecord,
+        allEmployees: List<EmployeeRecord>,
+        pointsOfSale: List<PointOfSale>
+    ): Pair<String, String> {
+        val rawAssigned = emp.assignedPointOfSale.trim().ifBlank { emp.assignedPosName.trim() }
+        if (rawAssigned.isNotBlank()) {
+            val canonical = ProductionPreset.canonicalPosKey(rawAssigned)
+            val matchedPos = pointsOfSale.firstOrNull {
+                ProductionPreset.canonicalPosKey(it.name) == canonical
+            } ?: pointsOfSale.firstOrNull {
+                val posNorm = normalizeForMatch(it.name)
+                val empNorm = normalizeForMatch(rawAssigned)
+                posNorm.isNotBlank() && empNorm.isNotBlank() && (posNorm.contains(empNorm) || empNorm.contains(posNorm))
+            }
+            val finalKey = matchedPos?.let { ProductionPreset.canonicalPosKey(it.name) }?.ifBlank { canonical }
+                ?: canonical.ifBlank { "GENERAL" }
+            val finalName = matchedPos?.name?.trim()?.ifBlank { rawAssigned } ?: rawAssigned
+            return finalKey to finalName
+        }
+
+        // Fallback if assignedPointOfSale wasn't explicitly typed: match via findManagerForPointOfSale
+        val managedPos = pointsOfSale.firstOrNull { pos ->
+            EmployeeRecord.findManagerForPointOfSale(pos.name, allEmployees)?.id == emp.id
+        }
+        if (managedPos != null) {
+            val key = ProductionPreset.canonicalPosKey(managedPos.name).ifBlank { "GENERAL" }
+            return key to managedPos.name.trim().ifBlank { key }
+        }
+        return "GENERAL" to "General"
+    }
+
+    /**
      * Syncs /pos_employee_access/{email} documents in Firestore whenever Admin edits an employee's
      * email/POS, updates daily production, or creates/pays pending payroll so registered employees
      * immediately see their POS quota and any pending payroll banner in their name—without granting
@@ -476,7 +560,8 @@ class PosJosueViewModel(
         productionByPoint: Map<String, ProductionPreset.Companion.PointDailyProduction>,
         payrollRecords: List<PayrollRecord>,
         expenseTransactions: List<LedgerTransaction>,
-        paymentPlans: List<PaymentPlanUiModel>
+        paymentPlans: List<PaymentPlanUiModel>,
+        completedPaymentPlans: List<PaymentPlanUiModel>
     ) {
         if (userId.isBlank()) return
         val normalizedAdminEmail = PosEmployeeAccess.normalizeEmail(adminEmail)
@@ -491,22 +576,31 @@ class PosJosueViewModel(
             // Never overwrite or hijack the Admin's own Google email as an employee-only session
             if (normalizedAdminEmail.isNotBlank() && cleanEmail == normalizedAdminEmail) return@forEach
 
-            val rawPos = emp.assignedPosName.trim().ifBlank { "GENERAL" }
-            val canonicalKey = ProductionPreset.canonicalPosKey(rawPos).ifBlank { "GENERAL" }
+            val (canonicalKey, posName) = resolveEmployeePosKeyAndName(
+                emp = emp,
+                allEmployees = employees,
+                pointsOfSale = pointsOfSale
+            )
             val matchedPos = pointsOfSale.firstOrNull {
                 ProductionPreset.canonicalPosKey(it.name) == canonicalKey
             }
-            val posName = matchedPos?.name?.trim()?.ifBlank { rawPos } ?: rawPos
             val price = matchedPos?.sellingPrice?.takeIf { it > 0.0 } ?: fallbackPrice
-            val assignedPieces = productionByPoint[canonicalKey]?.totalPieces ?: 0L
+            val assignedPieces = productionByPoint[canonicalKey]?.totalPieces
+                ?: productionByPoint.entries.firstOrNull { (k, _) ->
+                    ProductionPreset.canonicalPosKey(k) == canonicalKey
+                }?.value?.totalPieces
+                ?: 0L
 
             val pendingSummary = computePendingPayrollForPerson(
+                employee = emp,
                 employeeId = emp.id,
                 personName = emp.name,
+                allEmployees = employees,
                 firstTokenCounts = firstTokenCounts,
                 payrollRecords = payrollRecords,
                 expenseTransactions = expenseTransactions,
-                paymentPlans = paymentPlans
+                paymentPlans = paymentPlans,
+                completedPaymentPlans = completedPaymentPlans
             )
 
             desiredByEmail[cleanEmail] = PosEmployeeAccess(
@@ -534,14 +628,15 @@ class PosJosueViewModel(
                 "$email:${a.employeeId}:${a.employeeName}:${a.posKey}:${a.posName}:${a.unitPrice}:${a.assignedDailyPieces}:${a.assignedDateKey}:${a.isActive}:${a.hasPendingPayroll}:${a.pendingPayrollAmount}:${a.pendingPayrollCount}:${a.pendingPayrollLabel}"
             }
         if (signature == lastSyncedAccessSignature) return
-        lastSyncedAccessSignature = signature
 
-        viewModelScope.launch {
+        // Cancel any in-flight sync so older snapshots can NEVER overwrite newer data
+        syncAccessJob?.cancel()
+        syncAccessJob = viewModelScope.launch {
             runCatching {
-                val existingList = repository.listOwnerEmployeeAccess(userId).getOrDefault(emptyList())
+                val existingList = repository.listOwnerEmployeeAccess(userId).getOrThrow()
                 val existingByEmail = existingList.associateBy { PosEmployeeAccess.normalizeEmail(it.employeeEmail) }
 
-                // Upsert desired active/configured employee accesses
+                // Upsert desired active/configured employee accesses (throw on failure so signature isn't cached prematurely)
                 desiredByEmail.values.forEach { access ->
                     val existing = existingByEmail[access.employeeEmail]
                     val needsWrite = existing == null ||
@@ -558,7 +653,7 @@ class PosJosueViewModel(
                         existing.pendingPayrollCount != access.pendingPayrollCount ||
                         existing.pendingPayrollLabel != access.pendingPayrollLabel
                     if (needsWrite) {
-                        repository.upsertEmployeeAccess(userId, access)
+                        repository.upsertEmployeeAccess(userId, access).getOrThrow()
                     }
                 }
 
@@ -566,10 +661,14 @@ class PosJosueViewModel(
                 existingByEmail.keys
                     .filter { it !in desiredByEmail }
                     .forEach { staleEmail ->
-                        repository.deleteEmployeeAccess(staleEmail)
+                        repository.deleteEmployeeAccess(staleEmail).getOrThrow()
                     }
+
+                // Mark signature synced ONLY after every Firestore write succeeds
+                lastSyncedAccessSignature = signature
             }.onFailure { err ->
-                Log.w(tag, "Employee access directory sync skipped/failed: ${err.message}")
+                if (err is CancellationException) throw err
+                Log.w(tag, "Employee access directory sync failed (will retry): ${err.message}")
             }
         }
     }
@@ -619,25 +718,46 @@ class PosJosueViewModel(
         return false
     }
 
+    private fun isWeekOnOrBefore(year: Long, weekOfYear: Long, maxYear: Long, maxWeek: Long): Boolean {
+        return year < maxYear || (year == maxYear && weekOfYear <= maxWeek)
+    }
+
+    /**
+     * Computes ALL pending payrolls for a person matching PayrollScreen 1:1:
+     * 1. Explicit PayrollRecord docs with status == PENDING.
+     * 2. Active/unpaid weekly Nómina PaymentPlans (via LedgerViewModel.computePayrollPlanEmployeeRows)
+     *    for current & past weeks where this employee still has pendingNetPay > 0 and no PAID receipt.
+     * 3. Any pending (EN_CAJA) payroll abonos specifically tagged for this employee.
+     * 4. Direct standalone PENDING payroll expense transactions mentioning this employee.
+     * Deduplicated per (year, weekOfYear) so a week is never double-counted.
+     */
     private fun computePendingPayrollForPerson(
+        employee: EmployeeRecord?,
         employeeId: String,
         personName: String,
+        allEmployees: List<EmployeeRecord>,
         firstTokenCounts: Map<String, Int>,
         payrollRecords: List<PayrollRecord>,
         expenseTransactions: List<LedgerTransaction>,
-        paymentPlans: List<PaymentPlanUiModel>
+        paymentPlans: List<PaymentPlanUiModel>,
+        completedPaymentPlans: List<PaymentPlanUiModel>
     ): PendingPayrollSummary {
         val cleanEmpId = employeeId.trim()
         val cleanName = normalizeForMatch(personName)
         if (cleanEmpId.isBlank() && cleanName.length < 2) return PendingPayrollSummary()
 
-        var totalAmount = 0.0
-        var count = 0L
-        val labels = linkedSetOf<String>()
+        val nowMillis = System.currentTimeMillis()
+        val (currentYear, currentWeek) = LedgerTransaction.computeYearAndWeek(nowMillis)
+        val normalizedReceipts = payrollRecords.map { it.normalized() }
+        val paidReceiptsOnly = normalizedReceipts.filter {
+            it.status != PaymentStatus.PENDING.name && it.paymentStatus != PaymentStatus.PENDING.name
+        }
 
-        // 1. Pending PayrollRecord entries in /payroll_records
-        payrollRecords.forEach { rawRec ->
-            val rec = rawRec.normalized()
+        // Map of unique pending key (e.g. "WEEK_2026_52" or "TX_<id>") -> (amount, label)
+        val pendingEntries = linkedMapOf<String, Pair<Double, String>>()
+
+        // 1. Explicit PENDING PayrollRecord entries in /payroll_records
+        normalizedReceipts.forEach { rec ->
             val isPending = rec.status == PaymentStatus.PENDING.name ||
                 rec.paymentStatus == PaymentStatus.PENDING.name
             if (!isPending) return@forEach
@@ -648,14 +768,98 @@ class PosJosueViewModel(
                     textMentionsPerson(rec.employeeName, personName, firstTokenCounts)
                 )
             if (matchesId || matchesName) {
-                totalAmount += rec.netAmount.coerceAtLeast(0.0)
-                count += 1L
-                val periodText = rec.periodLabel.trim().ifBlank { "Semana ${rec.weekOfYear}" }
-                labels.add(periodText)
+                val (rY, rW) = if (rec.year in 2001L..2100L && rec.weekOfYear in 1L..53L) {
+                    rec.year to rec.weekOfYear
+                } else {
+                    LedgerTransaction.computeYearAndWeek(
+                        rec.paidAtMillis.takeIf { it > 0L } ?: rec.periodEndMillis.takeIf { it > 0L } ?: nowMillis
+                    )
+                }
+                val key = "WEEK_${rY}_$rW"
+                val label = rec.periodLabel.trim().ifBlank { "Nómina Sem $rW" }
+                pendingEntries[key] = rec.netAmount.coerceAtLeast(0.0) to label
             }
         }
 
-        // 2. Direct pending payroll Expense transactions in /transactions
+        // 2. Unpaid weekly Nómina PaymentPlans (including funded/ready-to-pay plans where !isMarkedAsPaid)
+        val unpaidPayrollPlans = (paymentPlans + completedPaymentPlans)
+            .distinctBy { it.plan.id }
+            .filter { planUi ->
+                !planUi.isMarkedAsPaid &&
+                    PaymentPlan.isDirectPayPlanName("${planUi.plan.name} ${planUi.plan.displayLabel}")
+            }
+            .sortedByDescending { it.plan.dueDateMillis }
+
+        unpaidPayrollPlans.forEach { planUi ->
+            val (pY, pW) = LedgerViewModel.resolvePayrollPlanYearAndWeek(planUi, nowMillis)
+                ?: return@forEach
+            if (!isWeekOnOrBefore(pY, pW, currentYear, currentWeek)) return@forEach
+
+            val weekKey = "WEEK_${pY}_$pW"
+            if (pendingEntries.containsKey(weekKey)) return@forEach
+
+            val rows = LedgerViewModel.computePayrollPlanEmployeeRows(
+                planUi = planUi,
+                employees = allEmployees,
+                payrollRecords = paidReceiptsOnly,
+                nowMillis = nowMillis
+            )
+            val matchedRow = rows.firstOrNull { row ->
+                (cleanEmpId.isNotBlank() && row.employee.id == cleanEmpId) ||
+                    (cleanName.length >= 2 && normalizeForMatch(row.employee.name) == cleanName)
+            }
+
+            if (matchedRow != null && matchedRow.officialReceipt == null && matchedRow.pendingNetPay > 0.01) {
+                val label = planUi.plan.displayLabel.trim()
+                    .ifBlank { planUi.plan.name.trim() }
+                    .ifBlank { "Nómina Sem $pW" }
+                pendingEntries[weekKey] = matchedRow.pendingNetPay to label
+            } else if (
+                matchedRow == null &&
+                planUi.remainingAmount > 0.01 &&
+                textMentionsPerson("${planUi.plan.name} ${planUi.plan.displayLabel}", personName, firstTokenCounts)
+            ) {
+                // Custom single-employee Nómina plan explicitly titled with this employee's name
+                val label = planUi.plan.displayLabel.trim().ifBlank { planUi.plan.name.trim() }
+                pendingEntries["PLAN_${planUi.plan.id}"] = planUi.remainingAmount to label
+            }
+        }
+
+        // 3. Pending (EN_CAJA) contributions tagged for this employee inside any Nómina plan (if week not already counted)
+        val allPayrollPlans = (paymentPlans + completedPaymentPlans)
+            .distinctBy { it.plan.id }
+            .filter { planUi ->
+                PaymentPlan.isDirectPayPlanName("${planUi.plan.name} ${planUi.plan.displayLabel}")
+            }
+
+        allPayrollPlans.forEach { planUi ->
+            val (pY, pW) = LedgerViewModel.resolvePayrollPlanYearAndWeek(planUi, nowMillis)
+                ?: (currentYear to currentWeek)
+            val weekKey = "WEEK_${pY}_$pW"
+            if (pendingEntries.containsKey(weekKey)) return@forEach
+
+            val empEnCajaContribs = planUi.contributions.filter { contrib ->
+                if (contrib.resolveStatusForPlan(planUi.plan) == ContributionStatus.PAGADO) return@filter false
+                val taggedIdMatch = cleanEmpId.isNotBlank() && contrib.payrollEmployeeId == cleanEmpId
+                val noteMatch = textMentionsPerson(
+                    PaymentContribution.cleanStatusMarkers(contrib.note),
+                    personName,
+                    firstTokenCounts
+                )
+                taggedIdMatch || noteMatch
+            }
+            if (empEnCajaContribs.isNotEmpty()) {
+                val enCajaSum = empEnCajaContribs.sumOf { it.amount.coerceAtLeast(0.0) }
+                if (enCajaSum > 0.01) {
+                    val label = planUi.plan.displayLabel.trim()
+                        .ifBlank { planUi.plan.name.trim() }
+                        .ifBlank { "Nómina Sem $pW" }
+                    pendingEntries[weekKey] = enCajaSum to label
+                }
+            }
+        }
+
+        // 4. Direct standalone PENDING payroll Expense transactions in /transactions (excluding synced plan entries already counted)
         expenseTransactions.forEach { tx ->
             if (tx.type != TransactionType.EXPENSE.name || tx.paymentStatus != PaymentStatus.PENDING.name) {
                 return@forEach
@@ -666,33 +870,29 @@ class PosJosueViewModel(
                 combinedCategory.contains("salario")
             if (!isPayrollRelated) return@forEach
 
-            if (textMentionsPerson("${tx.reason} ${tx.details}", personName, firstTokenCounts)) {
-                totalAmount += tx.amount.coerceAtLeast(0.0)
-                count += 1L
-                labels.add(tx.reason.trim().ifBlank { "Nómina pendiente" })
+            if (!textMentionsPerson("${tx.reason} ${tx.details}", personName, firstTokenCounts)) {
+                return@forEach
+            }
+            val (tY, tW) = if (tx.year in 2001L..2100L && tx.weekOfYear in 1L..53L) {
+                tx.year to tx.weekOfYear
+            } else {
+                LedgerTransaction.computeYearAndWeek(tx.dateMillis.takeIf { it > 0L } ?: nowMillis)
+            }
+            val weekKey = "WEEK_${tY}_$tW"
+            if (tx.id.startsWith("tx_pay_") && pendingEntries.containsKey(weekKey)) {
+                return@forEach
+            }
+            if (!pendingEntries.containsKey(weekKey)) {
+                pendingEntries["TX_${tx.id.ifBlank { weekKey }}"] =
+                    tx.amount.coerceAtLeast(0.0) to tx.reason.trim().ifBlank { "Nómina pendiente" }
             }
         }
 
-        // 3. Pending (EN_CAJA / unpaid) contributions inside active Nómina payment plans
-        paymentPlans.forEach { planUi ->
-            val normalizedPlanName = normalizeForMatch(planUi.plan.name)
-            val isPayrollPlan = normalizedPlanName.contains("nomina") ||
-                normalizedPlanName.contains("sueldo") ||
-                normalizedPlanName.contains("salario")
-            if (!isPayrollPlan) return@forEach
+        if (pendingEntries.isEmpty()) return PendingPayrollSummary()
 
-            planUi.contributions.forEach { contrib ->
-                if (contrib.resolveStatusForPlan(planUi.plan) == ContributionStatus.PAGADO) return@forEach
-                if (textMentionsPerson(contrib.note, personName, firstTokenCounts)) {
-                    totalAmount += contrib.amount.coerceAtLeast(0.0)
-                    count += 1L
-                    labels.add(planUi.plan.name.trim().ifBlank { "Plan de nómina" })
-                }
-            }
-        }
-
-        if (count <= 0L) return PendingPayrollSummary()
-
+        val count = pendingEntries.size.toLong()
+        val totalAmount = kotlin.math.round(pendingEntries.values.sumOf { it.first } * 100.0) / 100.0
+        val labels = pendingEntries.values.map { it.second }.filter { it.isNotBlank() }.distinct()
         val resolvedLabel = when {
             count == 1L -> labels.firstOrNull().orEmpty().ifBlank { "Pago pendiente de entrega" }.take(120)
             labels.isNotEmpty() -> labels.take(2).joinToString(" • ").take(120)
