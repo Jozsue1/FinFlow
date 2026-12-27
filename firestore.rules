@@ -345,13 +345,27 @@ service cloud.firestore {
              data.posKey is string && data.posKey.size() >= 1 && data.posKey.size() <= 32 &&
              data.posName is string && data.posName.size() >= 1 && data.posName.size() <= 80 &&
              data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
-             isNumber(data.quantity) && data.quantity >= 1 && data.quantity <= 500 &&
+             isNumber(data.quantity) &&
              isNumber(data.unitPrice) && data.unitPrice >= 0 && data.unitPrice <= 10000 &&
              (!('lunchEntry' in data) || data.lunchEntry is bool) &&
+             (!('dayClosedEntry' in data) || data.dayClosedEntry is bool) &&
              (!('manualDiscount' in data) || (isNumber(data.manualDiscount) && data.manualDiscount >= 0 && data.manualDiscount <= 10000)) &&
              (
-               (('lunchEntry' in data) && data.lunchEntry == true && isNumber(data.totalAmount) && data.totalAmount == 0 && data.quantity <= 50 && (!('manualDiscount' in data) || data.manualDiscount == 0)) ||
-               ((!('lunchEntry' in data) || data.lunchEntry == false) && isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 500000)
+               (('lunchEntry' in data) && data.lunchEntry == true &&
+                (!('dayClosedEntry' in data) || data.dayClosedEntry == false) &&
+                data.quantity >= 1 && data.quantity <= 50 &&
+                isNumber(data.totalAmount) && data.totalAmount == 0 &&
+                (!('manualDiscount' in data) || data.manualDiscount == 0)) ||
+               (('dayClosedEntry' in data) && data.dayClosedEntry == true &&
+                (!('lunchEntry' in data) || data.lunchEntry == false) &&
+                data.quantity >= 0 && data.quantity <= 10000 &&
+                isNumber(data.totalAmount) && data.totalAmount == 0 &&
+                (!('manualDiscount' in data) || data.manualDiscount == 0) &&
+                data.hasGpsFix == false && data.latitude == 0 && data.longitude == 0) ||
+               ((!('lunchEntry' in data) || data.lunchEntry == false) &&
+                (!('dayClosedEntry' in data) || data.dayClosedEntry == false) &&
+                data.quantity >= 1 && data.quantity <= 500 &&
+                isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 500000)
              ) &&
              isNumber(data.latitude) && data.latitude >= -90 && data.latitude <= 90 &&
              isNumber(data.longitude) && data.longitude >= -180 && data.longitude <= 180 &&
@@ -1087,7 +1101,7 @@ service cloud.firestore {
                            'unitPrice', 'totalAmount', 'latitude', 'longitude',
                            'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
                            'recordedByUid', 'recordedByEmail', 'recordedByName',
-                           'lunchEntry', 'manualDiscount',
+                           'lunchEntry', 'dayClosedEntry', 'manualDiscount',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidPosRouteSale(incoming(), userId) && (
@@ -1110,7 +1124,7 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'quantity', 'unitPrice', 'totalAmount', 'latitude', 'longitude',
-                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'manualDiscount', 'updatedAt'
+                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'dayClosedEntry', 'manualDiscount', 'updatedAt'
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (

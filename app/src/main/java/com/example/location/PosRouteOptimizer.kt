@@ -257,7 +257,9 @@ object PosRouteOptimizer {
         nowMillis: Long = System.currentTimeMillis()
     ): OptimizedRoutePlan {
         val geoSales = allSales.filter {
-            it.hasGpsFix &&
+            !it.lunchEntry &&
+                !it.dayClosedEntry &&
+                it.hasGpsFix &&
                 it.quantity > 0L &&
                 !(it.latitude == 0.0 && it.longitude == 0.0) &&
                 it.latitude in -90.0..90.0 &&
@@ -581,8 +583,11 @@ object PosRouteOptimizer {
                     else -> ""
                 }
 
-                val paidSales = daySales.filter { !it.lunchEntry }
+                val paidSales = daySales.filter { !it.lunchEntry && !it.dayClosedEntry }
                 val lunchPiecesDay = daySales.filter { it.lunchEntry }.sumOf { it.quantity }
+                val closeEntry = daySales.firstOrNull { it.dayClosedEntry }
+                val isDayClosed = closeEntry != null
+                val leftoverPiecesDay = closeEntry?.quantity?.coerceAtLeast(0L) ?: 0L
                 val totalDiscountDay = paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
                 val discountedCountDay = paidSales.count { it.manualDiscount > 0.005 }
 
@@ -599,7 +604,9 @@ object PosRouteOptimizer {
                     timeWindowLabel = windowLabel,
                     lunchPieces = lunchPiecesDay,
                     totalManualDiscount = totalDiscountDay,
-                    discountedSalesCount = discountedCountDay
+                    discountedSalesCount = discountedCountDay,
+                    isDayClosed = isDayClosed,
+                    leftoverPieces = leftoverPiecesDay
                 )
             }
     }

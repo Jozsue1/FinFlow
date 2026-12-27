@@ -1437,6 +1437,58 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
       .delete()
   );
 
+  // Employee can close the day early with leftover pieces (dayClosedEntry: true, totalAmount: 0)
+  const validDayClosed = {
+    ...validEmpSale,
+    quantity: 12,
+    totalAmount: 0.0,
+    dayClosedEntry: true,
+  };
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("close_colonia_2026-12-26")
+      .set(validDayClosed)
+  );
+
+  // Day closed entry with non-zero totalAmount, lunchEntry=true, or non-zero manualDiscount is rejected
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("close_bad_amount")
+      .set({ ...validDayClosed, totalAmount: 20.0 })
+  );
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("close_bad_combo")
+      .set({ ...validDayClosed, lunchEntry: true })
+  );
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("close_bad_discount")
+      .set({ ...validDayClosed, manualDiscount: 1.0 })
+  );
+
+  // Employee can reopen the day by deleting their own dayClosedEntry document
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("close_colonia_2026-12-26")
+      .delete()
+  );
+
   // Admin can configure lunchPieces on PointOfSale and invalid negative lunchPieces fails
   const posLunchRef = adminDb
     .collection("users")

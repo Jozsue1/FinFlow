@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
@@ -54,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.PosRouteSale
+import com.example.ui.components.PosCloseDayConfirmDialog
 import com.example.ui.components.PosDayProgressDetailDialog
 import com.example.ui.components.PosPaymentCheckoutDialog
 import com.example.ui.components.PosSlimAnimatedProgressBar
@@ -116,6 +119,7 @@ fun EmployeePosScreen(
     var showExtendedKeypad by rememberSaveable { mutableStateOf(false) }
     var showDayDetailDialog by rememberSaveable { mutableStateOf(false) }
     var showPaymentCheckoutDialog by rememberSaveable { mutableStateOf(false) }
+    var showCloseDayConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var showSignOutConfirm by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.lastSaleFeedback) {
@@ -164,7 +168,30 @@ fun EmployeePosScreen(
             },
             onConfigureLunch = null,
             onOpenInventoryAdjust = null,
+            onRequestCloseDay = if (!uiState.isDayClosedToday && (uiState.assignedDailyPieces > 0L || uiState.soldTodayPieces > 0L)) {
+                { showCloseDayConfirmDialog = true }
+            } else {
+                null
+            },
             onDismiss = { showDayDetailDialog = false }
+        )
+    }
+
+    if (showCloseDayConfirmDialog) {
+        PosCloseDayConfirmDialog(
+            posName = uiState.access.posName.ifBlank { "Punto de Venta" },
+            soldTodayPieces = uiState.soldTodayPieces,
+            soldTodayRevenue = uiState.soldTodayRevenue,
+            lunchPiecesToday = uiState.lunchPiecesToday,
+            remainingLeftoverPieces = uiState.remainingPieces,
+            isClosing = uiState.isClosingDay,
+            onConfirmClose = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                viewModel.closeDayWithLeftovers {
+                    showCloseDayConfirmDialog = false
+                }
+            },
+            onDismiss = { showCloseDayConfirmDialog = false }
         )
     }
 
@@ -406,6 +433,14 @@ fun EmployeePosScreen(
                                     showPaymentCheckoutDialog = true
                                 }
                             },
+                            onRequestCloseDay = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showCloseDayConfirmDialog = true
+                            },
+                            onReopenDay = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.reopenDay()
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -518,11 +553,15 @@ private fun EmployeeQuickSellContent(
     onViewHistory: () -> Unit,
     onToggleLunch: () -> Unit,
     onConfirmSale: () -> Unit,
+    onRequestCloseDay: () -> Unit,
+    onReopenDay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val unitPrice = uiState.access.unitPrice.coerceAtLeast(0.01)
     val totalAmount = selectedQuantity * unitPrice
     val isSoldOutForToday = uiState.assignedDailyPieces > 0L && uiState.remainingPieces == 0L
+    val isDayFinishedForToday = isSoldOutForToday || uiState.isDayClosedToday
+    val amberAccent = if (isDarkThemeActive) Color(0xFFFCD34D) else Color(0xFFB45309)
 
     Column(
         modifier = modifier
@@ -531,7 +570,7 @@ private fun EmployeeQuickSellContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Slim animated daily progress bar — tap to open detail card (including Almuerzo & deductions)
-        if (!isSoldOutForToday) {
+        if (!isDayFinishedForToday) {
             PosSlimAnimatedProgressBar(
                 progress = uiState.progressFraction,
                 remainingPieces = uiState.remainingPieces,
@@ -542,7 +581,7 @@ private fun EmployeeQuickSellContent(
             )
         }
 
-        if (isSoldOutForToday) {
+        if (isDayFinishedForToday) {
             PosSoldOutDaySummaryCard(
                 posName = uiState.access.posName.ifBlank { "Punto de Venta" },
                 totalDailyPieces = uiState.assignedDailyPieces,
@@ -553,6 +592,10 @@ private fun EmployeeQuickSellContent(
                 lunchPiecesToday = uiState.lunchPiecesToday,
                 manualDiscountToday = uiState.todayManualDiscountTotal,
                 discountedSalesCountToday = uiState.todayDiscountedSalesCount,
+                isDayClosed = uiState.isDayClosedToday,
+                leftoverPiecesToday = if (uiState.isDayClosedToday) uiState.closedLeftoverPiecesToday else 0L,
+                isReopeningDay = uiState.isClosingDay,
+                onReopenDay = if (uiState.isDayClosedToday) onReopenDay else null,
                 isTogglingLunch = uiState.isTogglingLunch,
                 onToggleLunch = if (uiState.isLunchActiveToday) onToggleLunch else null,
                 primaryActionLabel = "Ver historial de ventas de hoy",
@@ -679,6 +722,36 @@ private fun EmployeeQuickSellContent(
                     )
                 }
             }
+
+            // Direct "Cerrar día" button right on the POS sell screen
+            OutlinedButton(
+                onClick = onRequestCloseDay,
+                enabled = !uiState.isClosingDay && !uiState.isRecordingSale,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.2.dp, amberAccent.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 50.dp)
+                    .testTag("employee_pos_close_day_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EventAvailable,
+                    contentDescription = null,
+                    tint = amberAccent,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (uiState.remainingPieces > 0L) {
+                        "Cerrar día (${uiState.remainingPieces} sobrantes)"
+                    } else {
+                        "Cerrar día"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = amberAccent
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -801,6 +874,9 @@ private fun EmployeeSalesHistoryContent(
                                             if (dayGroup.lunchPieces > 0L) {
                                                 append(" • Alm: ${dayGroup.lunchPieces} pz")
                                             }
+                                            if (dayGroup.isDayClosed && dayGroup.leftoverPieces > 0L) {
+                                                append(" • Sobraron: ${dayGroup.leftoverPieces}")
+                                            }
                                             if (dayGroup.totalManualDiscount > 0.005) {
                                                 append(" • Desc: -$${formatAmount(dayGroup.totalManualDiscount)}")
                                             }
@@ -840,6 +916,7 @@ private fun EmployeeSalesHistoryContent(
                             dayGroup.sales.forEach { sale ->
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                                 val isLunch = sale.lunchEntry
+                                val isDayClosedRow = sale.dayClosedEntry
                                 val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                                 Row(
                                     modifier = Modifier
@@ -855,47 +932,64 @@ private fun EmployeeSalesHistoryContent(
                                     ) {
                                         Surface(
                                             shape = CircleShape,
-                                            color = if (isLunch) amberTint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                            color = if (isLunch || isDayClosedRow) amberTint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                             modifier = Modifier.size(34.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
-                                                if (isLunch) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Restaurant,
-                                                        contentDescription = null,
-                                                        tint = amberTint,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = "${sale.quantity}",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
+                                                when {
+                                                    isDayClosedRow -> {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.EventAvailable,
+                                                            contentDescription = null,
+                                                            tint = amberTint,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    isLunch -> {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Restaurant,
+                                                            contentDescription = null,
+                                                            tint = amberTint,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        Text(
+                                                            text = "${sale.quantity}",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                         Column {
                                             Text(
-                                                text = if (isLunch) {
-                                                    "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
-                                                } else {
-                                                    "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
+                                                text = when {
+                                                    isDayClosedRow -> if (sale.quantity > 0L) {
+                                                        "Cierre del día • Sobraron ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"}"
+                                                    } else {
+                                                        "Cierre del día • Sin sobrantes"
+                                                    }
+                                                    isLunch -> "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
+                                                    else -> "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
                                                 },
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isLunch) amberTint else MaterialTheme.colorScheme.onSurface
+                                                color = if (isLunch || isDayClosedRow) amberTint else MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
                                                 text = buildString {
                                                     append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else "Registrada")
-                                                    if (!isLunch && sale.manualDiscount > 0.005) {
+                                                    if (isDayClosedRow) {
+                                                        append(" • Jornada cerrada")
+                                                    } else if (!isLunch && sale.manualDiscount > 0.005) {
                                                         append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
                                                     }
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (!isLunch && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (!isLunch && !isDayClosedRow && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
@@ -904,7 +998,11 @@ private fun EmployeeSalesHistoryContent(
                                         IconButton(onClick = { onDeleteOwnSale(sale) }) {
                                             Icon(
                                                 imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = if (isLunch) "Quitar almuerzo" else "Eliminar venta",
+                                                contentDescription = when {
+                                                    isDayClosedRow -> "Reabrir día"
+                                                    isLunch -> "Quitar almuerzo"
+                                                    else -> "Eliminar venta"
+                                                },
                                                 tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                                                 modifier = Modifier.size(20.dp)
                                             )

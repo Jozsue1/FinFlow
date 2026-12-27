@@ -782,7 +782,7 @@ fun AuthenticatedLedgerShell(
 
     val isDashboardReady = dashboardState is UiState.Success
 
-    // Keep Employee POS access directory (production + pending payroll summary) & live Admin Monitor synced across the entire Admin session
+    // Keep Employee POS access directory (linked to today's POS income + pending payroll summary) & live Admin Monitor synced across the entire Admin session
     LaunchedEffect(
         isDashboardReady,
         productionPresets,
@@ -790,6 +790,7 @@ fun AuthenticatedLedgerShell(
         employees,
         payrollRecords,
         activeData.expenseTransactions,
+        activeData.incomeTransactions,
         activeData.paymentPlans,
         activeData.completedPaymentPlans
     ) {
@@ -799,9 +800,13 @@ fun AuthenticatedLedgerShell(
             employees = employees,
             payrollRecords = payrollRecords,
             expenseTransactions = activeData.expenseTransactions,
+            incomeTransactions = activeData.incomeTransactions,
             paymentPlans = activeData.paymentPlans,
             completedPaymentPlans = activeData.completedPaymentPlans,
-            isDashboardReady = isDashboardReady
+            isDashboardReady = isDashboardReady,
+            onSyncPosIncomeTransaction = { updatedTx ->
+                viewModel.syncPosIncomeFromLiveProgress(updatedTx)
+            }
         )
     }
 
@@ -2685,9 +2690,13 @@ fun AuthenticatedLedgerShell(
                                     employees = employees,
                                     payrollRecords = payrollRecords,
                                     expenseTransactions = currentDashboardData.expenseTransactions,
+                                    incomeTransactions = currentDashboardData.incomeTransactions,
                                     paymentPlans = currentDashboardData.paymentPlans,
                                     completedPaymentPlans = currentDashboardData.completedPaymentPlans,
                                     isDashboardReady = isDashboardReady,
+                                    onSyncPosIncomeTransaction = { updatedTx ->
+                                        viewModel.syncPosIncomeFromLiveProgress(updatedTx)
+                                    },
                                     onUpdatePointOfSale = { updatedPos ->
                                         viewModel.updatePointOfSale(updatedPos)
                                     }

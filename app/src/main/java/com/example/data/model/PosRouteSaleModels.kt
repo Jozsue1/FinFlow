@@ -32,14 +32,20 @@ data class PosRouteSale(
     val recordedByEmail: String = "",
     val recordedByName: String = "",
     val lunchEntry: Boolean = false,
+    val dayClosedEntry: Boolean = false,
     val manualDiscount: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toCreateMap(ownerUserId: String): Map<String, Any> {
-        val safeQty = if (lunchEntry) quantity.coerceIn(1L, 50L) else quantity.coerceIn(1L, 500L)
-        val safeTotal = if (lunchEntry) 0.0 else totalAmount.coerceIn(0.01, 500000.0)
-        val safeDiscount = if (lunchEntry) 0.0 else manualDiscount.coerceIn(0.0, 10000.0)
+        val isNonMonetary = lunchEntry || dayClosedEntry
+        val safeQty = when {
+            dayClosedEntry -> quantity.coerceIn(0L, 10000L)
+            lunchEntry -> quantity.coerceIn(1L, 50L)
+            else -> quantity.coerceIn(1L, 500L)
+        }
+        val safeTotal = if (isNonMonetary) 0.0 else totalAmount.coerceIn(0.01, 500000.0)
+        val safeDiscount = if (isNonMonetary) 0.0 else manualDiscount.coerceIn(0.0, 10000.0)
         val map = linkedMapOf<String, Any>(
             "userId" to ownerUserId,
             "posKey" to posKey.trim().ifBlank { "JOSUE" }.take(32),
@@ -48,16 +54,19 @@ data class PosRouteSale(
             "quantity" to safeQty,
             "unitPrice" to unitPrice.coerceIn(0.0, 10000.0),
             "totalAmount" to safeTotal,
-            "latitude" to (if (lunchEntry) 0.0 else latitude.coerceIn(-90.0, 90.0)),
-            "longitude" to (if (lunchEntry) 0.0 else longitude.coerceIn(-180.0, 180.0)),
-            "accuracyMeters" to (if (lunchEntry) 0.0 else accuracyMeters.coerceIn(0.0, 50000.0)),
-            "hasGpsFix" to (if (lunchEntry) false else hasGpsFix),
+            "latitude" to (if (isNonMonetary) 0.0 else latitude.coerceIn(-90.0, 90.0)),
+            "longitude" to (if (isNonMonetary) 0.0 else longitude.coerceIn(-180.0, 180.0)),
+            "accuracyMeters" to (if (isNonMonetary) 0.0 else accuracyMeters.coerceIn(0.0, 50000.0)),
+            "hasGpsFix" to (if (isNonMonetary) false else hasGpsFix),
             "soldAtMillis" to (if (soldAtMillis > 0L) soldAtMillis else System.currentTimeMillis()),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        if (lunchEntry) {
+        if (lunchEntry && !dayClosedEntry) {
             map["lunchEntry"] = true
+        }
+        if (dayClosedEntry) {
+            map["dayClosedEntry"] = true
         }
         if (safeDiscount > 0.005) {
             map["manualDiscount"] = safeDiscount
@@ -79,18 +88,31 @@ data class PosRouteSale(
             return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillis))
         }
 
-        fun lunchDocumentId(posKey: String, dateKey: String): String {
-            val cleanPos = posKey.trim()
+        private fun sanitizeDocSegment(raw: String, fallback: String, maxLen: Int): String {
+            return raw.trim()
                 .lowercase(Locale.ROOT)
                 .replace(Regex("[^a-z0-9_\\-]+"), "_")
                 .trim('_')
-                .ifBlank { "pos" }
-                .take(40)
+                .ifBlank { fallback }
+                .take(maxLen)
+        }
+
+        fun lunchDocumentId(posKey: String, dateKey: String): String {
+            val cleanPos = sanitizeDocSegment(posKey, "pos", 40)
             val cleanDate = dateKey.trim()
                 .replace(Regex("[^a-zA-Z0-9_\\-]+"), "-")
                 .ifBlank { todayDateKey() }
                 .take(16)
             return "lunch_${cleanPos}_$cleanDate"
+        }
+
+        fun dayClosedDocumentId(posKey: String, dateKey: String): String {
+            val cleanPos = sanitizeDocSegment(posKey, "pos", 40)
+            val cleanDate = dateKey.trim()
+                .replace(Regex("[^a-zA-Z0-9_\\-]+"), "-")
+                .ifBlank { todayDateKey() }
+                .take(16)
+            return "close_${cleanPos}_$cleanDate"
         }
     }
 }
@@ -219,7 +241,9 @@ data class DailyRouteHistoryEntry(
     val timeWindowLabel: String,
     val lunchPieces: Long = 0L,
     val totalManualDiscount: Double = 0.0,
-    val discountedSalesCount: Int = 0
+    val discountedSalesCount: Int = 0,
+    val isDayClosed: Boolean = false,
+    val leftoverPieces: Long = 0L
 )
 
 @Immutable
@@ -240,7 +264,10 @@ data class MonitorPosStatusUiModel(
     val lunchPiecesToday: Long = 0L,
     val configuredLunchPieces: Long = 0L,
     val manualDiscountToday: Double = 0.0,
-    val discountedSalesCountToday: Int = 0
+    val discountedSalesCountToday: Int = 0,
+    val isDayClosedToday: Boolean = false,
+    val closedLeftoverPiecesToday: Long = 0L,
+    val linkedIncomeTxId: String = ""
 ) {
     val accountedTodayPieces: Long
         get() = (soldTodayPieces + lunchPiecesToday).coerceAtLeast(0L)

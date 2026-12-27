@@ -793,6 +793,7 @@
         "recordedByEmail": { "type": "string" },
         "recordedByName": { "type": "string" },
         "lunchEntry": { "type": "boolean" },
+        "dayClosedEntry": { "type": "boolean" },
         "manualDiscount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -3419,8 +3419,14 @@ class LedgerViewModel(
                 linkedExpenseReason = "",
                 linkedExpenseId = "",
                 paymentStatus = PaymentStatus.PENDING.name,
-                reason = "Venta PV: $effectivePosName ($pieces gorditas)",
-                details = "$pieces gorditas × $${formatAmount(effectiveUnitPrice)} (Pendiente)"
+                reason = "Venta PV: $effectivePosName ($pieces pz)",
+                details = LedgerTransaction.formatPosDetailsTag(
+                    deliveredPieces = pieces,
+                    leftoverPieces = 0L,
+                    lunchPieces = 0L,
+                    soldPieces = pieces,
+                    extraNotes = "Pendiente"
+                )
             )
 
             upsertedBatch[txId] = tx
@@ -3441,6 +3447,34 @@ class LedgerViewModel(
             if (allSucceeded) {
                 commitAndReleaseTempTransactions(upserted = upsertedBatch)
             } else {
+                refreshDashboardStateImmediate(deferPatternsToBackground = true)
+            }
+        }
+    }
+
+    /**
+     * Silently updates an existing today POS income transaction with real-time progress
+     * reported from the Point of Sale (sold pieces, actual revenue, lunch, leftovers, closure)
+     * without showing toast spam or disturbing linked expenses.
+     */
+    fun syncPosIncomeFromLiveProgress(updatedTx: LedgerTransaction) {
+        if (updatedTx.id.isBlank()) return
+        val (year, week) = LedgerTransaction.computeYearAndWeek(updatedTx.dateMillis)
+        val normalizedTx = updatedTx.copy(
+            year = year,
+            weekOfYear = week,
+            categoryType = CategoryType.POS.name
+        )
+        val upsertedBatch = mapOf(normalizedTx.id to normalizedTx)
+        _optimisticallyUpsertedTxs.update { current -> current + upsertedBatch }
+        refreshDashboardStateImmediate(deferPatternsToBackground = true)
+
+        launchSyncTask {
+            val result = repository.updateTransaction(normalizedTx)
+            if (result.isSuccess) {
+                commitAndReleaseTempTransactions(upserted = upsertedBatch)
+            } else {
+                _optimisticallyUpsertedTxs.update { current -> current - upsertedBatch.keys }
                 refreshDashboardStateImmediate(deferPatternsToBackground = true)
             }
         }

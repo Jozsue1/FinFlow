@@ -31,9 +31,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -255,13 +262,14 @@ fun PosDayProgressDetailDialog(
     onToggleLunch: () -> Unit,
     onConfigureLunch: (() -> Unit)? = null,
     onOpenInventoryAdjust: (() -> Unit)? = null,
+    onRequestCloseDay: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val isDark = isDarkThemeActive
     val themePreset = LocalFinFlowThemePreset.current
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale("es", "MX")) }
     val discountedSalesToday = remember(todaySales) {
-        todaySales.filter { !it.lunchEntry && it.manualDiscount > 0.005 }
+        todaySales.filter { !it.lunchEntry && !it.dayClosedEntry && it.manualDiscount > 0.005 }
     }
     val animatedProgress by animateFloatAsState(
         targetValue = progressFraction.coerceIn(0f, 1f),
@@ -414,7 +422,7 @@ fun PosDayProgressDetailDialog(
                         ) {
                             Text(
                                 text = buildString {
-                                    append("Producción: $productionAssignedPieces")
+                                    append("Asignadas hoy: $productionAssignedPieces")
                                     if (productionBreakdownLabel.isNotBlank()) {
                                         append(" ($productionBreakdownLabel)")
                                     }
@@ -593,9 +601,180 @@ fun PosDayProgressDetailDialog(
                         )
                     }
                 }
+
+                // Close day shortcut inside detail card
+                if (onRequestCloseDay != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onRequestCloseDay()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.2.dp, amberAccent.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("pos_detail_close_day_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EventAvailable,
+                            contentDescription = null,
+                            tint = amberAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (remainingPieces > 0L) {
+                                "Cerrar día ($remainingPieces sobrantes)"
+                            } else {
+                                "Cerrar día"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = amberAccent
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+/**
+ * Confirmation dialog shown before closing the Point of Sale day with remaining leftover pieces.
+ */
+@Composable
+fun PosCloseDayConfirmDialog(
+    posName: String,
+    soldTodayPieces: Long,
+    soldTodayRevenue: Double,
+    lunchPiecesToday: Long,
+    remainingLeftoverPieces: Long,
+    isClosing: Boolean,
+    onConfirmClose: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = isDarkThemeActive
+    val amberAccent = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+    val amberBg = if (isDark) Color(0xFF451A03) else Color(0xFFFFFBEB)
+    val leftoverWord = if (remainingLeftoverPieces == 1L) "gordita" else "gorditas"
+
+    AlertDialog(
+        onDismissRequest = { if (!isClosing) onDismiss() },
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.EventAvailable,
+                contentDescription = null,
+                tint = amberAccent,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "¿Cerrar día de $posName?",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pos_close_day_confirm_dialog"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (remainingLeftoverPieces > 0L) {
+                        "Las piezas pendientes quedarán registradas como sobrantes de hoy y tu registro de ingresos se actualizará automáticamente."
+                    } else {
+                        "Se cerrará la jornada de hoy y se guardará el resumen final."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = amberBg,
+                    border = BorderStroke(1.dp, amberAccent.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Inventory2,
+                            contentDescription = null,
+                            tint = amberAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (remainingLeftoverPieces > 0L) {
+                                    "Sobrantes: $remainingLeftoverPieces $leftoverWord"
+                                } else {
+                                    "Sin sobrantes (0 piezas)"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = amberAccent
+                            )
+                            Text(
+                                text = buildString {
+                                    append("Vendidas: $soldTodayPieces pz • $${formatAmount(soldTodayRevenue)}")
+                                    if (lunchPiecesToday > 0L) {
+                                        append(" • Almuerzo: $lunchPiecesToday pz")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmClose,
+                enabled = !isClosing,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFD97706),
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("pos_close_day_confirm_btn")
+            ) {
+                if (isClosing) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Cerrando...", fontWeight = FontWeight.Bold)
+                } else {
+                    Text("Cerrar día", fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isClosing,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("pos_close_day_cancel_btn")
+            ) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 @Composable

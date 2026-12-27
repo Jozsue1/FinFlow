@@ -32,7 +32,9 @@ data class EmployeeDayHistoryGroup(
     val sales: List<PosRouteSale>,
     val lunchPieces: Long = 0L,
     val totalManualDiscount: Double = 0.0,
-    val discountedSalesCount: Int = 0
+    val discountedSalesCount: Int = 0,
+    val isDayClosed: Boolean = false,
+    val leftoverPieces: Long = 0L
 )
 
 @Immutable
@@ -40,10 +42,13 @@ data class EmployeePosUiState(
     val isLoading: Boolean = true,
     val isRecordingSale: Boolean = false,
     val isTogglingLunch: Boolean = false,
+    val isClosingDay: Boolean = false,
     val access: PosEmployeeAccess = PosEmployeeAccess(),
     val todayDateKey: String = PosRouteSale.todayDateKey(),
     val soldTodayPieces: Long = 0L,
     val lunchPiecesToday: Long = 0L,
+    val isDayClosedToday: Boolean = false,
+    val closedLeftoverPiecesToday: Long = 0L,
     val soldTodayRevenue: Double = 0.0,
     val todayManualDiscountTotal: Double = 0.0,
     val todayDiscountedSalesCount: Int = 0,
@@ -60,7 +65,11 @@ data class EmployeePosUiState(
         get() = lunchPiecesToday > 0L
 
     val assignedDailyPieces: Long
-        get() = access.assignedDailyPieces.coerceAtLeast(0L)
+        get() = if (access.assignedDateKey.isNotBlank() && access.assignedDateKey != todayDateKey) {
+            0L
+        } else {
+            access.assignedDailyPieces.coerceAtLeast(0L)
+        }
 
     val accountedTodayPieces: Long
         get() = (soldTodayPieces + lunchPiecesToday).coerceAtLeast(0L)
@@ -174,8 +183,9 @@ class EmployeePosViewModel(
     private fun recomputeSalesState(posSales: List<PosRouteSale>) {
         val todayKey = PosRouteSale.todayDateKey()
         val todayList = posSales.filter { it.dateKey == todayKey }
-        val todayPaidSales = todayList.filter { !it.lunchEntry }
+        val todayPaidSales = todayList.filter { !it.lunchEntry && !it.dayClosedEntry }
         val todayLunchPieces = todayList.filter { it.lunchEntry }.sumOf { it.quantity }
+        val closeEntry = todayList.firstOrNull { it.dayClosedEntry }
         val todayDiscountTotal = todayPaidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
         val todayDiscountCount = todayPaidSales.count { it.manualDiscount > 0.005 }
         val grouped = groupSalesByDay(posSales, todayKey)
@@ -186,6 +196,8 @@ class EmployeePosViewModel(
                 todaySales = todayList,
                 soldTodayPieces = todayPaidSales.sumOf { it.quantity },
                 lunchPiecesToday = todayLunchPieces,
+                isDayClosedToday = closeEntry != null,
+                closedLeftoverPiecesToday = closeEntry?.quantity?.coerceAtLeast(0L) ?: 0L,
                 soldTodayRevenue = todayPaidSales.sumOf { it.totalAmount },
                 todayManualDiscountTotal = todayDiscountTotal,
                 todayDiscountedSalesCount = todayDiscountCount,
@@ -209,8 +221,9 @@ class EmployeePosViewModel(
             .sortedByDescending { it.key }
             .map { (dateKey, daySales) ->
                 val sorted = daySales.sortedByDescending { it.soldAtMillis }
-                val paidSales = daySales.filter { !it.lunchEntry }
+                val paidSales = daySales.filter { !it.lunchEntry && !it.dayClosedEntry }
                 val lunchDayPieces = daySales.filter { it.lunchEntry }.sumOf { it.quantity }
+                val closeDoc = daySales.firstOrNull { it.dayClosedEntry }
                 val discountDayTotal = paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
                 val discountDayCount = paidSales.count { it.manualDiscount > 0.005 }
                 val parsed = runCatching { parseKey.parse(dateKey) }.getOrNull()
@@ -232,7 +245,9 @@ class EmployeePosViewModel(
                     sales = sorted,
                     lunchPieces = lunchDayPieces,
                     totalManualDiscount = discountDayTotal,
-                    discountedSalesCount = discountDayCount
+                    discountedSalesCount = discountDayCount,
+                    isDayClosed = closeDoc != null,
+                    leftoverPieces = closeDoc?.quantity?.coerceAtLeast(0L) ?: 0L
                 )
             }
     }
@@ -396,6 +411,101 @@ class EmployeePosViewModel(
                         }
                     }
                 )
+            }
+        }
+    }
+
+    fun closeDayWithLeftovers(onCompleted: () -> Unit = {}) {
+        val currentState = _uiState.value
+        if (currentState.isClosingDay) return
+        val access = currentState.access
+        if (access.ownerUserId.isBlank() || access.posKey.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Tu punto de venta aún no está configurado.") }
+            return
+        }
+        val todayKey = PosRouteSale.todayDateKey()
+        val leftover = currentState.remainingPieces.coerceIn(0L, 10000L)
+        val closeId = PosRouteSale.dayClosedDocumentId(access.posKey, todayKey)
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isClosingDay = true, errorMessage = null, lastSaleFeedback = null) }
+            val closeEntry = PosRouteSale(
+                id = closeId,
+                userId = access.ownerUserId,
+                posKey = access.posKey,
+                posName = access.posName.ifBlank { access.posKey },
+                dateKey = todayKey,
+                quantity = leftover,
+                unitPrice = access.unitPrice.coerceAtLeast(0.0),
+                totalAmount = 0.0,
+                latitude = 0.0,
+                longitude = 0.0,
+                accuracyMeters = 0.0,
+                hasGpsFix = false,
+                soldAtMillis = System.currentTimeMillis(),
+                recordedByUid = employeeUid,
+                recordedByEmail = normalizedEmail,
+                recordedByName = access.employeeName.ifBlank { normalizedEmail },
+                dayClosedEntry = true
+            )
+            repository.recordSaleForOwner(access.ownerUserId, closeEntry).fold(
+                onSuccess = {
+                    val msg = if (leftover > 0L) {
+                        "Día cerrado • Quedaron $leftover ${if (leftover == 1L) "gordita sobrante" else "gorditas sobrantes"}"
+                    } else {
+                        "Día cerrado correctamente"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isClosingDay = false,
+                            lastSaleFeedback = msg
+                        )
+                    }
+                    onCompleted()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isClosingDay = false,
+                            errorMessage = err.message ?: "No se pudo cerrar el día."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun reopenDay(onCompleted: () -> Unit = {}) {
+        val currentState = _uiState.value
+        if (currentState.isClosingDay) return
+        val access = currentState.access
+        if (access.ownerUserId.isBlank()) return
+        val existingCloseDocs = currentState.todaySales.filter { it.dayClosedEntry }
+        if (existingCloseDocs.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isClosingDay = true, errorMessage = null, lastSaleFeedback = null) }
+            var firstErr: Throwable? = null
+            existingCloseDocs.forEach { doc ->
+                repository.deleteSaleForOwner(access.ownerUserId, doc.id).onFailure { err ->
+                    if (firstErr == null) firstErr = err
+                }
+            }
+            if (firstErr != null) {
+                _uiState.update {
+                    it.copy(
+                        isClosingDay = false,
+                        errorMessage = firstErr?.message ?: "No se pudo reabrir el día."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isClosingDay = false,
+                        lastSaleFeedback = "Día reabierto • Puedes continuar registrando ventas"
+                    )
+                }
+                onCompleted()
             }
         }
     }
