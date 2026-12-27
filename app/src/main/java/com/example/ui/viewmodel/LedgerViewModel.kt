@@ -33,6 +33,7 @@ import com.example.data.model.AguinaldoContribution
 import com.example.data.model.TransactionType
 import com.example.data.model.EmployeeRecord
 import com.example.data.model.SuautoStatementCatalog
+import com.example.data.model.SundayConsignmentCalculator
 import com.example.data.model.VehicleRecord
 import com.example.data.remote.VehicleImageFetcher
 import com.example.data.repository.LedgerRepository
@@ -3183,7 +3184,21 @@ class LedgerViewModel(
         leftoverPieces: Long = 0L,
         lunchPieces: Long = 0L
     ) {
-        val grossSales = gorditasSold * pos.sellingPrice
+        val isSundayConsignment = SundayConsignmentCalculator.isSunday(dateMillis)
+        val sundayBreakdown = if (isSundayConsignment) {
+            SundayConsignmentCalculator.calculate(
+                soldPieces = gorditasSold,
+                leftoverPieces = leftoverPieces.coerceAtLeast(0L)
+            )
+        } else {
+            null
+        }
+        val effectivePosUnitPrice = if (pos.sellingPrice > 0.0) {
+            pos.sellingPrice
+        } else {
+            SundayConsignmentCalculator.SALE_PRICE_PER_PIECE
+        }
+        val grossSales = sundayBreakdown?.myProfitAmount ?: (gorditasSold * effectivePosUnitPrice)
         val cleanExpense = pointExpenseAmount.coerceAtLeast(0.0)
         val netAmount = (grossSales - cleanExpense).coerceAtLeast(0.0)
         val (year, week) = LedgerTransaction.computeYearAndWeek(dateMillis)
@@ -3195,7 +3210,8 @@ class LedgerViewModel(
             soldPieces = gorditasSold,
             extraNotes = details,
             deductedExpenseAmount = cleanExpense,
-            deductedExpenseReason = pointExpenseReason.trim()
+            deductedExpenseReason = pointExpenseReason.trim(),
+            sundaySupplierAmount = sundayBreakdown?.supplierPayableAmount ?: 0.0
         )
 
         val txId = UUID.randomUUID().toString()
@@ -3215,7 +3231,7 @@ class LedgerViewModel(
             gorditasSold = gorditasSold,
             posId = pos.id,
             posName = pos.name,
-            posUnitPrice = pos.sellingPrice,
+            posUnitPrice = effectivePosUnitPrice,
             linkedExpenseReason = pointExpenseReason.trim(),
             linkedExpenseId = syncedExpenseId,
             paymentStatus = PaymentStatus.PAID.name,
@@ -3293,19 +3309,31 @@ class LedgerViewModel(
         val taxiId = UUID.randomUUID().toString()
 
         val unitPrice = incomeTransaction.posUnitPrice
-        val gross = if (unitPrice > 0.0) incomeTransaction.gorditasSold * unitPrice else incomeTransaction.grossAmount
+        val existingBreakdown = incomeTransaction.parsePosPieceBreakdown(fallbackUnitPrice = unitPrice)
+        val resolvedSoldPieces = incomeTransaction.gorditasSold.takeIf { it > 0L } ?: existingBreakdown.soldPieces
+        val isSundayConsignment = SundayConsignmentCalculator.isSunday(incomeTransaction.dateMillis)
+        val sundayBreakdown = if (isSundayConsignment) {
+            SundayConsignmentCalculator.calculate(
+                soldPieces = resolvedSoldPieces,
+                leftoverPieces = existingBreakdown.leftoverPieces
+            )
+        } else {
+            null
+        }
+        val gross = sundayBreakdown?.myProfitAmount
+            ?: if (unitPrice > 0.0) resolvedSoldPieces * unitPrice else incomeTransaction.grossAmount
         val newDeducted = (incomeTransaction.deductedExpenseAmount.coerceAtLeast(0.0)) + cleanTaxi
         val newNet = (gross - newDeducted).coerceAtLeast(0.0)
 
-        val existingBreakdown = incomeTransaction.parsePosPieceBreakdown(fallbackUnitPrice = unitPrice)
         val refreshedDetailsBase = LedgerTransaction.formatPosDetailsTag(
             deliveredPieces = existingBreakdown.deliveredPieces,
             leftoverPieces = existingBreakdown.leftoverPieces,
             lunchPieces = existingBreakdown.lunchPieces,
-            soldPieces = incomeTransaction.gorditasSold.takeIf { it > 0L } ?: existingBreakdown.soldPieces,
+            soldPieces = resolvedSoldPieces,
             extraNotes = existingBreakdown.userNotes,
             deductedExpenseAmount = newDeducted,
-            deductedExpenseReason = "Taxi"
+            deductedExpenseReason = "Taxi",
+            sundaySupplierAmount = sundayBreakdown?.supplierPayableAmount ?: 0.0
         )
         val refreshedDetails = if (incomeTransaction.isFromWhatsApp && !refreshedDetailsBase.contains("[WhatsApp]", ignoreCase = true)) {
             "[WhatsApp] $refreshedDetailsBase"
@@ -3396,8 +3424,15 @@ class LedgerViewModel(
 
             val effectivePosName = matchedPos?.name?.trim()?.takeIf { it.isNotBlank() } ?: rawPosName.trim()
             val effectivePosId = matchedPos?.id.orEmpty()
-            val effectiveUnitPrice = matchedPos?.sellingPrice?.takeIf { it > 0.0 } ?: defaultUnitPrice
-            val grossSales = pieces * effectiveUnitPrice
+            val isSundayConsignment = SundayConsignmentCalculator.isSunday(dateMillis)
+            val effectiveUnitPrice = matchedPos?.sellingPrice?.takeIf { it > 0.0 }
+                ?: if (isSundayConsignment) SundayConsignmentCalculator.SALE_PRICE_PER_PIECE else defaultUnitPrice
+            val sundayBreakdown = if (isSundayConsignment) {
+                SundayConsignmentCalculator.calculate(soldPieces = pieces)
+            } else {
+                null
+            }
+            val grossSales = sundayBreakdown?.myProfitAmount ?: (pieces * effectiveUnitPrice)
 
             val txId = UUID.randomUUID().toString()
             val tx = LedgerTransaction(
@@ -3425,7 +3460,8 @@ class LedgerViewModel(
                     leftoverPieces = 0L,
                     lunchPieces = 0L,
                     soldPieces = pieces,
-                    extraNotes = "Pendiente"
+                    extraNotes = "Pendiente",
+                    sundaySupplierAmount = sundayBreakdown?.supplierPayableAmount ?: 0.0
                 )
             )
 
@@ -4056,6 +4092,14 @@ class LedgerViewModel(
             val resolvedDelivered = breakdown.deliveredPieces.coerceAtLeast(
                 resolvedSold + breakdown.leftoverPieces + breakdown.lunchPieces
             )
+            val sundaySupplier = if (SundayConsignmentCalculator.isSunday(transaction.dateMillis)) {
+                SundayConsignmentCalculator.calculate(
+                    soldPieces = resolvedSold,
+                    leftoverPieces = breakdown.leftoverPieces
+                ).supplierPayableAmount
+            } else {
+                0.0
+            }
             val rebuilt = LedgerTransaction.formatPosDetailsTag(
                 deliveredPieces = resolvedDelivered,
                 leftoverPieces = breakdown.leftoverPieces,
@@ -4063,7 +4107,8 @@ class LedgerViewModel(
                 soldPieces = resolvedSold,
                 extraNotes = breakdown.userNotes,
                 deductedExpenseAmount = if (hasPosExpense) transaction.deductedExpenseAmount else 0.0,
-                deductedExpenseReason = if (hasPosExpense) transaction.linkedExpenseReason.trim() else ""
+                deductedExpenseReason = if (hasPosExpense) transaction.linkedExpenseReason.trim() else "",
+                sundaySupplierAmount = sundaySupplier
             )
             if (transaction.isFromWhatsApp && !rebuilt.contains("[WhatsApp]", ignoreCase = true)) {
                 "[WhatsApp] $rebuilt".take(500)

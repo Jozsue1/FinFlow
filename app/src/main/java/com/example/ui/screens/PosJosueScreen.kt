@@ -114,6 +114,7 @@ import com.example.data.model.PointOfSale
 import com.example.data.model.PosRouteSale
 import com.example.data.model.ProductionPreset
 import com.example.data.model.RouteHotspot
+import com.example.data.model.SundayConsignmentCalculator
 import com.example.location.PosRouteOptimizer
 import com.example.ui.components.DailyRouteDetailDialog
 import com.example.ui.components.DailyRouteHistoryCard
@@ -122,6 +123,7 @@ import com.example.ui.components.PosDayProgressDetailDialog
 import com.example.ui.components.PosMonitorTabContent
 import com.example.ui.components.PosPaymentCheckoutDialog
 import com.example.ui.components.PosSlimAnimatedProgressBar
+import com.example.ui.components.PosSundayConsignmentCard
 import com.example.ui.components.StreetRouteMapView
 import com.example.ui.components.toStreetMapPins
 import com.example.ui.theme.LocalFinFlowThemePreset
@@ -296,6 +298,7 @@ fun PosJosueScreen(
             } else {
                 null
             },
+            showSundayConsignment = SundayConsignmentCalculator.isSundayDateKey(uiState.todayDateKey),
             onDismiss = { showDayDetailDialog = false }
         )
     }
@@ -308,6 +311,8 @@ fun PosJosueScreen(
             lunchPiecesToday = uiState.lunchPiecesToday,
             remainingLeftoverPieces = uiState.remainingInventory,
             isClosing = uiState.isClosingDay,
+            manualDiscountToday = uiState.todayManualDiscountTotal,
+            showSundayConsignment = SundayConsignmentCalculator.isSundayDateKey(uiState.todayDateKey),
             onConfirmClose = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 viewModel.closeDayWithLeftovers {
@@ -776,7 +781,8 @@ private fun PosQuickSellTabContent(
                 primaryActionLabel = "Ver ruta y ventas de hoy",
                 onPrimaryAction = onOpenRouteTab,
                 secondaryActionLabel = if (uiState.isDayClosedToday) null else "Agregar más piezas",
-                onSecondaryAction = if (uiState.isDayClosedToday) null else onOpenInventoryAdjust
+                onSecondaryAction = if (uiState.isDayClosedToday) null else onOpenInventoryAdjust,
+                showSundayConsignment = SundayConsignmentCalculator.isSundayDateKey(uiState.todayDateKey)
             )
         } else {
             // 2. Giant High-Contrast Total & Quantity Readout
@@ -960,6 +966,7 @@ fun PosSoldOutDaySummaryCard(
     onPrimaryAction: (() -> Unit)? = null,
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
+    showSundayConsignment: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = isDarkThemeActive
@@ -1048,6 +1055,15 @@ fun PosSoldOutDaySummaryCard(
                     fontWeight = FontWeight.ExtraBold,
                     color = accentGreen,
                     modifier = Modifier.testTag("pos_sold_out_total_revenue")
+                )
+            }
+
+            if (showSundayConsignment && soldTodayPieces > 0L) {
+                PosSundayConsignmentCard(
+                    soldPieces = soldTodayPieces,
+                    leftoverPieces = leftoverPiecesToday,
+                    manualDiscountAmount = manualDiscountToday,
+                    actualSaleRevenue = soldTodayRevenue
                 )
             }
 

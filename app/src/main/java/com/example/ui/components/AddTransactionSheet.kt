@@ -94,6 +94,7 @@ import com.example.data.model.LedgerTransaction
 import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PointOfSale
+import com.example.data.model.SundayConsignmentCalculator
 import com.example.data.model.TransactionType
 import com.example.data.model.VehicleRecord
 import com.example.ui.theme.AmberPendingContainer
@@ -195,7 +196,17 @@ fun AddIncomeBottomSheet(
     val gorditasRemaining = gorditasRemainingText.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
     val gorditasLunch = gorditasLunchText.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
     val gorditasCount = (gorditasTotal - gorditasRemaining - gorditasLunch).coerceAtLeast(0L)
-    val grossSales = if (selectedPos != null) gorditasCount * selectedPos.sellingPrice else 0.0
+    val isSundayConsignment = selectedPos != null && SundayConsignmentCalculator.isSunday(dateMillis)
+    val sundayBreakdown = if (isSundayConsignment) {
+        SundayConsignmentCalculator.calculate(
+            soldPieces = gorditasCount,
+            leftoverPieces = gorditasRemaining
+        )
+    } else {
+        null
+    }
+    val grossSales = sundayBreakdown?.myProfitAmount
+        ?: if (selectedPos != null) gorditasCount * selectedPos.sellingPrice else 0.0
     val isColoniaSelected = selectedPos != null && LedgerTransaction.isColoniaPosName(selectedPos.name)
     val posDeduction = if (isColoniaSelected && includeColoniaTaxi) taxiFare else 0.0
     val netPosIncome = (grossSales - posDeduction).coerceAtLeast(0.0)
@@ -511,7 +522,11 @@ fun AddIncomeBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "$gorditasCount vendidas × $${LedgerViewModel.formatAmount(selectedPos.sellingPrice)}",
+                                    text = if (isSundayConsignment) {
+                                        "$gorditasCount vendidas × $8 ganancia"
+                                    } else {
+                                        "$gorditasCount vendidas × $${LedgerViewModel.formatAmount(selectedPos.sellingPrice)}"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -525,6 +540,13 @@ fun AddIncomeBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
+                        }
+
+                        if (isSundayConsignment) {
+                            PosSundayConsignmentCard(
+                                soldPieces = gorditasCount,
+                                leftoverPieces = gorditasRemaining
+                            )
                         }
                     }
                 }
@@ -594,7 +616,7 @@ fun AddIncomeBottomSheet(
                     ) {
                         Column {
                             Text(
-                                text = "Total real",
+                                text = if (isSundayConsignment) "Mi ganancia (Ingreso)" else "Total real",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                             )
@@ -603,6 +625,12 @@ fun AddIncomeBottomSheet(
                                     text = "$${LedgerViewModel.formatAmount(grossSales)} - $${LedgerViewModel.formatAmount(posDeduction)} Taxi",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
+                                )
+                            } else if (sundayBreakdown != null && gorditasCount > 0L) {
+                                Text(
+                                    text = "Proveedor: $${LedgerViewModel.formatAmount(sundayBreakdown.supplierPayableAmount)} ($14/pz)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f)
                                 )
                             }
                         }
@@ -648,7 +676,8 @@ fun AddIncomeBottomSheet(
                                 soldPieces = gorditasCount,
                                 extraNotes = posNotes.trim(),
                                 deductedExpenseAmount = posDeduction,
-                                deductedExpenseReason = taxiReason
+                                deductedExpenseReason = taxiReason,
+                                sundaySupplierAmount = sundayBreakdown?.supplierPayableAmount ?: 0.0
                             )
                             onSavePosIncome(
                                 dateMillis,

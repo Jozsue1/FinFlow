@@ -1,23 +1,20 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Paint
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +47,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -58,19 +58,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.BuildConfig
 import com.example.data.model.GpsCoordinateFix
 import com.example.data.model.PosRouteSale
 import com.example.data.model.RouteHotspot
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.BitmapDescriptor
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.Dash
+import com.google.android.gms.maps.model.Gap
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.RoundCap
+import com.google.maps.android.compose.Circle
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapType
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polyline
+import com.google.maps.android.compose.rememberCameraPositionState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.PI
 import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.max
@@ -86,6 +105,56 @@ data class StreetMapStopPin(
     val quantityLabel: String,
     val subtitle: String = ""
 )
+
+private fun hasConfiguredMapsApiKey(): Boolean {
+    val key = BuildConfig.MAPS_API_KEY.trim()
+    return key.isNotBlank() &&
+        key != "MAPS_API_KEY_DEFAULT_VALUE" &&
+        !key.startsWith("YOUR_", ignoreCase = true)
+}
+
+private fun createNumberedPinDescriptor(
+    numberText: String,
+    fillColorArgb: Int,
+    density: Float
+): BitmapDescriptor? = runCatching {
+    val sizePx = (36f * density).roundToInt().coerceAtLeast(48)
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val cx = sizePx / 2f
+    val cy = sizePx / 2f
+    val outerRadius = sizePx * 0.44f
+    val innerRadius = sizePx * 0.36f
+
+    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(65, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy + (2f * density), outerRadius, shadowPaint)
+
+    val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, outerRadius, whitePaint)
+
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fillColorArgb
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, innerRadius, fillPaint)
+
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        textAlign = Paint.Align.CENTER
+        textSize = if (numberText.length > 2) sizePx * 0.30f else sizePx * 0.38f
+        isFakeBoldText = true
+    }
+    val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(numberText, cx, textY, textPaint)
+
+    BitmapDescriptorFactory.fromBitmap(bitmap)
+}.getOrNull()
 
 private data class TileCoord(val z: Int, val x: Int, val y: Int)
 
@@ -178,8 +247,8 @@ private fun chooseBestZoom(
 }
 
 /**
- * Interactive real street map (CARTO Voyager / OpenStreetMap tiles) with route polyline,
- * numbered stops, live GPS indicator, zoom buttons, and tap-to-expand fullscreen view.
+ * Interactive route map backed by native Google Maps SDK when MAPS_API_KEY is configured
+ * in AI Studio Secrets, with a graceful tile-based street map fallback if the key is not set.
  */
 @Composable
 fun StreetRouteMapView(
@@ -254,6 +323,293 @@ fun StreetRouteMapView(
 
 @Composable
 private fun StreetRouteMapCanvasSurface(
+    stops: List<StreetMapStopPin>,
+    currentLocation: GpsCoordinateFix?,
+    routeColor: Color,
+    titleBadge: String?,
+    showExpandButton: Boolean,
+    onExpandClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val useGoogleMaps = remember { hasConfiguredMapsApiKey() }
+    if (useGoogleMaps) {
+        GoogleRouteMapSurface(
+            stops = stops,
+            currentLocation = currentLocation,
+            routeColor = routeColor,
+            titleBadge = titleBadge,
+            showExpandButton = showExpandButton,
+            onExpandClick = onExpandClick,
+            modifier = modifier
+        )
+    } else {
+        FallbackTileRouteMapSurface(
+            stops = stops,
+            currentLocation = currentLocation,
+            routeColor = routeColor,
+            titleBadge = titleBadge,
+            showExpandButton = showExpandButton,
+            onExpandClick = onExpandClick,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun GoogleRouteMapSurface(
+    stops: List<StreetMapStopPin>,
+    currentLocation: GpsCoordinateFix?,
+    routeColor: Color,
+    titleBadge: String?,
+    showExpandButton: Boolean,
+    onExpandClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current.density
+    val coroutineScope = rememberCoroutineScope()
+    var isMapLoaded by remember { mutableStateOf(false) }
+
+    val allPoints = remember(stops, currentLocation) {
+        buildList {
+            stops.forEach { add(LatLng(it.latitude, it.longitude)) }
+            currentLocation?.let { add(LatLng(it.latitude, it.longitude)) }
+        }
+    }
+
+    val initialCenter = remember(allPoints) {
+        if (allPoints.isEmpty()) {
+            LatLng(21.8853, -102.2916)
+        } else {
+            val avgLat = (allPoints.minOf { it.latitude } + allPoints.maxOf { it.latitude }) / 2.0
+            val avgLng = (allPoints.minOf { it.longitude } + allPoints.maxOf { it.longitude }) / 2.0
+            LatLng(avgLat, avgLng)
+        }
+    }
+
+    val cameraPositionState = rememberCameraPositionState {
+        position = CameraPosition.fromLatLngZoom(initialCenter, 14.5f)
+    }
+
+    val routePoints = remember(stops) {
+        stops.map { LatLng(it.latitude, it.longitude) }
+    }
+    val liveLatLng = remember(currentLocation) {
+        currentLocation?.let { LatLng(it.latitude, it.longitude) }
+    }
+
+    LaunchedEffect(isMapLoaded, allPoints) {
+        if (!isMapLoaded || allPoints.isEmpty()) return@LaunchedEffect
+        runCatching {
+            if (allPoints.size == 1) {
+                cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(allPoints.first(), 16f))
+            } else {
+                val builder = LatLngBounds.Builder()
+                allPoints.forEach { builder.include(it) }
+                val bounds = builder.build()
+                val latSpan = kotlin.math.abs(bounds.northeast.latitude - bounds.southwest.latitude)
+                val lngSpan = kotlin.math.abs(bounds.northeast.longitude - bounds.southwest.longitude)
+                if (latSpan < 0.0004 && lngSpan < 0.0004) {
+                    cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(bounds.center, 16f))
+                } else {
+                    val paddingPx = (48f * density).roundToInt()
+                    cameraPositionState.move(CameraUpdateFactory.newLatLngBounds(bounds, paddingPx))
+                }
+            }
+        }
+    }
+
+    val mapProperties = remember {
+        MapProperties(
+            mapType = MapType.NORMAL,
+            isTrafficEnabled = false
+        )
+    }
+    val mapUiSettings = remember {
+        MapUiSettings(
+            zoomControlsEnabled = false,
+            compassEnabled = false,
+            mapToolbarEnabled = false,
+            myLocationButtonEnabled = false,
+            rotationGesturesEnabled = false,
+            tiltGesturesEnabled = false,
+            scrollGesturesEnabled = true,
+            zoomGesturesEnabled = true
+        )
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .testTag("street_route_map_surface"),
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFFE8EEF5),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            GoogleMap(
+                modifier = Modifier.fillMaxSize(),
+                cameraPositionState = cameraPositionState,
+                properties = mapProperties,
+                uiSettings = mapUiSettings,
+                onMapLoaded = { isMapLoaded = true }
+            ) {
+                if (liveLatLng != null && routePoints.isNotEmpty()) {
+                    Polyline(
+                        points = listOf(liveLatLng, routePoints.first()),
+                        color = Color(0xFF0EA5E9),
+                        width = 8f,
+                        startCap = RoundCap(),
+                        endCap = RoundCap(),
+                        pattern = listOf(Dash(18f), Gap(12f))
+                    )
+                }
+
+                if (routePoints.size >= 2) {
+                    Polyline(
+                        points = routePoints,
+                        color = Color.White.copy(alpha = 0.92f),
+                        width = 14f,
+                        startCap = RoundCap(),
+                        endCap = RoundCap()
+                    )
+                    Polyline(
+                        points = routePoints,
+                        color = routeColor,
+                        width = 8.5f,
+                        startCap = RoundCap(),
+                        endCap = RoundCap()
+                    )
+                }
+
+                if (liveLatLng != null) {
+                    Circle(
+                        center = liveLatLng,
+                        radius = 28.0,
+                        fillColor = Color(0xFF0284C7).copy(alpha = 0.22f),
+                        strokeColor = Color(0xFF0284C7),
+                        strokeWidth = 3f
+                    )
+                }
+
+                if (isMapLoaded) {
+                    stops.forEachIndexed { idx, stop ->
+                        val pinColor = when {
+                            idx == 0 -> Color(0xFF059669)
+                            idx == stops.lastIndex && stops.size > 1 -> Color(0xFFDC2626)
+                            else -> routeColor
+                        }
+                        val pinIcon = remember(stop.orderNumber, pinColor, density) {
+                            createNumberedPinDescriptor(
+                                numberText = stop.orderNumber.toString(),
+                                fillColorArgb = pinColor.toArgb(),
+                                density = density
+                            )
+                        }
+                        val markerState = remember(stop.orderNumber, stop.latitude, stop.longitude) {
+                            MarkerState(position = LatLng(stop.latitude, stop.longitude))
+                        }
+                        Marker(
+                            state = markerState,
+                            title = "Parada #${stop.orderNumber} • ${stop.quantityLabel}",
+                            snippet = stop.subtitle.takeIf { it.isNotBlank() },
+                            icon = pinIcon,
+                            anchor = Offset(0.5f, 0.5f)
+                        )
+                    }
+                }
+            }
+
+            if (!titleBadge.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF0F172A).copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = titleBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (showExpandButton) {
+                    Surface(
+                        onClick = onExpandClick,
+                        shape = CircleShape,
+                        color = Color(0xFF0F172A).copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("street_map_expand_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInFull,
+                                contentDescription = "Ampliar mapa",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF0F172A).copy(alpha = 0.78f)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IconButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    runCatching {
+                                        cameraPositionState.animate(CameraUpdateFactory.zoomIn())
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("street_map_zoom_in_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Acercar mapa",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    runCatching {
+                                        cameraPositionState.animate(CameraUpdateFactory.zoomOut())
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("street_map_zoom_out_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Remove,
+                                contentDescription = "Alejar mapa",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FallbackTileRouteMapSurface(
     stops: List<StreetMapStopPin>,
     currentLocation: GpsCoordinateFix?,
     routeColor: Color,
@@ -367,7 +723,6 @@ private fun StreetRouteMapCanvasSurface(
                 val h = size.height
                 if (w <= 0f || h <= 0f) return@Canvas
 
-                // Base pleasant cartographic backdrop while tiles arrive
                 drawRect(color = Color(0xFFEAEFF4))
 
                 val centerX = lonToWorldX(centerLng, effectiveZoom)
@@ -404,7 +759,6 @@ private fun StreetRouteMapCanvasSurface(
                 val stopOffsets = stops.map { project(it.latitude, it.longitude) }
                 val liveOffset = currentLocation?.let { project(it.latitude, it.longitude) }
 
-                // Dashed leg from live GPS position to stop #1
                 if (liveOffset != null && stopOffsets.isNotEmpty()) {
                     drawLine(
                         color = Color.White.copy(alpha = 0.85f),
@@ -423,7 +777,6 @@ private fun StreetRouteMapCanvasSurface(
                     )
                 }
 
-                // Route polyline (white casing + vivid stroke so it stands out on real streets)
                 for (i in 0 until stopOffsets.lastIndex) {
                     drawLine(
                         color = Color.White.copy(alpha = 0.92f),
@@ -441,7 +794,6 @@ private fun StreetRouteMapCanvasSurface(
                     )
                 }
 
-                // Live GPS glowing blue marker
                 if (liveOffset != null) {
                     drawCircle(
                         color = Color(0xFF0284C7).copy(alpha = 0.24f),
@@ -460,10 +812,9 @@ private fun StreetRouteMapCanvasSurface(
                     )
                 }
 
-                // Numbered stop markers with white outline & crisp number text
-                val textPaint = android.graphics.Paint().apply {
+                val textPaint = Paint().apply {
                     color = android.graphics.Color.WHITE
-                    textAlign = android.graphics.Paint.Align.CENTER
+                    textAlign = Paint.Align.CENTER
                     textSize = 26f
                     isFakeBoldText = true
                     isAntiAlias = true
@@ -476,7 +827,6 @@ private fun StreetRouteMapCanvasSurface(
                         idx == stopOffsets.lastIndex && stopOffsets.size > 1 -> Color(0xFFDC2626)
                         else -> routeColor
                     }
-                    // Subtle drop shadow
                     drawCircle(
                         color = Color.Black.copy(alpha = 0.24f),
                         radius = 19f,
@@ -508,7 +858,6 @@ private fun StreetRouteMapCanvasSurface(
                 }
             }
 
-            // Optional top-left title badge
             if (!titleBadge.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -527,7 +876,6 @@ private fun StreetRouteMapCanvasSurface(
                 }
             }
 
-            // Subtle loading indicator while first tiles stream in
             if (isLoadingTiles && loadedTiles.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -554,7 +902,6 @@ private fun StreetRouteMapCanvasSurface(
                 }
             }
 
-            // Top-right Zoom & Expand controls (48dp accessible touch targets)
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -611,10 +958,9 @@ private fun StreetRouteMapCanvasSurface(
                 }
             }
 
-            // Bottom-left OpenStreetMap / CARTO attribution
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color.White.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.88f),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(6.dp)
@@ -625,6 +971,23 @@ private fun StreetRouteMapCanvasSurface(
                     fontSize = 9.sp,
                     color = Color(0xFF334155),
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color(0xFF0F172A).copy(alpha = 0.78f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+            ) {
+                Text(
+                    text = "Configura MAPS_API_KEY en Secrets",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                 )
             }
         }

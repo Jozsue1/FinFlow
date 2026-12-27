@@ -21,6 +21,7 @@ import com.example.data.model.PointOfSale
 import com.example.data.model.PosEmployeeAccess
 import com.example.data.model.PosRouteSale
 import com.example.data.model.ProductionPreset
+import com.example.data.model.SundayConsignmentCalculator
 import com.example.data.model.TransactionType
 import com.example.data.repository.PosRouteSaleRepository
 import com.example.location.PosRouteOptimizer
@@ -645,13 +646,26 @@ class PosJosueViewModel(
                 (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L)
             }
 
-            val progressSig = "$todayKey|$posKey|$effectiveDelivered|$soldPieces|$soldRevenue|$lunchPieces|$manualDiscountTotal|$isDayClosed|$leftoverPieces"
+            val isSundayConsignment = SundayConsignmentCalculator.isSunday(tx.dateMillis) ||
+                SundayConsignmentCalculator.isSundayDateKey(todayKey)
+            val sundayBreakdown = if (isSundayConsignment) {
+                SundayConsignmentCalculator.calculate(
+                    soldPieces = soldPieces,
+                    leftoverPieces = leftoverPieces,
+                    manualDiscountAmount = manualDiscountTotal,
+                    actualSaleRevenue = soldRevenue
+                )
+            } else {
+                null
+            }
+
+            val progressSig = "$todayKey|$posKey|$effectiveDelivered|$soldPieces|$soldRevenue|$lunchPieces|$manualDiscountTotal|$isDayClosed|$leftoverPieces|$isSundayConsignment"
             if (progressSig == lastSyncedSig) {
                 // No new POS progress since last sync -> preserve any manual Admin edits!
                 return@forEach
             }
 
-            val updatedGross = soldRevenue.coerceAtLeast(0.0)
+            val updatedGross = (sundayBreakdown?.myProfitAmount ?: soldRevenue).coerceAtLeast(0.0)
             val updatedNet = kotlin.math.round((updatedGross - tx.deductedExpenseAmount.coerceAtLeast(0.0)).coerceAtLeast(0.0) * 100.0) / 100.0
             val updatedDetails = LedgerTransaction.formatPosDetailsTag(
                 deliveredPieces = effectiveDelivered,
@@ -660,7 +674,8 @@ class PosJosueViewModel(
                 soldPieces = soldPieces,
                 extraNotes = existingBreakdown.userNotes,
                 deductedExpenseAmount = tx.deductedExpenseAmount,
-                deductedExpenseReason = tx.linkedExpenseReason
+                deductedExpenseReason = tx.linkedExpenseReason,
+                sundaySupplierAmount = sundayBreakdown?.supplierPayableAmount ?: 0.0
             )
 
             // Save signature before invoking callback to prevent re-entrant loops

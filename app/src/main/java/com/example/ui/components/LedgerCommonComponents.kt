@@ -154,6 +154,7 @@ import com.example.data.model.LedgerTransaction
 import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PointOfSale
+import com.example.data.model.SundayConsignmentCalculator
 import com.example.data.model.TransactionType
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.AmberPendingContainer
@@ -1244,6 +1245,15 @@ fun TransactionCard(
                 }
                 if (breakdown.leftoverPieces > 0L) {
                     add("Qued ${breakdown.leftoverPieces}")
+                }
+                if (SundayConsignmentCalculator.isSunday(transaction.dateMillis) && transaction.gorditasSold > 0L) {
+                    val supplierAmt = LedgerViewModel.formatAmount(
+                        SundayConsignmentCalculator.calculate(
+                            soldPieces = transaction.gorditasSold,
+                            leftoverPieces = breakdown.leftoverPieces
+                        ).supplierPayableAmount
+                    )
+                    add("Dom • Prov $$supplierAmt")
                 }
                 if (transaction.deductedExpenseAmount > 0.009) {
                     val dedReason = transaction.linkedExpenseReason.trim()
@@ -2669,7 +2679,20 @@ fun TransactionDetailEditDialog(
 
     val liveGorditas = if (isFastPosMode) fastSold else (gorditasSoldText.toLongOrNull() ?: transaction.gorditasSold)
     val liveDeducted = if (isFastPosMode) deductedExpenseAmount.coerceAtLeast(0.0) else (deductedExpenseText.toDoubleOrNull() ?: transaction.deductedExpenseAmount)
-    val liveGross = if (isPos) liveGorditas * effectivePosUnitPrice else (amountText.toDoubleOrNull() ?: transaction.amount)
+    val isSundayConsignment = isPos && SundayConsignmentCalculator.isSunday(dateMillis)
+    val liveSundayBreakdown = if (isSundayConsignment) {
+        SundayConsignmentCalculator.calculate(
+            soldPieces = liveGorditas,
+            leftoverPieces = if (isFastPosMode) fastLeftover else initialPosBreakdown.leftoverPieces
+        )
+    } else {
+        null
+    }
+    val liveGross = when {
+        liveSundayBreakdown != null -> liveSundayBreakdown.myProfitAmount
+        isPos -> liveGorditas * effectivePosUnitPrice
+        else -> amountText.toDoubleOrNull() ?: transaction.amount
+    }
     val liveNet = if (isPos) (liveGross - liveDeducted).coerceAtLeast(0.0) else (amountText.toDoubleOrNull() ?: transaction.amount)
 
     val posDisplayName = transaction.posName
@@ -2693,7 +2716,8 @@ fun TransactionDetailEditDialog(
         soldPieces = fastSold,
         extraNotes = details.trim(),
         deductedExpenseAmount = liveDeducted,
-        deductedExpenseReason = if (liveDeducted > 0.009) linkedExpenseReason.trim() else ""
+        deductedExpenseReason = if (liveDeducted > 0.009) linkedExpenseReason.trim() else "",
+        sundaySupplierAmount = liveSundayBreakdown?.supplierPayableAmount ?: 0.0
     )
 
     fun buildFastPosDraft(): LedgerTransaction {
@@ -2979,14 +3003,18 @@ fun TransactionDetailEditDialog(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "Total real",
+                                    text = if (isSundayConsignment) "Mi ganancia (Ingreso)" else "Total real",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                                 )
                                 Text(
                                     text = buildString {
-                                        append("$fastSold pz × $${LedgerViewModel.formatAmount(effectivePosUnitPrice)}")
+                                        if (isSundayConsignment) {
+                                            append("$fastSold pz × $8 gan")
+                                        } else {
+                                            append("$fastSold pz × $${LedgerViewModel.formatAmount(effectivePosUnitPrice)}")
+                                        }
                                         if (liveDeducted > 0.0) {
                                             append("  -$${LedgerViewModel.formatAmount(liveDeducted)}")
                                         }
@@ -3088,6 +3116,13 @@ fun TransactionDetailEditDialog(
                                 }
                             }
                         }
+                    }
+
+                    if (isSundayConsignment) {
+                        PosSundayConsignmentCard(
+                            soldPieces = fastSold,
+                            leftoverPieces = fastLeftover
+                        )
                     }
 
                     // 5. Colonia Taxi One-Tap Action (only shown on Colonia POS)
@@ -4269,7 +4304,16 @@ fun TransactionDetailEditDialog(
                                         val parsedProductQty = roundQuantity2Decimals(
                                             (productQuantityText.toDoubleOrNull() ?: transaction.productQuantity).coerceAtLeast(0.0)
                                         )
-                                        val gross = if (isPos) (parsedGorditas * effectivePosUnitPrice) else parsedAmt
+                                        val fallbackSunday = if (isPos && SundayConsignmentCalculator.isSunday(dateMillis)) {
+                                            SundayConsignmentCalculator.calculate(
+                                                soldPieces = parsedGorditas,
+                                                leftoverPieces = initialPosBreakdown.leftoverPieces
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                        val gross = fallbackSunday?.myProfitAmount
+                                            ?: if (isPos) (parsedGorditas * effectivePosUnitPrice) else parsedAmt
                                         val net = if (isPos) (gross - parsedDeducted).coerceAtLeast(0.0) else parsedAmt
                                         val trimmedDetails = details.trim()
                                         val cleanExpenseReason = if (isPos && parsedDeducted > 0.009) linkedExpenseReason.trim() else ""
@@ -4283,7 +4327,8 @@ fun TransactionDetailEditDialog(
                                                 soldPieces = parsedGorditas,
                                                 extraNotes = trimmedDetails,
                                                 deductedExpenseAmount = parsedDeducted,
-                                                deductedExpenseReason = cleanExpenseReason
+                                                deductedExpenseReason = cleanExpenseReason,
+                                                sundaySupplierAmount = fallbackSunday?.supplierPayableAmount ?: 0.0
                                             )
                                         } else {
                                             trimmedDetails

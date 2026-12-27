@@ -71,6 +71,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.DailyRouteHistoryEntry
 import com.example.data.model.MonitorPosStatusUiModel
 import com.example.data.model.PosRouteSale
+import com.example.data.model.SundayConsignmentCalculator
 import com.example.location.PosRouteOptimizer
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
@@ -402,6 +403,14 @@ fun DailyRouteDetailDialog(
                                     }
                                 }
                             }
+                            if (SundayConsignmentCalculator.isSundayDateKey(entry.dateKey) && entry.totalPieces > 0L) {
+                                PosSundayConsignmentCard(
+                                    soldPieces = entry.totalPieces,
+                                    leftoverPieces = entry.leftoverPieces,
+                                    manualDiscountAmount = entry.totalManualDiscount,
+                                    actualSaleRevenue = entry.totalRevenue
+                                )
+                            }
                         }
                     }
 
@@ -662,7 +671,20 @@ fun PosMonitorTabContent(
     val totalAssigned = remember(monitorPoints) { monitorPoints.sumOf { it.assignedDailyPieces } }
     val totalLunchToday = remember(monitorPoints) { monitorPoints.sumOf { it.lunchPiecesToday } }
     val totalAccountedToday = remember(monitorPoints) { monitorPoints.sumOf { it.accountedTodayPieces } }
+    val totalManualDiscountToday = remember(monitorPoints) { monitorPoints.sumOf { it.manualDiscountToday } }
     val activeReportingCount = remember(monitorPoints) { monitorPoints.count { it.salesCountToday > 0 || it.lunchPiecesToday > 0L } }
+    val isSundayToday = remember { SundayConsignmentCalculator.isSundayDateKey(PosRouteSale.todayDateKey()) }
+    val sundayMonitorTotals = remember(isSundayToday, totalSoldPiecesToday, totalManualDiscountToday, totalRevenueToday) {
+        if (isSundayToday) {
+            SundayConsignmentCalculator.calculate(
+                soldPieces = totalSoldPiecesToday,
+                manualDiscountAmount = totalManualDiscountToday,
+                actualSaleRevenue = totalRevenueToday
+            )
+        } else {
+            null
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -756,6 +778,56 @@ fun PosMonitorTabContent(
                         color = Color(0xFF34D399),
                         trackColor = Color.White.copy(alpha = 0.22f)
                     )
+
+                    if (sundayMonitorTotals != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(
+                                        text = "PROVEEDOR ($14/PZ)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFFDE68A)
+                                    )
+                                    Text(
+                                        text = "$${formatAmount(sundayMonitorTotals.supplierPayableAmount)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(
+                                        text = "MI GANANCIA ($8/PZ)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFA7F3D0)
+                                    )
+                                    Text(
+                                        text = "$${formatAmount(sundayMonitorTotals.myProfitAmount)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF6EE7B7)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -800,6 +872,7 @@ fun PosMonitorTabContent(
                 MonitorPointProgressCard(
                     point = point,
                     isDark = isDark,
+                    showSundayConsignment = isSundayToday,
                     onDeleteSale = onDeleteRemoteSale
                 )
             }
@@ -838,6 +911,7 @@ fun PosMonitorTabContent(
 private fun MonitorPointProgressCard(
     point: MonitorPosStatusUiModel,
     isDark: Boolean,
+    showSundayConsignment: Boolean = false,
     onDeleteSale: (PosRouteSale) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1000,6 +1074,46 @@ private fun MonitorPointProgressCard(
                         color = badgeColor,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
+                }
+            }
+
+            if (showSundayConsignment && point.soldTodayPieces > 0L) {
+                val pointSunday = remember(point.soldTodayPieces, point.manualDiscountToday, point.soldTodayRevenue, point.closedLeftoverPiecesToday) {
+                    SundayConsignmentCalculator.calculate(
+                        soldPieces = point.soldTodayPieces,
+                        leftoverPieces = if (point.isDayClosedToday) point.closedLeftoverPiecesToday else point.remainingPieces,
+                        manualDiscountAmount = point.manualDiscountToday,
+                        actualSaleRevenue = point.soldTodayRevenue
+                    )
+                }
+                val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                val greenTint = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isDark) Color(0xFF172033) else Color(0xFFF5F3FF),
+                    border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = if (isDark) 0.35f else 0.22f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Proveedor: $${formatAmount(pointSunday.supplierPayableAmount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = amberTint
+                        )
+                        Text(
+                            text = "Mi ganancia: $${formatAmount(pointSunday.myProfitAmount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = greenTint
+                        )
+                    }
                 }
             }
 

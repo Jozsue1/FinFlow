@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.PosRouteSale
+import com.example.data.model.SundayConsignmentCalculator
 import com.example.ui.screens.PosLunchToggleCard
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
@@ -263,6 +264,7 @@ fun PosDayProgressDetailDialog(
     onConfigureLunch: (() -> Unit)? = null,
     onOpenInventoryAdjust: (() -> Unit)? = null,
     onRequestCloseDay: (() -> Unit)? = null,
+    showSundayConsignment: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val isDark = isDarkThemeActive
@@ -475,6 +477,16 @@ fun PosDayProgressDetailDialog(
                     )
                 }
 
+                // Admin-only Sunday consignment breakdown ($14 supplier cost / $8 profit per sold piece)
+                if (showSundayConsignment) {
+                    PosSundayConsignmentCard(
+                        soldPieces = soldTodayPieces,
+                        leftoverPieces = remainingPieces,
+                        manualDiscountAmount = todayManualDiscountTotal,
+                        actualSaleRevenue = soldTodayRevenue.takeIf { it > 0.0 }
+                    )
+                }
+
                 // Manual checkout deductions breakdown (only when there are manual deductions today)
                 if (todayManualDiscountTotal > 0.005) {
                     Surface(
@@ -651,6 +663,8 @@ fun PosCloseDayConfirmDialog(
     lunchPiecesToday: Long,
     remainingLeftoverPieces: Long,
     isClosing: Boolean,
+    manualDiscountToday: Double = 0.0,
+    showSundayConsignment: Boolean = false,
     onConfirmClose: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -736,6 +750,15 @@ fun PosCloseDayConfirmDialog(
                         }
                     }
                 }
+
+                if (showSundayConsignment) {
+                    PosSundayConsignmentCard(
+                        soldPieces = soldTodayPieces,
+                        leftoverPieces = remainingLeftoverPieces,
+                        manualDiscountAmount = manualDiscountToday,
+                        actualSaleRevenue = soldTodayRevenue.takeIf { it > 0.0 }
+                    )
+                }
             }
         },
         confirmButton = {
@@ -811,6 +834,196 @@ private fun PosDetailStatTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * Reusable Admin-only Sunday consignment breakdown card:
+ * - Supplier payable: $14/pz (ONLY sold pieces — leftover pieces are NOT paid).
+ * - Owner profit: $8/pz (minus any manual checkout discounts) — this is what is saved as Income.
+ */
+@Composable
+fun PosSundayConsignmentCard(
+    soldPieces: Long,
+    leftoverPieces: Long = 0L,
+    manualDiscountAmount: Double = 0.0,
+    actualSaleRevenue: Double? = null,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isDarkThemeActive
+    val breakdown = remember(soldPieces, leftoverPieces, manualDiscountAmount, actualSaleRevenue) {
+        SundayConsignmentCalculator.calculate(
+            soldPieces = soldPieces,
+            leftoverPieces = leftoverPieces,
+            manualDiscountAmount = manualDiscountAmount,
+            actualSaleRevenue = actualSaleRevenue
+        )
+    }
+    val cardBg = if (isDark) Color(0xFF172033) else Color(0xFFF5F3FF)
+    val cardBorder = if (isDark) Color(0xFF6366F1).copy(alpha = 0.45f) else Color(0xFF6366F1).copy(alpha = 0.30f)
+    val headerAccent = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4338CA)
+    val supplierBg = if (isDark) Color(0xFF451A03).copy(alpha = 0.72f) else Color(0xFFFFFBEB)
+    val supplierBorder = if (isDark) Color(0xFFF59E0B).copy(alpha = 0.45f) else Color(0xFFD97706).copy(alpha = 0.35f)
+    val supplierAccent = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+    val profitBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.72f) else Color(0xFFECFDF5)
+    val profitBorder = if (isDark) Color(0xFF10B981).copy(alpha = 0.45f) else Color(0xFF059669).copy(alpha = 0.35f)
+    val profitAccent = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("sunday_consignment_breakdown_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "CONSIGNACIÓN DE DOMINGO",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.7.sp,
+                    color = headerAccent
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = headerAccent.copy(alpha = if (isDark) 0.22f else 0.12f)
+                ) {
+                    Text(
+                        text = "$14 prov • $8 gan",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = headerAccent,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = if (breakdown.leftoverPieces > 0L) {
+                    "Solo pagas las ${breakdown.soldPieces} vendidas • ${breakdown.leftoverPieces} sobrantes no se pagan"
+                } else {
+                    "Solo pagas las ${breakdown.soldPieces} vendidas • sobrantes no se pagan"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Total venta al público",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "$${formatAmount(breakdown.totalSaleAmount)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = supplierBg,
+                    border = BorderStroke(1.dp, supplierBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "PAGO A PROVEEDOR",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = supplierAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$${formatAmount(breakdown.supplierPayableAmount)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = supplierAccent,
+                            modifier = Modifier.testTag("sunday_supplier_payable_text")
+                        )
+                        Text(
+                            text = "${breakdown.soldPieces} pz × $14",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = profitBg,
+                    border = BorderStroke(1.dp, profitBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "MI GANANCIA",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = profitAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$${formatAmount(breakdown.myProfitAmount)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = profitAccent,
+                            modifier = Modifier.testTag("sunday_my_profit_text")
+                        )
+                        Text(
+                            text = "Se guarda en Ingresos",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (breakdown.manualDiscountAmount > 0.005) {
+                Text(
+                    text = "Incluye -$${formatAmount(breakdown.manualDiscountAmount)} en deducciones manuales descontadas de tu ganancia.",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = supplierAccent
+                )
+            }
         }
     }
 }

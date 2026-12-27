@@ -276,6 +276,7 @@ data class LedgerTransaction(
         val strippedNotes = raw
             .let { BRACKET_BREAKDOWN_REGEX.replace(it, "") }
             .let { AUTO_EXPENSE_SEGMENT_REGEX.replace(it, "") }
+            .let { SUNDAY_CONSIGNMENT_SEGMENT_REGEX.replace(it, "") }
             .let { AUTO_SUMMARY_REGEX.replace(it, "") }
             .let { LEGACY_PARENS_REGEX.replace(it, "") }
             .let { WHATSAPP_TAG_REGEX.replace(it, "") }
@@ -300,6 +301,10 @@ data class LedgerTransaction(
         private val BRACKET_BREAKDOWN_REGEX = Regex("""\[Enviadas:[^\]]*\]\s*""", RegexOption.IGNORE_CASE)
         private val AUTO_EXPENSE_SEGMENT_REGEX = Regex(
             """(?:[•|]\s*)?(?:Gasto(?:\s+descontado)?|Descuento)\s*(?:\([^)]*\))?\s*:\s*-?\$?[\d,]+(?:\.\d+)?\s*(?:\|\s*Total\s+recibido:\s*\$?[\d,]+(?:\.\d+)?)?""",
+            RegexOption.IGNORE_CASE
+        )
+        private val SUNDAY_CONSIGNMENT_SEGMENT_REGEX = Regex(
+            """(?:[•|]\s*)?Consignaci[oó]n\s+Dom\s*\([^)]*\)""",
             RegexOption.IGNORE_CASE
         )
         private val WHATSAPP_TAG_REGEX = Regex("""\[WhatsApp\]\s*""", RegexOption.IGNORE_CASE)
@@ -331,17 +336,20 @@ data class LedgerTransaction(
             soldPieces: Long,
             extraNotes: String = "",
             deductedExpenseAmount: Double = 0.0,
-            deductedExpenseReason: String = ""
+            deductedExpenseReason: String = "",
+            sundaySupplierAmount: Double = 0.0
         ): String {
             val safeDelivered = deliveredPieces.coerceAtLeast(0L)
             val safeLunch = lunchPieces.coerceAtLeast(0L)
             val safeLeftover = leftoverPieces.coerceAtLeast(0L)
             val safeSold = soldPieces.coerceAtLeast(0L)
             val safeDeducted = deductedExpenseAmount.coerceAtLeast(0.0)
+            val safeSundaySupplier = sundaySupplierAmount.coerceAtLeast(0.0)
             val cleanExpenseReason = deductedExpenseReason.trim()
             val cleanNotes = extraNotes
                 .let { BRACKET_BREAKDOWN_REGEX.replace(it, "") }
                 .let { AUTO_EXPENSE_SEGMENT_REGEX.replace(it, "") }
+                .let { SUNDAY_CONSIGNMENT_SEGMENT_REGEX.replace(it, "") }
                 .let { AUTO_SUMMARY_REGEX.replace(it, "") }
                 .let { LEGACY_PARENS_REGEX.replace(it, "") }
                 .let { WHATSAPP_TAG_REGEX.replace(it, "") }
@@ -355,6 +363,14 @@ data class LedgerTransaction(
                 if (safeLunch > 0L) append(" | Almuerzo: $safeLunch")
                 if (safeLeftover > 0L) append(" | Quedaron: $safeLeftover")
                 append(" | Vendidas: $safeSold]")
+                if (safeSundaySupplier > 0.009) {
+                    val fmtSup = if (safeSundaySupplier % 1.0 == 0.0) {
+                        String.format(Locale.US, "%,d", safeSundaySupplier.toLong())
+                    } else {
+                        String.format(Locale.US, "%,.2f", safeSundaySupplier)
+                    }
+                    append(" • Consignación Dom (Proveedor: $$fmtSup)")
+                }
                 if (safeDeducted > 0.009) {
                     val fmtAmt = if (safeDeducted % 1.0 == 0.0) {
                         String.format(Locale.US, "%,d", safeDeducted.toLong())
