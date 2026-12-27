@@ -1642,16 +1642,21 @@ fun AddPointOfSaleDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, sellingPrice: Double) -> Unit = { _, _ -> },
     onConfirmWithStatus: ((name: String, sellingPrice: Double, isActive: Boolean) -> Unit)? = null,
+    onConfirmFull: ((name: String, sellingPrice: Double, isActive: Boolean, lunchPieces: Long) -> Unit)? = null,
     onDelete: ((posId: String) -> Unit)? = null
 ) {
     var name by remember(initialPos?.id) { mutableStateOf(initialPos?.name.orEmpty()) }
     var priceText by remember(initialPos?.id) {
         mutableStateOf(initialPos?.let { if (it.sellingPrice % 1.0 == 0.0) it.sellingPrice.toLong().toString() else it.sellingPrice.toString() }.orEmpty())
     }
+    var lunchText by remember(initialPos?.id, initialPos?.lunchPieces) {
+        mutableStateOf((initialPos?.lunchPieces ?: 0L).coerceIn(0L, 50L).toString())
+    }
     var isActive by remember(initialPos?.id, initialPos?.isActive) { mutableStateOf(initialPos?.isActive ?: true) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val isEditing = initialPos != null
     val parsedPrice = priceText.toDoubleOrNull() ?: 0.0
+    val parsedLunch = (lunchText.toLongOrNull() ?: 0L).coerceIn(0L, 50L)
 
     SafeFormAlertDialog(
         onDismissRequest = onDismiss,
@@ -1664,7 +1669,7 @@ fun AddPointOfSaleDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = if (isEditing) "Actualiza el nombre, precio de venta y estado de este punto." else "Registra un Punto de Venta con su precio de venta y estado.",
+                    text = if (isEditing) "Actualiza el nombre, precio, almuerzo y estado de este punto." else "Registra un Punto de Venta con su precio, almuerzo y estado.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1689,6 +1694,52 @@ fun AddPointOfSaleDialog(
                         .fillMaxWidth()
                         .testTag("dialog_pos_price_input")
                 )
+
+                // Configured Almuerzo (lunch gorditas discounted when activated in POS)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = lunchText,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(2)
+                            lunchText = digits
+                        },
+                        label = { Text("Almuerzo (piezas de gorditas)") },
+                        placeholder = { Text("0 = sin almuerzo") },
+                        supportingText = {
+                            Text(
+                                text = if (parsedLunch > 0L && parsedPrice > 0.0) {
+                                    "Al activar Almuerzo en el POS descuenta $parsedLunch ${if (parsedLunch == 1L) "gordita" else "gorditas"} (-$${LedgerViewModel.formatAmount(parsedLunch * parsedPrice)}) de la cuenta."
+                                } else {
+                                    "Cantidad de gorditas que se descuentan de la cuenta al activar Almuerzo en el POS."
+                                }
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dialog_pos_lunch_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(0L, 1L, 2L, 3L).forEach { preset ->
+                            val selected = parsedLunch == preset
+                            FilterChip(
+                                selected = selected,
+                                onClick = { lunchText = preset.toString() },
+                                label = {
+                                    Text(
+                                        text = if (preset == 0L) "0" else "$preset pz",
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                modifier = Modifier.testTag("dialog_pos_lunch_chip_$preset")
+                            )
+                        }
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -1788,10 +1839,10 @@ fun AddPointOfSaleDialog(
                 Button(
                     onClick = {
                         if (name.isNotBlank() && parsedPrice > 0.0) {
-                            if (onConfirmWithStatus != null) {
-                                onConfirmWithStatus(name.trim(), parsedPrice, isActive)
-                            } else {
-                                onConfirm(name.trim(), parsedPrice)
+                            when {
+                                onConfirmFull != null -> onConfirmFull(name.trim(), parsedPrice, isActive, parsedLunch)
+                                onConfirmWithStatus != null -> onConfirmWithStatus(name.trim(), parsedPrice, isActive)
+                                else -> onConfirm(name.trim(), parsedPrice)
                             }
                             onDismiss()
                         }

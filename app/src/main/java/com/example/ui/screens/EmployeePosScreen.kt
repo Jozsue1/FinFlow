@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.AlertDialog
@@ -338,6 +339,10 @@ fun EmployeePosScreen(
                                 showExtendedKeypad = true
                             },
                             onViewHistory = { selectedTab = 1 },
+                            onToggleLunch = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleTodayLunch()
+                            },
                             onConfirmSale = {
                                 if (selectedQuantity > 0 && !uiState.isRecordingSale) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -455,6 +460,7 @@ private fun EmployeeQuickSellContent(
     onSelectQuantity: (Int) -> Unit,
     onOpenExtendedKeypad: () -> Unit,
     onViewHistory: () -> Unit,
+    onToggleLunch: () -> Unit,
     onConfirmSale: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -469,102 +475,109 @@ private fun EmployeeQuickSellContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Daily progress hero card (synced from Admin's Producción)
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("employee_pos_inventory_card"),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-        ) {
-            Column(
+        // Daily progress hero card — hidden automatically when the finished summary banner is active
+        if (!isSoldOutForToday) {
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.linearGradient(themePreset.incomeHeroGradient))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .testTag("employee_pos_inventory_card"),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.linearGradient(themePreset.incomeHeroGradient))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column {
-                        Text(
-                            text = "AVANCE DEL DÍA",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
                             Text(
-                                text = if (uiState.assignedDailyPieces > 0L) "${uiState.remainingPieces}" else "${uiState.soldTodayPieces}",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
+                                text = "AVANCE DEL DÍA",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (uiState.assignedDailyPieces > 0L) "${uiState.remainingPieces}" else "${uiState.soldTodayPieces}",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = if (uiState.assignedDailyPieces > 0L) {
+                                        "restantes de ${uiState.assignedDailyPieces}"
+                                    } else {
+                                        "vendidas hoy"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White.copy(alpha = 0.86f),
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
+                        }
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "VENTA DE HOY",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White.copy(alpha = 0.75f)
                             )
                             Text(
-                                text = if (uiState.assignedDailyPieces > 0L) {
-                                    "restantes de ${uiState.assignedDailyPieces}"
-                                } else {
-                                    "vendidas hoy"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.86f),
-                                modifier = Modifier.padding(bottom = 4.dp)
+                                text = "$${formatAmount(uiState.soldTodayRevenue)}",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFFA7F3D0)
                             )
                         }
                     }
 
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "VENTA DE HOY",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White.copy(alpha = 0.75f)
-                        )
-                        Text(
-                            text = "$${formatAmount(uiState.soldTodayRevenue)}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFFA7F3D0)
+                    if (uiState.assignedDailyPieces > 0L) {
+                        LinearProgressIndicator(
+                            progress = { uiState.progressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = Color(0xFF34D399),
+                            trackColor = Color.White.copy(alpha = 0.22f)
                         )
                     }
-                }
 
-                if (uiState.assignedDailyPieces > 0L) {
-                    LinearProgressIndicator(
-                        progress = { uiState.progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = Color(0xFF34D399),
-                        trackColor = Color.White.copy(alpha = 0.22f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Vendidas: ${uiState.soldTodayPieces} pz (${uiState.todaySalesCount} ventas)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                    Text(
-                        text = "$${formatAmount(unitPrice)} c/u",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = buildString {
+                                append("Vendidas: ${uiState.soldTodayPieces} pz (${uiState.todaySalesCount} ${if (uiState.todaySalesCount == 1) "venta" else "ventas"})")
+                                if (uiState.lunchPiecesToday > 0L) {
+                                    append(" • Alm: ${uiState.lunchPiecesToday}")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                        Text(
+                            text = "$${formatAmount(unitPrice)} c/u",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
                 }
             }
         }
@@ -577,10 +590,23 @@ private fun EmployeeQuickSellContent(
                 soldTodayRevenue = uiState.soldTodayRevenue,
                 todaySalesCount = uiState.todaySalesCount,
                 unitPrice = unitPrice,
+                lunchPiecesToday = uiState.lunchPiecesToday,
+                isTogglingLunch = uiState.isTogglingLunch,
+                onToggleLunch = if (uiState.isLunchActiveToday) onToggleLunch else null,
                 primaryActionLabel = "Ver historial de ventas de hoy",
                 onPrimaryAction = onViewHistory
             )
         } else {
+            // Almuerzo quick toggle card (deducts configured POS lunch pieces from the daily count & cash due)
+            PosLunchToggleCard(
+                configuredLunchPieces = uiState.configuredLunchPieces,
+                lunchPiecesToday = uiState.lunchPiecesToday,
+                isLunchActive = uiState.isLunchActiveToday,
+                isToggling = uiState.isTogglingLunch,
+                unitPrice = unitPrice,
+                onToggleLunch = onToggleLunch
+            )
+
             // Giant Quantity & Total readout
             Card(
                 modifier = Modifier
@@ -818,7 +844,12 @@ private fun EmployeeSalesHistoryContent(
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                     Text(
-                                        text = "${dayGroup.totalPieces} gorditas • ${dayGroup.salesCount} ${if (dayGroup.salesCount == 1) "venta" else "ventas"}",
+                                        text = buildString {
+                                            append("${dayGroup.totalPieces} gorditas • ${dayGroup.salesCount} ${if (dayGroup.salesCount == 1) "venta" else "ventas"}")
+                                            if (dayGroup.lunchPieces > 0L) {
+                                                append(" • Alm: ${dayGroup.lunchPieces} pz")
+                                            }
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -853,6 +884,8 @@ private fun EmployeeSalesHistoryContent(
                         ) {
                             dayGroup.sales.forEach { sale ->
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                val isLunch = sale.lunchEntry
+                                val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -867,23 +900,37 @@ private fun EmployeeSalesHistoryContent(
                                     ) {
                                         Surface(
                                             shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                            color = if (isLunch) amberTint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                             modifier = Modifier.size(34.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = "${sale.quantity}",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
+                                                if (isLunch) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Restaurant,
+                                                        contentDescription = null,
+                                                        tint = amberTint,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "${sale.quantity}",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                             }
                                         }
                                         Column {
                                             Text(
-                                                text = "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}",
+                                                text = if (isLunch) {
+                                                    "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
+                                                } else {
+                                                    "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
+                                                },
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isLunch) amberTint else MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
                                                 text = if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else "Registrada",
@@ -897,7 +944,7 @@ private fun EmployeeSalesHistoryContent(
                                         IconButton(onClick = { onDeleteOwnSale(sale) }) {
                                             Icon(
                                                 imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Eliminar venta",
+                                                contentDescription = if (isLunch) "Quitar almuerzo" else "Eliminar venta",
                                                 tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                                                 modifier = Modifier.size(20.dp)
                                             )

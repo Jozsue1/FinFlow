@@ -581,17 +581,21 @@ object PosRouteOptimizer {
                     else -> ""
                 }
 
+                val paidSales = daySales.filter { !it.lunchEntry }
+                val lunchPiecesDay = daySales.filter { it.lunchEntry }.sumOf { it.quantity }
+
                 DailyRouteHistoryEntry(
                     dateKey = dateKey,
                     displayDate = displayDate,
                     isToday = isToday,
-                    totalPieces = daySales.sumOf { it.quantity },
-                    totalRevenue = daySales.sumOf { it.totalAmount },
-                    salesCount = daySales.size,
+                    totalPieces = paidSales.sumOf { it.quantity },
+                    totalRevenue = paidSales.sumOf { it.totalAmount },
+                    salesCount = paidSales.size,
                     allDaySales = sortedDesc,
                     chronologicalGpsSales = gpsSales,
                     totalDistanceMeters = distMeters,
-                    timeWindowLabel = windowLabel
+                    timeWindowLabel = windowLabel,
+                    lunchPieces = lunchPiecesDay
                 )
             }
     }

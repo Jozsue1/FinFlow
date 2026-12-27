@@ -4358,14 +4358,21 @@ class LedgerViewModel(
         }
     }
 
-    fun addPointOfSale(name: String, sellingPrice: Double, isActive: Boolean = true) {
+    fun addPointOfSale(
+        name: String,
+        sellingPrice: Double,
+        isActive: Boolean = true,
+        lunchPieces: Long = 0L
+    ) {
         if (name.isBlank() || sellingPrice <= 0.0) return
+        val safeLunch = lunchPieces.coerceIn(0L, 50L)
         val posId = UUID.randomUUID().toString()
         val optPos = PointOfSale(
             id = posId,
             userId = currentUserId,
             name = name.trim(),
             sellingPrice = sellingPrice,
+            lunchPieces = safeLunch,
             isActive = isActive
         )
         _optimisticallyUpsertedPos.update { it + (posId to optPos) }
@@ -4373,7 +4380,7 @@ class LedgerViewModel(
         postBanner("¡Punto de Venta '${name.trim()}' ($${formatAmount(sellingPrice)}/gordita) agregado!")
 
         launchSyncTask {
-            val result = repository.addPointOfSale(name, sellingPrice, isActive, posId)
+            val result = repository.addPointOfSale(name, sellingPrice, isActive, posId, safeLunch)
             if (result.isSuccess) {
                 commitAndReleaseTempPos(upserted = mapOf(posId to optPos))
             } else {
@@ -4388,7 +4395,8 @@ class LedgerViewModel(
         if (pos.name.isBlank() || pos.sellingPrice <= 0.0) return
         val normalizedPos = pos.copy(
             userId = pos.userId.ifBlank { currentUserId },
-            name = pos.name.trim()
+            name = pos.name.trim(),
+            lunchPieces = pos.lunchPieces.coerceIn(0L, 50L)
         )
         if (normalizedPos.id.isNotBlank()) {
             synchronized(stateLock) {

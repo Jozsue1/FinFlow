@@ -29,16 +29,19 @@ data class EmployeeDayHistoryGroup(
     val totalPieces: Long,
     val totalRevenue: Double,
     val salesCount: Int,
-    val sales: List<PosRouteSale>
+    val sales: List<PosRouteSale>,
+    val lunchPieces: Long = 0L
 )
 
 @Immutable
 data class EmployeePosUiState(
     val isLoading: Boolean = true,
     val isRecordingSale: Boolean = false,
+    val isTogglingLunch: Boolean = false,
     val access: PosEmployeeAccess = PosEmployeeAccess(),
     val todayDateKey: String = PosRouteSale.todayDateKey(),
     val soldTodayPieces: Long = 0L,
+    val lunchPiecesToday: Long = 0L,
     val soldTodayRevenue: Double = 0.0,
     val todaySalesCount: Int = 0,
     val todaySales: List<PosRouteSale> = emptyList(),
@@ -46,15 +49,24 @@ data class EmployeePosUiState(
     val lastSaleFeedback: String? = null,
     val errorMessage: String? = null
 ) {
+    val configuredLunchPieces: Long
+        get() = access.lunchPieces.coerceIn(0L, 50L)
+
+    val isLunchActiveToday: Boolean
+        get() = lunchPiecesToday > 0L
+
     val assignedDailyPieces: Long
         get() = access.assignedDailyPieces.coerceAtLeast(0L)
 
+    val accountedTodayPieces: Long
+        get() = (soldTodayPieces + lunchPiecesToday).coerceAtLeast(0L)
+
     val remainingPieces: Long
-        get() = (assignedDailyPieces - soldTodayPieces).coerceAtLeast(0L)
+        get() = (assignedDailyPieces - accountedTodayPieces).coerceAtLeast(0L)
 
     val progressFraction: Float
         get() = if (assignedDailyPieces > 0L) {
-            (soldTodayPieces.toFloat() / assignedDailyPieces.toFloat()).coerceIn(0f, 1f)
+            (accountedTodayPieces.toFloat() / assignedDailyPieces.toFloat()).coerceIn(0f, 1f)
         } else {
             0f
         }
@@ -158,15 +170,18 @@ class EmployeePosViewModel(
     private fun recomputeSalesState(posSales: List<PosRouteSale>) {
         val todayKey = PosRouteSale.todayDateKey()
         val todayList = posSales.filter { it.dateKey == todayKey }
+        val todayPaidSales = todayList.filter { !it.lunchEntry }
+        val todayLunchPieces = todayList.filter { it.lunchEntry }.sumOf { it.quantity }
         val grouped = groupSalesByDay(posSales, todayKey)
         _uiState.update { state ->
             state.copy(
                 isLoading = false,
                 todayDateKey = todayKey,
                 todaySales = todayList,
-                soldTodayPieces = todayList.sumOf { it.quantity },
-                soldTodayRevenue = todayList.sumOf { it.totalAmount },
-                todaySalesCount = todayList.size,
+                soldTodayPieces = todayPaidSales.sumOf { it.quantity },
+                lunchPiecesToday = todayLunchPieces,
+                soldTodayRevenue = todayPaidSales.sumOf { it.totalAmount },
+                todaySalesCount = todayPaidSales.size,
                 historyByDay = grouped
             )
         }
@@ -186,6 +201,8 @@ class EmployeePosViewModel(
             .sortedByDescending { it.key }
             .map { (dateKey, daySales) ->
                 val sorted = daySales.sortedByDescending { it.soldAtMillis }
+                val paidSales = daySales.filter { !it.lunchEntry }
+                val lunchDayPieces = daySales.filter { it.lunchEntry }.sumOf { it.quantity }
                 val parsed = runCatching { parseKey.parse(dateKey) }.getOrNull()
                 val label = if (parsed != null) {
                     displayFmt.format(parsed)
@@ -199,10 +216,11 @@ class EmployeePosViewModel(
                     dateKey = dateKey,
                     displayDate = if (isToday) "Hoy • $label" else label,
                     isToday = isToday,
-                    totalPieces = daySales.sumOf { it.quantity },
-                    totalRevenue = daySales.sumOf { it.totalAmount },
-                    salesCount = daySales.size,
-                    sales = sorted
+                    totalPieces = paidSales.sumOf { it.quantity },
+                    totalRevenue = paidSales.sumOf { it.totalAmount },
+                    salesCount = paidSales.size,
+                    sales = sorted,
+                    lunchPieces = lunchDayPieces
                 )
             }
     }
@@ -265,6 +283,95 @@ class EmployeePosViewModel(
                     }
                 }
             )
+        }
+    }
+
+    fun toggleTodayLunch() {
+        val currentState = _uiState.value
+        if (currentState.isTogglingLunch) return
+        val access = currentState.access
+        if (access.ownerUserId.isBlank() || access.posKey.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Tu punto de venta aún no está configurado.") }
+            return
+        }
+        val todayKey = PosRouteSale.todayDateKey()
+        val existingLunchDocs = currentState.todaySales.filter { it.lunchEntry }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTogglingLunch = true, errorMessage = null, lastSaleFeedback = null) }
+            if (existingLunchDocs.isNotEmpty()) {
+                var firstErr: Throwable? = null
+                existingLunchDocs.forEach { doc ->
+                    repository.deleteSaleForOwner(access.ownerUserId, doc.id).onFailure { err ->
+                        if (firstErr == null) firstErr = err
+                    }
+                }
+                if (firstErr != null) {
+                    _uiState.update {
+                        it.copy(
+                            isTogglingLunch = false,
+                            errorMessage = firstErr?.message ?: "No se pudo desactivar el almuerzo."
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isTogglingLunch = false,
+                            lastSaleFeedback = "Almuerzo desactivado • Piezas devueltas a la cuenta"
+                        )
+                    }
+                }
+            } else {
+                val qty = currentState.configuredLunchPieces
+                if (qty <= 0L) {
+                    _uiState.update {
+                        it.copy(
+                            isTogglingLunch = false,
+                            errorMessage = "Este punto de venta no tiene piezas de almuerzo configuradas."
+                        )
+                    }
+                    return@launch
+                }
+                val lunchId = PosRouteSale.lunchDocumentId(access.posKey, todayKey)
+                val lunchEntrySale = PosRouteSale(
+                    id = lunchId,
+                    userId = access.ownerUserId,
+                    posKey = access.posKey,
+                    posName = access.posName.ifBlank { access.posKey },
+                    dateKey = todayKey,
+                    quantity = qty,
+                    unitPrice = access.unitPrice.coerceAtLeast(0.0),
+                    totalAmount = 0.0,
+                    latitude = 0.0,
+                    longitude = 0.0,
+                    accuracyMeters = 0.0,
+                    hasGpsFix = false,
+                    soldAtMillis = System.currentTimeMillis(),
+                    recordedByUid = employeeUid,
+                    recordedByEmail = normalizedEmail,
+                    recordedByName = access.employeeName.ifBlank { normalizedEmail },
+                    lunchEntry = true
+                )
+                repository.recordSaleForOwner(access.ownerUserId, lunchEntrySale).fold(
+                    onSuccess = {
+                        val unitWord = if (qty == 1L) "gordita" else "gorditas"
+                        _uiState.update {
+                            it.copy(
+                                isTogglingLunch = false,
+                                lastSaleFeedback = "Almuerzo activado • -$qty $unitWord descontadas de la cuenta"
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isTogglingLunch = false,
+                                errorMessage = err.message ?: "No se pudo activar el almuerzo."
+                            )
+                        }
+                    }
+                )
+            }
         }
     }
 

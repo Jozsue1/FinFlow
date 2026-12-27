@@ -1241,7 +1241,8 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         name: String,
         sellingPrice: Double,
         isActive: Boolean = true,
-        posId: String = ""
+        posId: String = "",
+        lunchPieces: Long = 0L
     ): Result<String> {
         val uid = requireUserId()
         val id = posId.ifBlank { UUID.randomUUID().toString() }
@@ -1251,6 +1252,7 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             userId = uid,
             name = name.trim(),
             sellingPrice = sellingPrice,
+            lunchPieces = lunchPieces.coerceIn(0L, 50L),
             isActive = isActive
         )
         return try {
@@ -1278,6 +1280,7 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                     mapOf(
                         "name" to pos.name.trim().take(100),
                         "sellingPrice" to pos.sellingPrice,
+                        "lunchPieces" to pos.lunchPieces.coerceIn(0L, 50L),
                         "isActive" to pos.isActive,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

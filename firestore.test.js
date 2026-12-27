@@ -1316,6 +1316,105 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
     })
   );
 
+  // Admin updates employee access with lunchPieces configured
+  await assertSucceeds(
+    adminDb.collection("pos_employee_access").doc(empEmail).update({
+      lunchPieces: 2,
+      updatedAt: new Date(Date.now() - 115),
+    })
+  );
+
+  // Employee can record a valid $0 Almuerzo deduction entry for their own POS
+  const validLunchEntry = {
+    userId: ALICE_UID,
+    posKey: "COLONIA",
+    posName: "Colonia",
+    dateKey: "2026-12-26",
+    quantity: 2,
+    unitPrice: 20.0,
+    totalAmount: 0.0,
+    latitude: 0.0,
+    longitude: 0.0,
+    accuracyMeters: 0.0,
+    hasGpsFix: false,
+    soldAtMillis: Date.now() - 400,
+    recordedByUid: empUid,
+    recordedByEmail: empEmail,
+    recordedByName: "Carlos Colonia",
+    lunchEntry: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("lunch_colonia_2026-12-26")
+      .set(validLunchEntry)
+  );
+
+  // Lunch entry with non-zero totalAmount is rejected
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("lunch_colonia_bad_amount")
+      .set({ ...validLunchEntry, totalAmount: 40.0 })
+  );
+
+  // Normal sale with totalAmount == 0 is still rejected
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("sale_zero_bad")
+      .set({ ...validEmpSale, totalAmount: 0.0 })
+  );
+
+  // Employee can toggle Almuerzo OFF by deleting their own lunch entry
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("lunch_colonia_2026-12-26")
+      .delete()
+  );
+
+  // Admin can configure lunchPieces on PointOfSale and invalid negative lunchPieces fails
+  const posLunchRef = adminDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("points_of_sale")
+    .doc("pos_colonia_lunch");
+  await assertSucceeds(
+    posLunchRef.set({
+      userId: ALICE_UID,
+      name: "Colonia",
+      sellingPrice: 20.0,
+      isActive: true,
+      lunchPieces: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    posLunchRef.update({
+      lunchPieces: 2,
+      updatedAt: new Date(Date.now() - 105),
+    })
+  );
+  await assertFails(
+    posLunchRef.update({
+      lunchPieces: -1,
+      updatedAt: new Date(Date.now() - 102),
+    })
+  );
+  await assertSucceeds(posLunchRef.delete());
+
   // Admin updates employee access to inactive -> employee can no longer create sales
   await assertSucceeds(
     adminDb.collection("pos_employee_access").doc(empEmail).update({
@@ -1335,6 +1434,7 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
   // Admin cleans up access record
   await assertSucceeds(adminDb.collection("pos_employee_access").doc(empEmail).delete());
 });
+
 
 
 

@@ -1002,9 +1002,8 @@ fun AuthenticatedLedgerShell(
     if (showAddPosDialog) {
         AddPointOfSaleDialog(
             onDismiss = { showAddPosDialog = false },
-            onConfirm = { name, price -> viewModel.addPointOfSale(name, price) },
-            onConfirmWithStatus = { name, price, isActive ->
-                viewModel.addPointOfSale(name, price, isActive)
+            onConfirmFull = { name, price, isActive, lunchPieces ->
+                viewModel.addPointOfSale(name, price, isActive, lunchPieces)
             }
         )
     }
@@ -1014,15 +1013,12 @@ fun AuthenticatedLedgerShell(
         AddPointOfSaleDialog(
             initialPos = pos,
             onDismiss = { editingPos = null },
-            onConfirm = { updatedName, updatedPrice ->
-                viewModel.updatePointOfSale(pos.copy(name = updatedName, sellingPrice = updatedPrice))
-                editingPos = null
-            },
-            onConfirmWithStatus = { updatedName, updatedPrice, updatedActive ->
+            onConfirmFull = { updatedName, updatedPrice, updatedActive, updatedLunch ->
                 viewModel.updatePointOfSale(
                     pos.copy(
                         name = updatedName,
                         sellingPrice = updatedPrice,
+                        lunchPieces = updatedLunch,
                         isActive = updatedActive
                     )
                 )
@@ -2157,8 +2153,8 @@ fun AuthenticatedLedgerShell(
                                 LedgerTab.POINTS_OF_SALE -> {
                                     PointsOfSaleManagementScreen(
                                         pointsOfSale = currentDashboardData.pointsOfSale,
-                                        onAddPointOfSale = { name, sellingPrice, isActive ->
-                                            viewModel.addPointOfSale(name, sellingPrice, isActive)
+                                        onAddPointOfSale = { name, sellingPrice, isActive, lunchPieces ->
+                                            viewModel.addPointOfSale(name, sellingPrice, isActive, lunchPieces)
                                         },
                                         onUpdatePointOfSale = { updatedPos ->
                                             viewModel.updatePointOfSale(updatedPos)
@@ -2691,7 +2687,10 @@ fun AuthenticatedLedgerShell(
                                     expenseTransactions = currentDashboardData.expenseTransactions,
                                     paymentPlans = currentDashboardData.paymentPlans,
                                     completedPaymentPlans = currentDashboardData.completedPaymentPlans,
-                                    isDashboardReady = isDashboardReady
+                                    isDashboardReady = isDashboardReady,
+                                    onUpdatePointOfSale = { updatedPos ->
+                                        viewModel.updatePointOfSale(updatedPos)
+                                    }
                                 )
                             }
                             LedgerTab.SETTINGS -> {}

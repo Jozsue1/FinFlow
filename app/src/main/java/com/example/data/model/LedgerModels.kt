@@ -424,6 +424,7 @@ data class PointOfSale(
     val userId: String = "",
     val name: String = "",
     val sellingPrice: Double = 0.0,
+    val lunchPieces: Long = 0L,
     @get:PropertyName("isActive") val isActive: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -432,6 +433,7 @@ data class PointOfSale(
         "userId" to authenticatedUserId,
         "name" to name.trim().take(100),
         "sellingPrice" to sellingPrice,
+        "lunchPieces" to lunchPieces.coerceIn(0L, 50L),
         "isActive" to isActive,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()

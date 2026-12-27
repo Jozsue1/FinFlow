@@ -204,6 +204,10 @@
           "type": "boolean",
           "description": "Whether this point of sale is currently active."
         },
+        "lunchPieces": {
+          "type": "integer",
+          "description": "Configured number of gorditas discounted as daily lunch when Almuerzo is activated at this Point of Sale."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -788,6 +792,7 @@
         "recordedByUid": { "type": "string" },
         "recordedByEmail": { "type": "string" },
         "recordedByName": { "type": "string" },
+        "lunchEntry": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -816,6 +821,7 @@
         "pendingPayrollAmount": { "type": "number" },
         "pendingPayrollCount": { "type": "integer" },
         "pendingPayrollLabel": { "type": "string" },
+        "lunchPieces": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

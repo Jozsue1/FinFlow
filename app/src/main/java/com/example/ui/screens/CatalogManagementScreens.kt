@@ -84,7 +84,7 @@ import com.example.ui.viewmodel.LedgerViewModel
 @Composable
 fun PointsOfSaleManagementScreen(
     pointsOfSale: List<PointOfSale>,
-    onAddPointOfSale: (name: String, sellingPrice: Double, isActive: Boolean) -> Unit,
+    onAddPointOfSale: (name: String, sellingPrice: Double, isActive: Boolean, lunchPieces: Long) -> Unit,
     onUpdatePointOfSale: (PointOfSale) -> Unit,
     onDeletePointOfSale: (String) -> Unit,
     onCloseScreen: () -> Unit,
@@ -331,7 +331,12 @@ fun PointsOfSaleManagementScreen(
                                 }
                             }
                             Text(
-                                text = "Precio de venta: $${LedgerViewModel.formatAmount(pos.sellingPrice)} / gordita",
+                                text = buildString {
+                                    append("Precio: $${LedgerViewModel.formatAmount(pos.sellingPrice)} / gordita")
+                                    if (pos.lunchPieces > 0L) {
+                                        append(" • Almuerzo: ${pos.lunchPieces} pz")
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.SemiBold,
@@ -422,8 +427,8 @@ fun PointsOfSaleManagementScreen(
         AddPointOfSaleDialog(
             initialPos = null,
             onDismiss = { showCreateDialog = false },
-            onConfirmWithStatus = { name, price, isActive ->
-                onAddPointOfSale(name, price, isActive)
+            onConfirmFull = { name, price, isActive, lunchPieces ->
+                onAddPointOfSale(name, price, isActive, lunchPieces)
             }
         )
     }
@@ -433,11 +438,12 @@ fun PointsOfSaleManagementScreen(
         AddPointOfSaleDialog(
             initialPos = targetPos,
             onDismiss = { editingPos = null },
-            onConfirmWithStatus = { name, price, isActive ->
+            onConfirmFull = { name, price, isActive, lunchPieces ->
                 onUpdatePointOfSale(
                     targetPos.copy(
                         name = name,
                         sellingPrice = price,
+                        lunchPieces = lunchPieces,
                         isActive = isActive
                     )
                 )

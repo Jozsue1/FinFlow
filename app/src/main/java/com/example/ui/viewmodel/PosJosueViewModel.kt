@@ -42,9 +42,12 @@ import java.util.Locale
 data class PosJosueUiState(
     val isLoading: Boolean = true,
     val isRecordingSale: Boolean = false,
+    val isTogglingLunch: Boolean = false,
     val todayDateKey: String = PosRouteSale.todayDateKey(),
     val posDisplayName: String = "Josué",
     val unitPrice: Double = 20.0,
+    val configuredLunchPieces: Long = 0L,
+    val lunchPiecesToday: Long = 0L,
     val productionAssignedPieces: Long = 0L,
     val productionBreakdownLabel: String = "",
     val manualAdjustmentPieces: Long = 0L,
@@ -68,15 +71,21 @@ data class PosJosueUiState(
     val liveRemoteSaleBanner: String? = null,
     val errorMessage: String? = null
 ) {
+    val isLunchActiveToday: Boolean
+        get() = lunchPiecesToday > 0L
+
     val totalDailyInventory: Long
         get() = (productionAssignedPieces + manualAdjustmentPieces).coerceAtLeast(0L)
 
+    val accountedTodayPieces: Long
+        get() = (soldTodayPieces + lunchPiecesToday).coerceAtLeast(0L)
+
     val remainingInventory: Long
-        get() = (totalDailyInventory - soldTodayPieces).coerceAtLeast(0L)
+        get() = (totalDailyInventory - accountedTodayPieces).coerceAtLeast(0L)
 
     val inventorySoldProgress: Float
         get() = if (totalDailyInventory > 0L) {
-            (soldTodayPieces.toFloat() / totalDailyInventory.toFloat()).coerceIn(0f, 1f)
+            (accountedTodayPieces.toFloat() / totalDailyInventory.toFloat()).coerceIn(0f, 1f)
         } else {
             0f
         }
@@ -270,6 +279,7 @@ class PosJosueViewModel(
                         allSales.filter { sale ->
                             sale.id.isNotBlank() &&
                                 sale.id !in seenSaleIds &&
+                                !sale.lunchEntry &&
                                 ProductionPreset.canonicalPosKey(sale.posKey) != "JOSUE" &&
                                 sale.recordedByUid != userId
                         }
@@ -335,6 +345,7 @@ class PosJosueViewModel(
             josuePos != null && josuePos.sellingPrice > 0.0 -> josuePos.sellingPrice
             else -> pointsOfSale.firstOrNull { it.sellingPrice > 0.0 }?.sellingPrice ?: 20.0
         }
+        val resolvedLunchPieces = josuePos?.lunchPieces?.coerceIn(0L, 50L) ?: 0L
 
         val josueProd = productionByPoint["JOSUE"]
         val finalAssigned = josueProd?.totalPieces ?: 0L
@@ -362,6 +373,7 @@ class PosJosueViewModel(
             state.copy(
                 posDisplayName = resolvedName,
                 unitPrice = resolvedPrice,
+                configuredLunchPieces = resolvedLunchPieces,
                 productionAssignedPieces = finalAssigned,
                 productionBreakdownLabel = breakdownLabel,
                 hasPendingPayroll = josuePayroll.hasPending,
@@ -396,11 +408,13 @@ class PosJosueViewModel(
                 ProductionPreset.canonicalPosKey(it.posName) == "JOSUE"
         }
         val todayList = josueSales.filter { it.dateKey == todayKey }
-        val soldPieces = todayList.sumOf { it.quantity }
-        val soldRev = todayList.sumOf { it.totalAmount }
+        val todayPaidSales = todayList.filter { !it.lunchEntry }
+        val todayLunchPieces = todayList.filter { it.lunchEntry }.sumOf { it.quantity }
+        val soldPieces = todayPaidSales.sumOf { it.quantity }
+        val soldRev = todayPaidSales.sumOf { it.totalAmount }
         val currentFix = _uiState.value.currentLocation
         val routePlan = PosRouteOptimizer.computeOptimalRoute(
-            allSales = josueSales,
+            allSales = josueSales.filter { !it.lunchEntry },
             currentLocation = currentFix
         )
         val dailyHistory = PosRouteOptimizer.buildDailyRouteHistory(
@@ -426,11 +440,12 @@ class PosJosueViewModel(
                 isLoading = false,
                 todayDateKey = todayKey,
                 manualAdjustmentPieces = todayAdjustment,
+                lunchPiecesToday = todayLunchPieces,
                 allSales = josueSales,
                 todaySales = todayList,
                 soldTodayPieces = soldPieces,
                 soldTodayRevenue = soldRev,
-                todaySalesCount = todayList.size,
+                todaySalesCount = todayPaidSales.size,
                 dailyHistory = dailyHistory,
                 monitorPoints = monitorList,
                 monitorTotalSoldPiecesToday = monitorSoldPieces,
@@ -490,6 +505,9 @@ class PosJosueViewModel(
             val hasEmail = PosEmployeeAccess.isValidEmail(empEmail) &&
                 !empEmail.equals(PosEmployeeAccess.normalizeEmail(adminEmail), ignoreCase = true)
 
+            val paidSalesForPoint = salesForPoint.filter { !it.lunchEntry }
+            val lunchPiecesForPoint = salesForPoint.filter { it.lunchEntry }.sumOf { it.quantity }
+
             MonitorPosStatusUiModel(
                 posKey = posKey,
                 posName = displayName,
@@ -499,14 +517,18 @@ class PosJosueViewModel(
                 unitPrice = posMatch?.sellingPrice?.takeIf { it > 0.0 } ?: defaultPrice,
                 assignedDailyPieces = prod?.totalPieces ?: 0L,
                 productionBreakdownLabel = prod?.breakdownLabel.orEmpty(),
-                soldTodayPieces = salesForPoint.sumOf { it.quantity },
-                soldTodayRevenue = salesForPoint.sumOf { it.totalAmount },
-                salesCountToday = salesForPoint.size,
-                lastSaleMillis = salesForPoint.maxOfOrNull { it.soldAtMillis } ?: 0L,
-                todaySales = salesForPoint
+                soldTodayPieces = paidSalesForPoint.sumOf { it.quantity },
+                soldTodayRevenue = paidSalesForPoint.sumOf { it.totalAmount },
+                salesCountToday = paidSalesForPoint.size,
+                lastSaleMillis = paidSalesForPoint.maxOfOrNull { it.soldAtMillis }
+                    ?: salesForPoint.maxOfOrNull { it.soldAtMillis }
+                    ?: 0L,
+                todaySales = salesForPoint,
+                lunchPiecesToday = lunchPiecesForPoint,
+                configuredLunchPieces = posMatch?.lunchPieces?.coerceIn(0L, 50L) ?: 0L
             )
         }.sortedWith(
-            compareByDescending<MonitorPosStatusUiModel> { it.soldTodayPieces > 0L }
+            compareByDescending<MonitorPosStatusUiModel> { it.accountedTodayPieces > 0L }
                 .thenByDescending { it.assignedDailyPieces }
                 .thenBy { it.posName.lowercase(Locale.ROOT) }
         )
@@ -585,6 +607,7 @@ class PosJosueViewModel(
                 ProductionPreset.canonicalPosKey(it.name) == canonicalKey
             }
             val price = matchedPos?.sellingPrice?.takeIf { it > 0.0 } ?: fallbackPrice
+            val lunchPieces = matchedPos?.lunchPieces?.coerceIn(0L, 50L) ?: 0L
             val assignedPieces = productionByPoint[canonicalKey]?.totalPieces
                 ?: productionByPoint.entries.firstOrNull { (k, _) ->
                     ProductionPreset.canonicalPosKey(k) == canonicalKey
@@ -618,14 +641,15 @@ class PosJosueViewModel(
                 hasPendingPayroll = pendingSummary.hasPending,
                 pendingPayrollAmount = pendingSummary.totalAmount,
                 pendingPayrollCount = pendingSummary.count,
-                pendingPayrollLabel = pendingSummary.label
+                pendingPayrollLabel = pendingSummary.label,
+                lunchPieces = lunchPieces
             )
         }
 
         val signature = desiredByEmail.entries
             .sortedBy { it.key }
             .joinToString("|") { (email, a) ->
-                "$email:${a.employeeId}:${a.employeeName}:${a.posKey}:${a.posName}:${a.unitPrice}:${a.assignedDailyPieces}:${a.assignedDateKey}:${a.isActive}:${a.hasPendingPayroll}:${a.pendingPayrollAmount}:${a.pendingPayrollCount}:${a.pendingPayrollLabel}"
+                "$email:${a.employeeId}:${a.employeeName}:${a.posKey}:${a.posName}:${a.unitPrice}:${a.assignedDailyPieces}:${a.assignedDateKey}:${a.isActive}:${a.hasPendingPayroll}:${a.pendingPayrollAmount}:${a.pendingPayrollCount}:${a.pendingPayrollLabel}:${a.lunchPieces}"
             }
         if (signature == lastSyncedAccessSignature) return
 
@@ -651,7 +675,8 @@ class PosJosueViewModel(
                         existing.hasPendingPayroll != access.hasPendingPayroll ||
                         existing.pendingPayrollAmount != access.pendingPayrollAmount ||
                         existing.pendingPayrollCount != access.pendingPayrollCount ||
-                        existing.pendingPayrollLabel != access.pendingPayrollLabel
+                        existing.pendingPayrollLabel != access.pendingPayrollLabel ||
+                        existing.lunchPieces != access.lunchPieces
                     if (needsWrite) {
                         repository.upsertEmployeeAccess(userId, access).getOrThrow()
                     }
@@ -987,6 +1012,90 @@ class PosJosueViewModel(
                     }
                 }
             )
+        }
+    }
+
+    fun toggleTodayLunch() {
+        val state = _uiState.value
+        if (state.isTogglingLunch) return
+        val todayKey = PosRouteSale.todayDateKey()
+        val existingLunchDocs = state.todaySales.filter { it.lunchEntry }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTogglingLunch = true, errorMessage = null, lastSaleFeedback = null) }
+            if (existingLunchDocs.isNotEmpty()) {
+                var firstErr: Throwable? = null
+                existingLunchDocs.forEach { doc ->
+                    repository.deleteSale(doc.id).onFailure { err ->
+                        if (firstErr == null) firstErr = err
+                    }
+                }
+                if (firstErr != null) {
+                    _uiState.update {
+                        it.copy(
+                            isTogglingLunch = false,
+                            errorMessage = firstErr?.message ?: "No se pudo desactivar el almuerzo."
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isTogglingLunch = false,
+                            lastSaleFeedback = "Almuerzo desactivado • Piezas devueltas a la cuenta"
+                        )
+                    }
+                }
+            } else {
+                val qty = state.configuredLunchPieces.coerceIn(0L, 50L)
+                if (qty <= 0L) {
+                    _uiState.update {
+                        it.copy(
+                            isTogglingLunch = false,
+                            errorMessage = "Configura primero cuántas gorditas de almuerzo tiene ${state.posDisplayName} en Puntos de Venta."
+                        )
+                    }
+                    return@launch
+                }
+                val lunchId = PosRouteSale.lunchDocumentId("JOSUE", todayKey)
+                val lunchSale = PosRouteSale(
+                    id = lunchId,
+                    userId = userId,
+                    posKey = "JOSUE",
+                    posName = state.posDisplayName.ifBlank { "Josué" },
+                    dateKey = todayKey,
+                    quantity = qty,
+                    unitPrice = state.unitPrice.coerceAtLeast(0.0),
+                    totalAmount = 0.0,
+                    latitude = 0.0,
+                    longitude = 0.0,
+                    accuracyMeters = 0.0,
+                    hasGpsFix = false,
+                    soldAtMillis = System.currentTimeMillis(),
+                    recordedByUid = userId,
+                    recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
+                    recordedByName = state.posDisplayName.ifBlank { "Josué" },
+                    lunchEntry = true
+                )
+                repository.recordSale(lunchSale).fold(
+                    onSuccess = {
+                        val unitWord = if (qty == 1L) "gordita" else "gorditas"
+                        _uiState.update {
+                            it.copy(
+                                isTogglingLunch = false,
+                                lastSaleFeedback = "Almuerzo activado • -$qty $unitWord descontadas de la cuenta"
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isTogglingLunch = false,
+                                errorMessage = err.message ?: "No se pudo activar el almuerzo."
+                            )
+                        }
+                    }
+                )
+            }
         }
     }
 

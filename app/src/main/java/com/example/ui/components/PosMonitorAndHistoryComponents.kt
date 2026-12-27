@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storefront
@@ -153,6 +154,9 @@ fun DailyRouteHistoryCard(
                 Text(
                     text = buildString {
                         append("${entry.totalPieces} gorditas • ${entry.salesCount} ${if (entry.salesCount == 1) "venta" else "ventas"}")
+                        if (entry.lunchPieces > 0L) {
+                            append(" • Alm: ${entry.lunchPieces}")
+                        }
                         if (entry.totalDistanceMeters > 10.0) {
                             append(" • ${PosRouteOptimizer.formatDistance(entry.totalDistanceMeters)}")
                         }
@@ -276,30 +280,60 @@ fun DailyRouteDetailDialog(
                 ) {
                     // Summary metrics strip
                     item(key = "day_metrics") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            DayMetricChip(
-                                label = "Vendidas",
-                                value = "${entry.totalPieces} pz",
-                                modifier = Modifier.weight(1f)
-                            )
-                            DayMetricChip(
-                                label = "Total",
-                                value = "$${formatAmount(entry.totalRevenue)}",
-                                valueColor = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
-                                modifier = Modifier.weight(1f)
-                            )
-                            DayMetricChip(
-                                label = "Recorrido",
-                                value = if (entry.totalDistanceMeters > 5.0) {
-                                    PosRouteOptimizer.formatDistance(entry.totalDistanceMeters)
-                                } else {
-                                    "${entry.salesCount} vtas"
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                DayMetricChip(
+                                    label = "Vendidas",
+                                    value = "${entry.totalPieces} pz",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DayMetricChip(
+                                    label = "Total",
+                                    value = "$${formatAmount(entry.totalRevenue)}",
+                                    valueColor = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DayMetricChip(
+                                    label = "Recorrido",
+                                    value = if (entry.totalDistanceMeters > 5.0) {
+                                        PosRouteOptimizer.formatDistance(entry.totalDistanceMeters)
+                                    } else {
+                                        "${entry.salesCount} vtas"
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (entry.lunchPieces > 0L) {
+                                val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isDark) Color(0xFF451A03) else Color(0xFFFFFBEB),
+                                    border = BorderStroke(1.dp, amberTint.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Restaurant,
+                                            contentDescription = null,
+                                            tint = amberTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Almuerzo descontado: ${entry.lunchPieces} ${if (entry.lunchPieces == 1L) "gordita" else "gorditas"}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = amberTint
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -360,7 +394,11 @@ fun DailyRouteDetailDialog(
 
                     item(key = "day_sales_header") {
                         Text(
-                            text = "VENTAS DEL DÍA (${entry.salesCount})",
+                            text = if (entry.lunchPieces > 0L) {
+                                "MOVIMIENTOS DEL DÍA (${entry.salesCount} ventas + almuerzo)"
+                            } else {
+                                "VENTAS DEL DÍA (${entry.salesCount})"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.6.sp,
@@ -377,10 +415,15 @@ fun DailyRouteDetailDialog(
                         key = { "day_sale_${it.id}" }
                     ) { sale ->
                         val stopNum = chronoGpsOrderById[sale.id]
+                        val isLunch = sale.lunchEntry
+                        val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isLunch) amberTint.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -397,28 +440,50 @@ fun DailyRouteDetailDialog(
                                 ) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (stopNum != null) Color(0xFF059669).copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        color = when {
+                                            isLunch -> amberTint.copy(alpha = 0.16f)
+                                            stopNum != null -> Color(0xFF059669).copy(alpha = 0.16f)
+                                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        },
                                         modifier = Modifier.size(34.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = stopNum?.let { "#$it" } ?: "${sale.quantity}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = if (stopNum != null) Color(0xFF059669) else MaterialTheme.colorScheme.primary
-                                            )
+                                            if (isLunch) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Restaurant,
+                                                    contentDescription = null,
+                                                    tint = amberTint,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = stopNum?.let { "#$it" } ?: "${sale.quantity}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (stopNum != null) Color(0xFF059669) else MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                     }
                                     Column {
                                         Text(
-                                            text = "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}",
+                                            text = if (isLunch) {
+                                                "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
+                                            } else {
+                                                "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isLunch) amberTint else MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
                                             text = buildString {
-                                                append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else "Venta")
-                                                if (sale.hasGpsFix) append(" • GPS guardado")
+                                                append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else if (isLunch) "Almuerzo" else "Venta")
+                                                if (isLunch) {
+                                                    append(" • Descontado de la cuenta")
+                                                } else if (sale.hasGpsFix) {
+                                                    append(" • GPS guardado")
+                                                }
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -428,7 +493,7 @@ fun DailyRouteDetailDialog(
                                 IconButton(onClick = { onDeleteSale(sale) }) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Eliminar venta",
+                                        contentDescription = if (isLunch) "Quitar almuerzo" else "Eliminar venta",
                                         tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -492,7 +557,9 @@ fun PosMonitorTabContent(
     val themePreset = LocalFinFlowThemePreset.current
     val isDark = isDarkThemeActive
     val totalAssigned = remember(monitorPoints) { monitorPoints.sumOf { it.assignedDailyPieces } }
-    val activeReportingCount = remember(monitorPoints) { monitorPoints.count { it.salesCountToday > 0 } }
+    val totalLunchToday = remember(monitorPoints) { monitorPoints.sumOf { it.lunchPiecesToday } }
+    val totalAccountedToday = remember(monitorPoints) { monitorPoints.sumOf { it.accountedTodayPieces } }
+    val activeReportingCount = remember(monitorPoints) { monitorPoints.count { it.salesCountToday > 0 || it.lunchPiecesToday > 0L } }
 
     LazyColumn(
         modifier = modifier
@@ -538,7 +605,11 @@ fun PosMonitorTabContent(
                                 color = Color.White
                             )
                             Text(
-                                text = "$totalSoldPiecesToday vendidas de $totalAssigned asignadas • $activeReportingCount/${monitorPoints.size} puntos activos",
+                                text = buildString {
+                                    append("$totalSoldPiecesToday vendidas de $totalAssigned asignadas")
+                                    if (totalLunchToday > 0L) append(" • Alm: $totalLunchToday")
+                                    append(" • $activeReportingCount/${monitorPoints.size} puntos activos")
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.86f)
                             )
@@ -569,7 +640,7 @@ fun PosMonitorTabContent(
                     }
 
                     val overallProgress = if (totalAssigned > 0L) {
-                        (totalSoldPiecesToday.toFloat() / totalAssigned.toFloat()).coerceIn(0f, 1f)
+                        (totalAccountedToday.toFloat() / totalAssigned.toFloat()).coerceIn(0f, 1f)
                     } else {
                         0f
                     }
@@ -672,7 +743,7 @@ private fun MonitorPointProgressCard(
     val progressColor = when {
         point.progressFraction >= 0.9f -> Color(0xFF10B981)
         point.progressFraction >= 0.45f -> Color(0xFF2563EB)
-        point.soldTodayPieces > 0L -> Color(0xFFF59E0B)
+        point.accountedTodayPieces > 0L -> Color(0xFFF59E0B)
         else -> MaterialTheme.colorScheme.outline
     }
 
@@ -684,7 +755,7 @@ private fun MonitorPointProgressCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(
             1.dp,
-            if (point.soldTodayPieces > 0L) progressColor.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            if (point.accountedTodayPieces > 0L) progressColor.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
@@ -781,6 +852,9 @@ private fun MonitorPointProgressCard(
                 Text(
                     text = buildString {
                         append("Vendidas: ${point.soldTodayPieces} / ${point.assignedDailyPieces}")
+                        if (point.lunchPiecesToday > 0L) {
+                            append(" • Alm: ${point.lunchPiecesToday}")
+                        }
                         if (point.assignedDailyPieces > 0L) {
                             append(" • Restan: ${point.remainingPieces}")
                         }
@@ -861,7 +935,15 @@ private fun MonitorPointProgressCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (expanded) "Ocultar ventas de hoy (${point.salesCountToday})" else "Ver ventas de hoy (${point.salesCountToday})",
+                            text = if (point.lunchPiecesToday > 0L) {
+                                if (expanded) {
+                                    "Ocultar movimientos (${point.salesCountToday} vtas + alm.)"
+                                } else {
+                                    "Ver movimientos (${point.salesCountToday} vtas + alm.)"
+                                }
+                            } else {
+                                if (expanded) "Ocultar ventas de hoy (${point.salesCountToday})" else "Ver ventas de hoy (${point.salesCountToday})"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -878,6 +960,8 @@ private fun MonitorPointProgressCard(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         point.todaySales.forEach { sale ->
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                            val isLunch = sale.lunchEntry
+                            val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -887,9 +971,14 @@ private fun MonitorPointProgressCard(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}",
+                                        text = if (isLunch) {
+                                            "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
+                                        } else {
+                                            "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isLunch) amberTint else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = buildString {
@@ -906,7 +995,7 @@ private fun MonitorPointProgressCard(
                                 IconButton(onClick = { onDeleteSale(sale) }) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Eliminar venta remota",
+                                        contentDescription = if (isLunch) "Quitar almuerzo" else "Eliminar venta remota",
                                         tint = MaterialTheme.colorScheme.error.copy(alpha = 0.78f),
                                         modifier = Modifier.size(19.dp)
                                     )

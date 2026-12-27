@@ -31,26 +31,32 @@ data class PosRouteSale(
     val recordedByUid: String = "",
     val recordedByEmail: String = "",
     val recordedByName: String = "",
+    val lunchEntry: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toCreateMap(ownerUserId: String): Map<String, Any> {
+        val safeQty = if (lunchEntry) quantity.coerceIn(1L, 50L) else quantity.coerceIn(1L, 500L)
+        val safeTotal = if (lunchEntry) 0.0 else totalAmount.coerceIn(0.01, 500000.0)
         val map = linkedMapOf<String, Any>(
             "userId" to ownerUserId,
             "posKey" to posKey.trim().ifBlank { "JOSUE" }.take(32),
             "posName" to posName.trim().ifBlank { "Josué" }.take(80),
             "dateKey" to dateKey.trim().ifBlank { todayDateKey() }.take(16),
-            "quantity" to quantity.coerceIn(1L, 500L),
+            "quantity" to safeQty,
             "unitPrice" to unitPrice.coerceIn(0.0, 10000.0),
-            "totalAmount" to totalAmount.coerceIn(0.01, 500000.0),
-            "latitude" to latitude.coerceIn(-90.0, 90.0),
-            "longitude" to longitude.coerceIn(-180.0, 180.0),
-            "accuracyMeters" to accuracyMeters.coerceIn(0.0, 50000.0),
-            "hasGpsFix" to hasGpsFix,
+            "totalAmount" to safeTotal,
+            "latitude" to (if (lunchEntry) 0.0 else latitude.coerceIn(-90.0, 90.0)),
+            "longitude" to (if (lunchEntry) 0.0 else longitude.coerceIn(-180.0, 180.0)),
+            "accuracyMeters" to (if (lunchEntry) 0.0 else accuracyMeters.coerceIn(0.0, 50000.0)),
+            "hasGpsFix" to (if (lunchEntry) false else hasGpsFix),
             "soldAtMillis" to (if (soldAtMillis > 0L) soldAtMillis else System.currentTimeMillis()),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
+        if (lunchEntry) {
+            map["lunchEntry"] = true
+        }
         if (recordedByUid.isNotBlank()) {
             map["recordedByUid"] = recordedByUid.trim().take(128)
         }
@@ -66,6 +72,20 @@ data class PosRouteSale(
     companion object {
         fun todayDateKey(nowMillis: Long = System.currentTimeMillis()): String {
             return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillis))
+        }
+
+        fun lunchDocumentId(posKey: String, dateKey: String): String {
+            val cleanPos = posKey.trim()
+                .lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9_\\-]+"), "_")
+                .trim('_')
+                .ifBlank { "pos" }
+                .take(40)
+            val cleanDate = dateKey.trim()
+                .replace(Regex("[^a-zA-Z0-9_\\-]+"), "-")
+                .ifBlank { todayDateKey() }
+                .take(16)
+            return "lunch_${cleanPos}_$cleanDate"
         }
     }
 }
@@ -89,6 +109,7 @@ data class PosEmployeeAccess(
     val pendingPayrollAmount: Double = 0.0,
     val pendingPayrollCount: Long = 0L,
     val pendingPayrollLabel: String = "",
+    val lunchPieces: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -109,6 +130,7 @@ data class PosEmployeeAccess(
             "pendingPayrollAmount" to pendingPayrollAmount.coerceIn(0.0, 1000000.0),
             "pendingPayrollCount" to pendingPayrollCount.coerceIn(0L, 100L),
             "pendingPayrollLabel" to pendingPayrollLabel.trim().take(140),
+            "lunchPieces" to lunchPieces.coerceIn(0L, 50L),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -127,6 +149,7 @@ data class PosEmployeeAccess(
         "pendingPayrollAmount" to pendingPayrollAmount.coerceIn(0.0, 1000000.0),
         "pendingPayrollCount" to pendingPayrollCount.coerceIn(0L, 100L),
         "pendingPayrollLabel" to pendingPayrollLabel.trim().take(140),
+        "lunchPieces" to lunchPieces.coerceIn(0L, 50L),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
@@ -188,7 +211,8 @@ data class DailyRouteHistoryEntry(
     val allDaySales: List<PosRouteSale>,
     val chronologicalGpsSales: List<PosRouteSale>,
     val totalDistanceMeters: Double,
-    val timeWindowLabel: String
+    val timeWindowLabel: String,
+    val lunchPieces: Long = 0L
 )
 
 @Immutable
@@ -205,15 +229,20 @@ data class MonitorPosStatusUiModel(
     val soldTodayRevenue: Double,
     val salesCountToday: Int,
     val lastSaleMillis: Long,
-    val todaySales: List<PosRouteSale>
+    val todaySales: List<PosRouteSale>,
+    val lunchPiecesToday: Long = 0L,
+    val configuredLunchPieces: Long = 0L
 ) {
+    val accountedTodayPieces: Long
+        get() = (soldTodayPieces + lunchPiecesToday).coerceAtLeast(0L)
+
     val remainingPieces: Long
-        get() = (assignedDailyPieces - soldTodayPieces).coerceAtLeast(0L)
+        get() = (assignedDailyPieces - accountedTodayPieces).coerceAtLeast(0L)
 
     val progressFraction: Float
         get() = if (assignedDailyPieces > 0L) {
-            (soldTodayPieces.toFloat() / assignedDailyPieces.toFloat()).coerceIn(0f, 1f)
-        } else if (soldTodayPieces > 0L) {
+            (accountedTodayPieces.toFloat() / assignedDailyPieces.toFloat()).coerceIn(0f, 1f)
+        } else if (accountedTodayPieces > 0L) {
             1f
         } else {
             0f

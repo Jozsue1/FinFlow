@@ -126,6 +126,7 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
              isNumber(data.sellingPrice) && data.sellingPrice > 0 &&
              (!('isActive' in data) || data.isActive is bool) &&
+             (!('lunchPieces' in data) || (isNumber(data.lunchPieces) && data.lunchPieces >= 0 && data.lunchPieces <= 50)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -346,7 +347,11 @@ service cloud.firestore {
              data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
              isNumber(data.quantity) && data.quantity >= 1 && data.quantity <= 500 &&
              isNumber(data.unitPrice) && data.unitPrice >= 0 && data.unitPrice <= 10000 &&
-             isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 500000 &&
+             (!('lunchEntry' in data) || data.lunchEntry is bool) &&
+             (
+               (('lunchEntry' in data) && data.lunchEntry == true && isNumber(data.totalAmount) && data.totalAmount == 0 && data.quantity <= 50) ||
+               ((!('lunchEntry' in data) || data.lunchEntry == false) && isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 500000)
+             ) &&
              isNumber(data.latitude) && data.latitude >= -90 && data.latitude <= 90 &&
              isNumber(data.longitude) && data.longitude >= -180 && data.longitude <= 180 &&
              isNumber(data.accuracyMeters) && data.accuracyMeters >= 0 && data.accuracyMeters <= 50000 &&
@@ -374,6 +379,7 @@ service cloud.firestore {
              (!('pendingPayrollAmount' in data) || (isNumber(data.pendingPayrollAmount) && data.pendingPayrollAmount >= 0 && data.pendingPayrollAmount <= 1000000)) &&
              (!('pendingPayrollCount' in data) || (isNumber(data.pendingPayrollCount) && data.pendingPayrollCount >= 0 && data.pendingPayrollCount <= 100)) &&
              (!('pendingPayrollLabel' in data) || (data.pendingPayrollLabel is string && data.pendingPayrollLabel.size() <= 140)) &&
+             (!('lunchPieces' in data) || (isNumber(data.lunchPieces) && data.lunchPieces >= 0 && data.lunchPieces <= 50)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -476,7 +482,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(userId) && isValidId(posId) &&
                          request.auth.uid == userId &&
                          incoming().keys().hasAll(['userId', 'name', 'sellingPrice', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'name', 'sellingPrice', 'isActive', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'sellingPrice', 'isActive', 'lunchPieces', 'createdAt', 'updatedAt']) &&
                          isValidPointOfSale(incoming(), userId);
 
         allow update: if isSignedIn() && isValidId(userId) && isValidId(posId) &&
@@ -485,7 +491,7 @@ service cloud.firestore {
                          isValidPointOfSale(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingPrice', 'isActive', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingPrice', 'isActive', 'lunchPieces', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(posId) &&
                          request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
@@ -1080,6 +1086,7 @@ service cloud.firestore {
                            'unitPrice', 'totalAmount', 'latitude', 'longitude',
                            'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
                            'recordedByUid', 'recordedByEmail', 'recordedByName',
+                           'lunchEntry',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidPosRouteSale(incoming(), userId) && (
@@ -1102,7 +1109,7 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'quantity', 'unitPrice', 'totalAmount', 'latitude', 'longitude',
-                           'accuracyMeters', 'hasGpsFix', 'updatedAt'
+                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'updatedAt'
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (
@@ -1136,6 +1143,7 @@ service cloud.firestore {
                          'assignedDateKey', 'isActive',
                          'hasPendingPayroll', 'pendingPayrollAmount',
                          'pendingPayrollCount', 'pendingPayrollLabel',
+                         'lunchPieces',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidPosEmployeeAccess(incoming(), emailId);
@@ -1150,7 +1158,7 @@ service cloud.firestore {
                          'employeeId', 'employeeName', 'posKey', 'posName',
                          'unitPrice', 'assignedDailyPieces', 'assignedDateKey',
                          'isActive', 'hasPendingPayroll', 'pendingPayrollAmount',
-                         'pendingPayrollCount', 'pendingPayrollLabel', 'updatedAt'
+                         'pendingPayrollCount', 'pendingPayrollLabel', 'lunchPieces', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidEmailDocId(emailId) &&
