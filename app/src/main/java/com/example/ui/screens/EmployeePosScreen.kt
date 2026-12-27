@@ -337,6 +337,7 @@ fun EmployeePosScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showExtendedKeypad = true
                             },
+                            onViewHistory = { selectedTab = 1 },
                             onConfirmSale = {
                                 if (selectedQuantity > 0 && !uiState.isRecordingSale) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -453,12 +454,14 @@ private fun EmployeeQuickSellContent(
     selectedQuantity: Int,
     onSelectQuantity: (Int) -> Unit,
     onOpenExtendedKeypad: () -> Unit,
+    onViewHistory: () -> Unit,
     onConfirmSale: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val themePreset = LocalFinFlowThemePreset.current
     val unitPrice = uiState.access.unitPrice.coerceAtLeast(0.01)
     val totalAmount = selectedQuantity * unitPrice
+    val isSoldOutForToday = uiState.assignedDailyPieces > 0L && uiState.remainingPieces == 0L
 
     Column(
         modifier = modifier
@@ -566,124 +569,137 @@ private fun EmployeeQuickSellContent(
             }
         }
 
-        // Giant Quantity & Total readout
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("employee_pos_total_card"),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
-        ) {
-            Row(
+        if (isSoldOutForToday) {
+            PosSoldOutDaySummaryCard(
+                posName = uiState.access.posName.ifBlank { "Punto de Venta" },
+                totalDailyPieces = uiState.assignedDailyPieces,
+                soldTodayPieces = uiState.soldTodayPieces,
+                soldTodayRevenue = uiState.soldTodayRevenue,
+                todaySalesCount = uiState.todaySalesCount,
+                unitPrice = unitPrice,
+                primaryActionLabel = "Ver historial de ventas de hoy",
+                onPrimaryAction = onViewHistory
+            )
+        } else {
+            // Giant Quantity & Total readout
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .testTag("employee_pos_total_card"),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = "CANTIDAD",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "$selectedQuantity",
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
+                            text = "CANTIDAD",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "$selectedQuantity",
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (selectedQuantity == 1) "gordita" else "gorditas",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
-                            text = if (selectedQuantity == 1) "gordita" else "gorditas",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            text = "$${formatAmount(unitPrice)} c/u",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = "$${formatAmount(unitPrice)} c/u",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "TOTAL A COBRAR",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "$${formatAmount(totalAmount)}",
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontSize = 40.sp,
-                            letterSpacing = (-1).sp
-                        ),
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF047857)
-                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "TOTAL A COBRAR",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "$${formatAmount(totalAmount)}",
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = 40.sp,
+                                letterSpacing = (-1).sp
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF047857)
+                        )
+                    }
                 }
             }
-        }
 
-        // Fast 1..9 quick keypad + >9 button
-        PosQuickNumberPad(
-            selectedQuantity = selectedQuantity,
-            unitPrice = unitPrice,
-            onSelectQuantity = onSelectQuantity,
-            onOpenExtendedKeypad = onOpenExtendedKeypad
-        )
+            // Fast 1..20 quick keypad + expandable list
+            PosQuickNumberPad(
+                selectedQuantity = selectedQuantity,
+                unitPrice = unitPrice,
+                onSelectQuantity = onSelectQuantity,
+                onOpenExtendedKeypad = onOpenExtendedKeypad
+            )
 
-        // Giant "REALIZAR VENTA" action button
-        Button(
-            onClick = onConfirmSale,
-            enabled = selectedQuantity > 0 && !uiState.isRecordingSale,
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF10B981),
-                contentColor = Color.White
-            ),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp)
-                .testTag("employee_pos_confirm_sale_btn")
-        ) {
-            if (uiState.isRecordingSale) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Registrando venta...",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.ShoppingBag,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "REALIZAR VENTA • $${formatAmount(totalAmount)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.5.sp
-                )
+            // Giant "REALIZAR VENTA" action button
+            Button(
+                onClick = onConfirmSale,
+                enabled = selectedQuantity > 0 && !uiState.isRecordingSale,
+                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF10B981),
+                    contentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(62.dp)
+                    .testTag("employee_pos_confirm_sale_btn")
+            ) {
+                if (uiState.isRecordingSale) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Registrando venta...",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.ShoppingBag,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "REALIZAR VENTA • $${formatAmount(totalAmount)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp
+                    )
+                }
             }
         }
 

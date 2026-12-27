@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Directions
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -394,6 +395,7 @@ fun PosJosueScreen(
                         showExtendedKeypad = true
                     },
                     onOpenInventoryAdjust = { showInventoryAdjustDialog = true },
+                    onOpenRouteTab = { selectedTab = 1 },
                     onConfirmSale = {
                         if (selectedQuantity > 0 && !uiState.isRecordingSale) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -552,11 +554,13 @@ private fun PosQuickSellTabContent(
     onSelectQuantity: (Int) -> Unit,
     onOpenExtendedKeypad: () -> Unit,
     onOpenInventoryAdjust: () -> Unit,
+    onOpenRouteTab: () -> Unit,
     onConfirmSale: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val themePreset = LocalFinFlowThemePreset.current
     val totalAmount = selectedQuantity * uiState.unitPrice
+    val isSoldOutForToday = uiState.totalDailyInventory > 0L && uiState.remainingInventory == 0L
 
     Column(
         modifier = modifier
@@ -709,130 +713,324 @@ private fun PosQuickSellTabContent(
             }
         }
 
-        // 2. Giant High-Contrast Total & Quantity Readout
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("pos_total_display_card"),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
-        ) {
-            Row(
+        if (isSoldOutForToday) {
+            PosSoldOutDaySummaryCard(
+                posName = uiState.posDisplayName,
+                totalDailyPieces = uiState.totalDailyInventory,
+                soldTodayPieces = uiState.soldTodayPieces,
+                soldTodayRevenue = uiState.soldTodayRevenue,
+                todaySalesCount = uiState.todaySalesCount,
+                unitPrice = uiState.unitPrice,
+                primaryActionLabel = "Ver ruta y ventas de hoy",
+                onPrimaryAction = onOpenRouteTab,
+                secondaryActionLabel = "Agregar más piezas",
+                onSecondaryAction = onOpenInventoryAdjust
+            )
+        } else {
+            // 2. Giant High-Contrast Total & Quantity Readout
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .testTag("pos_total_display_card"),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = "CANTIDAD",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "$selectedQuantity",
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.testTag("pos_selected_qty_text")
+                            text = "CANTIDAD",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "$selectedQuantity",
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("pos_selected_qty_text")
+                            )
+                            Text(
+                                text = if (selectedQuantity == 1) "gordita" else "gorditas",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
-                            text = if (selectedQuantity == 1) "gordita" else "gorditas",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            text = "$${formatAmount(uiState.unitPrice)} c/u",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = "$${formatAmount(uiState.unitPrice)} c/u",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "TOTAL A COBRAR",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "$${formatAmount(totalAmount)}",
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontSize = 40.sp,
-                            letterSpacing = (-1).sp
-                        ),
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF047857),
-                        modifier = Modifier.testTag("pos_total_amount_text")
-                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "TOTAL A COBRAR",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "$${formatAmount(totalAmount)}",
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = 40.sp,
+                                letterSpacing = (-1).sp
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF047857),
+                            modifier = Modifier.testTag("pos_total_amount_text")
+                        )
+                    }
                 }
             }
-        }
 
-        // 3. Ultra-Fast 1..9 Quick Quantity Keypad
-        PosQuickNumberPad(
-            selectedQuantity = selectedQuantity,
-            unitPrice = uiState.unitPrice,
-            onSelectQuantity = onSelectQuantity,
-            onOpenExtendedKeypad = onOpenExtendedKeypad
-        )
+            // 3. Ultra-Fast 1..20 Quick Quantity Keypad + expandable list
+            PosQuickNumberPad(
+                selectedQuantity = selectedQuantity,
+                unitPrice = uiState.unitPrice,
+                onSelectQuantity = onSelectQuantity,
+                onOpenExtendedKeypad = onOpenExtendedKeypad
+            )
 
-        // 4. Primary Giant "Realizar Venta" Action Button
-        Button(
-            onClick = onConfirmSale,
-            enabled = selectedQuantity > 0 && !uiState.isRecordingSale,
-            shape = RoundedCornerShape(20.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF10B981),
-                contentColor = Color.White
-            ),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp)
-                .testTag("pos_confirm_sale_button")
-        ) {
-            if (uiState.isRecordingSale) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Guardando venta...",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.ShoppingBag,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "REALIZAR VENTA • $${formatAmount(totalAmount)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.5.sp
-                )
+            // 4. Primary Giant "Realizar Venta" Action Button
+            Button(
+                onClick = onConfirmSale,
+                enabled = selectedQuantity > 0 && !uiState.isRecordingSale,
+                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF10B981),
+                    contentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(62.dp)
+                    .testTag("pos_confirm_sale_button")
+            ) {
+                if (uiState.isRecordingSale) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Guardando venta...",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.ShoppingBag,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "REALIZAR VENTA • $${formatAmount(totalAmount)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp
+                    )
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+fun PosSoldOutDaySummaryCard(
+    posName: String,
+    totalDailyPieces: Long,
+    soldTodayPieces: Long,
+    soldTodayRevenue: Double,
+    todaySalesCount: Int,
+    unitPrice: Double,
+    primaryActionLabel: String? = null,
+    onPrimaryAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isDarkThemeActive
+    val accentGreen = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+    val badgeContainer = if (isDark) Color(0xFF064E3B) else Color(0xFFD1FAE5)
+    val metricSurface = if (isDark) Color(0xFF0F172A).copy(alpha = 0.65f) else Color(0xFFF0FDF4)
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("pos_sold_out_summary_card"),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.5.dp, accentGreen.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = badgeContainer,
+                modifier = Modifier.size(72.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.EmojiEvents,
+                        contentDescription = null,
+                        tint = accentGreen,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "RESUMEN DEL DÍA • ${posName.uppercase(Locale.ROOT)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.9.sp,
+                    color = accentGreen
+                )
+                Text(
+                    text = "¡Genial! Terminaste todas las gorditas",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Tienes una venta de",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "$${formatAmount(soldTodayRevenue)}",
+                    style = MaterialTheme.typography.displayMedium.copy(
+                        fontSize = 44.sp,
+                        letterSpacing = (-1).sp
+                    ),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accentGreen,
+                    modifier = Modifier.testTag("pos_sold_out_total_revenue")
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = metricSurface,
+                border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "$soldTodayPieces / $totalDailyPieces",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Gorditas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "$todaySalesCount",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (todaySalesCount == 1) "Venta" else "Ventas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "$${formatAmount(unitPrice)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Precio c/u",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (primaryActionLabel != null && onPrimaryAction != null) {
+                FilledTonalButton(
+                    onClick = onPrimaryAction,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("pos_sold_out_primary_action_btn")
+                ) {
+                    Text(
+                        text = primaryActionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (secondaryActionLabel != null && onSecondaryAction != null) {
+                TextButton(
+                    onClick = onSecondaryAction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("pos_sold_out_secondary_action_btn")
+                ) {
+                    Text(
+                        text = secondaryActionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
     }
 }
 
