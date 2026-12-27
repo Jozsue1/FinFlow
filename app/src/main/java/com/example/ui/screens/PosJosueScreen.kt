@@ -7,8 +7,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -39,9 +41,13 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.EventBusy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
@@ -55,6 +61,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -92,6 +99,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.DailyRouteHistoryEntry
 import com.example.data.model.EmployeeRecord
+import com.example.data.model.LedgerTransaction
+import com.example.data.model.PayrollRecord
 import com.example.data.model.PointOfSale
 import com.example.data.model.PosRouteSale
 import com.example.data.model.ProductionPreset
@@ -105,6 +114,7 @@ import com.example.ui.components.toStreetMapPins
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
+import com.example.ui.viewmodel.PaymentPlanUiModel
 import com.example.ui.viewmodel.PosJosueUiState
 import com.example.ui.viewmodel.PosJosueViewModel
 import kotlinx.coroutines.delay
@@ -118,17 +128,23 @@ fun PosJosueScreen(
     productionPresets: List<ProductionPreset>,
     pointsOfSale: List<PointOfSale>,
     employees: List<EmployeeRecord>,
+    payrollRecords: List<PayrollRecord> = emptyList(),
+    expenseTransactions: List<LedgerTransaction> = emptyList(),
+    paymentPlans: List<PaymentPlanUiModel> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(productionPresets, pointsOfSale, employees) {
+    LaunchedEffect(productionPresets, pointsOfSale, employees, payrollRecords, expenseTransactions, paymentPlans) {
         viewModel.syncProductionCatalogAndEmployees(
             productionPresets = productionPresets,
             pointsOfSale = pointsOfSale,
-            employees = employees
+            employees = employees,
+            payrollRecords = payrollRecords,
+            expenseTransactions = expenseTransactions,
+            paymentPlans = paymentPlans
         )
     }
 
@@ -249,6 +265,19 @@ fun PosJosueScreen(
                 monitorSoldCount = uiState.monitorTotalSoldPiecesToday,
                 onSelectTab = { selectedTab = it }
             )
+
+            // Pending payroll banner if Josué has a pending payroll in his name
+            AnimatedVisibility(
+                visible = uiState.hasPendingPayroll,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                PendingPayrollAlertBanner(
+                    amount = uiState.pendingPayrollAmount,
+                    count = uiState.pendingPayrollCount,
+                    label = uiState.pendingPayrollLabel
+                )
+            }
 
             // Subtle live banner when another Point of Sale records a sale
             AnimatedVisibility(
@@ -627,6 +656,46 @@ private fun PosQuickSellTabContent(
             }
         }
 
+        // Notice when no production has been assigned today for Josué
+        if (uiState.totalDailyInventory <= 0L) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFF1F5F9),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pos_josue_no_production_notice")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.EventBusy,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Hoy no se hizo producción asignada para ${uiState.posDisplayName}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onOpenInventoryAdjust,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Ajustar", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         // 2. Giant High-Contrast Total & Quantity Readout
         Card(
             modifier = Modifier
@@ -755,27 +824,202 @@ private fun PosQuickSellTabContent(
 }
 
 @Composable
+fun PendingPayrollAlertBanner(
+    amount: Double,
+    count: Long,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isDarkThemeActive
+    val containerColor = if (isDark) Color(0xFF451A03) else Color(0xFFFEF3C7)
+    val borderColor = if (isDark) Color(0xFFF59E0B).copy(alpha = 0.65f) else Color(0xFFD97706).copy(alpha = 0.55f)
+    val titleColor = if (isDark) Color(0xFFFDE68A) else Color(0xFF92400E)
+    val subtitleColor = if (isDark) Color(0xFFFCD34D).copy(alpha = 0.9f) else Color(0xFFB45309)
+    val badgeBg = if (isDark) Color(0xFFD97706).copy(alpha = 0.28f) else Color(0xFFF59E0B).copy(alpha = 0.22f)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(1.2.dp, borderColor),
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("pending_payroll_alert_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = badgeBg,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Payments,
+                        contentDescription = null,
+                        tint = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = if (count > 1L) "Tienes $count nóminas pendientes" else "Nómina pendiente a tu nombre",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (label.isNotBlank()) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = subtitleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (amount > 0.0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isDark) Color(0xFFF59E0B) else Color(0xFFB45309)
+                ) {
+                    Text(
+                        text = "$${formatAmount(amount)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isDark) Color(0xFF1C1917) else Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NoProductionTodayCard(
+    posName: String,
+    onViewHistory: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isDarkThemeActive
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("employee_no_production_notice"),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = if (isDark) Color(0xFF1E293B) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.size(72.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.EventBusy,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "Hoy no se hizo producción para $posName",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Text(
+                text = "Por ahora no hay gorditas asignadas a este punto de venta para el día de hoy. En cuanto se registre producción, el punto de venta se activará automáticamente.",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (onViewHistory != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onViewHistory,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("no_production_view_history_btn")
+                ) {
+                    Text(
+                        text = "Ver historial de ventas",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun PosQuickNumberPad(
     selectedQuantity: Int,
     unitPrice: Double,
     onSelectQuantity: (Int) -> Unit,
     onOpenExtendedKeypad: () -> Unit
 ) {
+    var isExtraListExpanded by rememberSaveable { mutableStateOf(false) }
+    val extraQuantities = remember { (21..100).toList() }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        val rows = listOf(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7, 8, 9))
+        // Expanded 1..20 quick keypad in a crisp 4x5 grid (every tile >= 48.dp height)
+        val rows = remember {
+            listOf(
+                listOf(1, 2, 3, 4, 5),
+                listOf(6, 7, 8, 9, 10),
+                listOf(11, 12, 13, 14, 15),
+                listOf(16, 17, 18, 19, 20)
+            )
+        }
         rows.forEach { rowDigits ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowDigits.forEach { digit ->
                     val isSelected = selectedQuantity == digit
                     Surface(
-                        onClick = { onSelectQuantity(digit) },
-                        shape = RoundedCornerShape(18.dp),
+                        onClick = {
+                            isExtraListExpanded = false
+                            onSelectQuantity(digit)
+                        },
+                        shape = RoundedCornerShape(14.dp),
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.primary
                         } else {
@@ -792,18 +1036,21 @@ fun PosQuickNumberPad(
                         shadowElevation = if (isSelected) 4.dp else 1.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .height(62.dp)
+                            .height(52.dp)
                             .testTag("pos_keypad_btn_$digit")
                     ) {
                         Column(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
                             Text(
                                 text = digit.toString(),
-                                style = MaterialTheme.typography.headlineSmall,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.onPrimary
                                 } else {
@@ -813,9 +1060,12 @@ fun PosQuickNumberPad(
                             Text(
                                 text = "$${formatAmount(digit * unitPrice)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
@@ -826,29 +1076,175 @@ fun PosQuickNumberPad(
             }
         }
 
+        // Expandable list toggle for quantities > 20
         FilledTonalButton(
-            onClick = onOpenExtendedKeypad,
+            onClick = { isExtraListExpanded = !isExtraListExpanded },
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
-                .testTag("pos_more_than_9_button")
+                .height(50.dp)
+                .testTag("pos_more_than_20_button")
         ) {
             Icon(
-                imageVector = Icons.Rounded.Add,
+                imageVector = if (isExtraListExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = if (selectedQuantity > 9) {
-                    "Cantidad: $selectedQuantity (Cambiar)"
+                text = if (selectedQuantity > 20) {
+                    "Cantidad: $selectedQuantity (Cambiar en lista)"
                 } else {
-                    "Más de 9 (Teclado numérico)"
+                    "Más de 20 (Desplegar lista)"
                 },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
+        }
+
+        AnimatedVisibility(
+            visible = isExtraListExpanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "SELECCIONA CANTIDAD (21 A 100)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.6.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "$${formatAmount(unitPrice)} c/u",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(230.dp)
+                            .testTag("pos_extra_quantity_list"),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
+                        items(
+                            items = extraQuantities,
+                            key = { "extra_qty_$it" }
+                        ) { qty ->
+                            val isSelected = selectedQuantity == qty
+                            Surface(
+                                onClick = {
+                                    onSelectQuantity(qty)
+                                    isExtraListExpanded = false
+                                },
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("pos_extra_qty_row_$qty")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = "$qty",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (isSelected) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.primary
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "$qty gorditas",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+
+                                    Text(
+                                        text = "$${formatAmount(qty * unitPrice)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isDarkThemeActive) Color(0xFF34D399) else Color(0xFF047857)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f),
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    TextButton(
+                        onClick = {
+                            isExtraListExpanded = false
+                            onOpenExtendedKeypad()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("pos_custom_qty_manual_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "¿Más de 100? Escribir cantidad manual",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }

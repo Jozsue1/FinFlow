@@ -370,6 +370,10 @@ service cloud.firestore {
              isNumber(data.assignedDailyPieces) && data.assignedDailyPieces >= 0 && data.assignedDailyPieces <= 10000 &&
              data.assignedDateKey is string && data.assignedDateKey.size() >= 8 && data.assignedDateKey.size() <= 16 &&
              data.isActive is bool &&
+             (!('hasPendingPayroll' in data) || data.hasPendingPayroll is bool) &&
+             (!('pendingPayrollAmount' in data) || (isNumber(data.pendingPayrollAmount) && data.pendingPayrollAmount >= 0 && data.pendingPayrollAmount <= 1000000)) &&
+             (!('pendingPayrollCount' in data) || (isNumber(data.pendingPayrollCount) && data.pendingPayrollCount >= 0 && data.pendingPayrollCount <= 100)) &&
+             (!('pendingPayrollLabel' in data) || (data.pendingPayrollLabel is string && data.pendingPayrollLabel.size() <= 140)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -1129,7 +1133,10 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'ownerUserId', 'employeeId', 'employeeName', 'employeeEmail',
                          'posKey', 'posName', 'unitPrice', 'assignedDailyPieces',
-                         'assignedDateKey', 'isActive', 'createdAt', 'updatedAt'
+                         'assignedDateKey', 'isActive',
+                         'hasPendingPayroll', 'pendingPayrollAmount',
+                         'pendingPayrollCount', 'pendingPayrollLabel',
+                         'createdAt', 'updatedAt'
                        ]) &&
                        isValidPosEmployeeAccess(incoming(), emailId);
 
@@ -1142,7 +1149,8 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'employeeId', 'employeeName', 'posKey', 'posName',
                          'unitPrice', 'assignedDailyPieces', 'assignedDateKey',
-                         'isActive', 'updatedAt'
+                         'isActive', 'hasPendingPayroll', 'pendingPayrollAmount',
+                         'pendingPayrollCount', 'pendingPayrollLabel', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidEmailDocId(emailId) &&

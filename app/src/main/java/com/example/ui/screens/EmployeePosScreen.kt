@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -246,6 +248,19 @@ fun EmployeePosScreen(
                     onSelectTab = { selectedTab = it }
                 )
 
+                // Real-time pending payroll banner for this employee (always visible on any tab)
+                AnimatedVisibility(
+                    visible = uiState.access.hasPendingPayroll,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    PendingPayrollAlertBanner(
+                        amount = uiState.access.pendingPayrollAmount,
+                        count = uiState.access.pendingPayrollCount,
+                        label = uiState.access.pendingPayrollLabel
+                    )
+                }
+
                 // Feedback / error banner
                 AnimatedVisibility(
                     visible = uiState.lastSaleFeedback != null || uiState.errorMessage != null,
@@ -296,27 +311,43 @@ fun EmployeePosScreen(
                 }
 
                 if (selectedTab == 0) {
-                    EmployeeQuickSellContent(
-                        uiState = uiState,
-                        selectedQuantity = selectedQuantity,
-                        onSelectQuantity = { qty ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            selectedQuantity = qty
-                        },
-                        onOpenExtendedKeypad = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showExtendedKeypad = true
-                        },
-                        onConfirmSale = {
-                            if (selectedQuantity > 0 && !uiState.isRecordingSale) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                viewModel.recordQuickSale(selectedQuantity) {
-                                    selectedQuantity = 1
+                    if (!uiState.isLoading && uiState.assignedDailyPieces <= 0L) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            NoProductionTodayCard(
+                                posName = uiState.access.posName.ifBlank { "este punto" },
+                                onViewHistory = { selectedTab = 1 }
+                            )
+                        }
+                    } else {
+                        EmployeeQuickSellContent(
+                            uiState = uiState,
+                            selectedQuantity = selectedQuantity,
+                            onSelectQuantity = { qty ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedQuantity = qty
+                            },
+                            onOpenExtendedKeypad = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showExtendedKeypad = true
+                            },
+                            onConfirmSale = {
+                                if (selectedQuantity > 0 && !uiState.isRecordingSale) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    viewModel.recordQuickSale(selectedQuantity) {
+                                        selectedQuantity = 1
+                                    }
                                 }
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 } else {
                     EmployeeSalesHistoryContent(
                         historyByDay = uiState.historyByDay,

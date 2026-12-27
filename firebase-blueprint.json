@@ -812,6 +812,10 @@
         "assignedDailyPieces": { "type": "integer" },
         "assignedDateKey": { "type": "string" },
         "isActive": { "type": "boolean" },
+        "hasPendingPayroll": { "type": "boolean" },
+        "pendingPayrollAmount": { "type": "number" },
+        "pendingPayrollCount": { "type": "integer" },
+        "pendingPayrollLabel": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

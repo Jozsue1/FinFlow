@@ -780,12 +780,22 @@ fun AuthenticatedLedgerShell(
     val activeData = (dashboardState as? UiState.Success)?.data ?: LedgerDashboardData()
     val configuredTaxiFare by AppOperationalPreferences.taxiFareFlow.collectAsStateWithLifecycle()
 
-    // Keep Employee POS access directory & live Admin Monitor synced across the entire Admin session
-    LaunchedEffect(productionPresets, activeData.pointsOfSale, employees) {
+    // Keep Employee POS access directory (production + pending payroll summary) & live Admin Monitor synced across the entire Admin session
+    LaunchedEffect(
+        productionPresets,
+        activeData.pointsOfSale,
+        employees,
+        payrollRecords,
+        activeData.expenseTransactions,
+        activeData.paymentPlans
+    ) {
         posJosueViewModel.syncProductionCatalogAndEmployees(
             productionPresets = productionPresets,
             pointsOfSale = activeData.pointsOfSale,
-            employees = employees
+            employees = employees,
+            payrollRecords = payrollRecords,
+            expenseTransactions = activeData.expenseTransactions,
+            paymentPlans = activeData.paymentPlans
         )
     }
 
@@ -2670,7 +2680,10 @@ fun AuthenticatedLedgerShell(
                                     viewModel = posJosueViewModel,
                                     productionPresets = productionPresets,
                                     pointsOfSale = currentDashboardData.pointsOfSale,
-                                    employees = employees
+                                    employees = employees,
+                                    payrollRecords = payrollRecords,
+                                    expenseTransactions = currentDashboardData.expenseTransactions,
+                                    paymentPlans = currentDashboardData.paymentPlans
                                 )
                             }
                             LedgerTab.SETTINGS -> {}

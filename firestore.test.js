@@ -1297,6 +1297,25 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
       .delete()
   );
 
+  // Admin can publish pending payroll banner fields for the employee
+  await assertSucceeds(
+    adminDb.collection("pos_employee_access").doc(empEmail).update({
+      hasPendingPayroll: true,
+      pendingPayrollAmount: 1850.5,
+      pendingPayrollCount: 1,
+      pendingPayrollLabel: "Semana 52 • 2026",
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+
+  // Invalid negative pendingPayrollAmount is rejected
+  await assertFails(
+    adminDb.collection("pos_employee_access").doc(empEmail).update({
+      pendingPayrollAmount: -50,
+      updatedAt: new Date(Date.now() - 120),
+    })
+  );
+
   // Admin updates employee access to inactive -> employee can no longer create sales
   await assertSucceeds(
     adminDb.collection("pos_employee_access").doc(empEmail).update({

@@ -85,6 +85,10 @@ data class PosEmployeeAccess(
     val assignedDailyPieces: Long = 0L,
     val assignedDateKey: String = "",
     val isActive: Boolean = true,
+    val hasPendingPayroll: Boolean = false,
+    val pendingPayrollAmount: Double = 0.0,
+    val pendingPayrollCount: Long = 0L,
+    val pendingPayrollLabel: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -101,6 +105,10 @@ data class PosEmployeeAccess(
             "assignedDailyPieces" to assignedDailyPieces.coerceIn(0L, 10000L),
             "assignedDateKey" to assignedDateKey.trim().ifBlank { PosRouteSale.todayDateKey() }.take(16),
             "isActive" to isActive,
+            "hasPendingPayroll" to hasPendingPayroll,
+            "pendingPayrollAmount" to pendingPayrollAmount.coerceIn(0.0, 1000000.0),
+            "pendingPayrollCount" to pendingPayrollCount.coerceIn(0L, 100L),
+            "pendingPayrollLabel" to pendingPayrollLabel.trim().take(140),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -115,6 +123,10 @@ data class PosEmployeeAccess(
         "assignedDailyPieces" to assignedDailyPieces.coerceIn(0L, 10000L),
         "assignedDateKey" to assignedDateKey.trim().ifBlank { PosRouteSale.todayDateKey() }.take(16),
         "isActive" to isActive,
+        "hasPendingPayroll" to hasPendingPayroll,
+        "pendingPayrollAmount" to pendingPayrollAmount.coerceIn(0.0, 1000000.0),
+        "pendingPayrollCount" to pendingPayrollCount.coerceIn(0L, 100L),
+        "pendingPayrollLabel" to pendingPayrollLabel.trim().take(140),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
