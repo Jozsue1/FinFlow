@@ -1,11 +1,5 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -39,24 +33,22 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restaurant
-import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Tune
@@ -71,7 +63,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -81,7 +72,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,12 +81,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -113,9 +100,7 @@ import com.example.data.model.PayrollRecord
 import com.example.data.model.PointOfSale
 import com.example.data.model.PosRouteSale
 import com.example.data.model.ProductionPreset
-import com.example.data.model.RouteHotspot
 import com.example.data.model.SundayConsignmentCalculator
-import com.example.location.PosRouteOptimizer
 import com.example.ui.components.DailyRouteDetailDialog
 import com.example.ui.components.DailyRouteHistoryCard
 import com.example.ui.components.PosCloseDayConfirmDialog
@@ -124,9 +109,6 @@ import com.example.ui.components.PosMonitorTabContent
 import com.example.ui.components.PosPaymentCheckoutDialog
 import com.example.ui.components.PosSlimAnimatedProgressBar
 import com.example.ui.components.PosSundayConsignmentCard
-import com.example.ui.components.StreetRouteMapView
-import com.example.ui.components.toStreetMapPins
-import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
 import com.example.ui.viewmodel.PaymentPlanUiModel
@@ -153,7 +135,6 @@ fun PosJosueScreen(
     onUpdatePointOfSale: ((PointOfSale) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -182,37 +163,6 @@ fun PosJosueScreen(
         )
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        viewModel.onLocationPermissionResult(granted)
-    }
-
-    // Automatically activate continuous foreground GPS whenever POS Josué is open (no manual GPS toggle button)
-    var hasAutoPromptedLocation by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(uiState.hasLocationPermission) {
-        if (uiState.hasLocationPermission) {
-            viewModel.startAutoGpsTracking()
-        } else if (!hasAutoPromptedLocation) {
-            hasAutoPromptedLocation = true
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
-        }
-    }
-
-    DisposableEffect(Unit) {
-        viewModel.startAutoGpsTracking()
-        onDispose {
-            viewModel.stopAutoGpsTracking()
-        }
-    }
-
     // Auto-clear success feedback after 3.2s
     LaunchedEffect(uiState.lastSaleFeedback) {
         if (uiState.lastSaleFeedback != null) {
@@ -229,7 +179,7 @@ fun PosJosueScreen(
         }
     }
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Vender, 1 = Ruta, 2 = Monitor
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Vender, 1 = Historial, 2 = Monitor
     var selectedQuantity by rememberSaveable { mutableIntStateOf(1) }
     var showExtendedKeypad by rememberSaveable { mutableStateOf(false) }
     var showInventoryAdjustDialog by rememberSaveable { mutableStateOf(false) }
@@ -369,12 +319,6 @@ fun PosJosueScreen(
     if (activeDayDetail != null) {
         DailyRouteDetailDialog(
             entry = activeDayDetail,
-            onOpenDayRouteInMaps = { entry ->
-                val uri = PosRouteOptimizer.buildGoogleMapsDayRouteUri(entry.chronologicalGpsSales)
-                if (uri != null) {
-                    openExternalMapsUri(context, uri)
-                }
-            },
             onDeleteSale = { sale -> viewModel.deleteSale(sale.id) },
             onDismiss = { selectedHistoryDateKey = null }
         )
@@ -394,10 +338,10 @@ fun PosJosueScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 3 Segmented Mode Tabs: "Vender" | "Ruta" | "Monitor"
+            // 3 Segmented Mode Tabs: "Vender" | "Historial" | "Monitor"
             PosModeSegmentedBar(
                 selectedTab = selectedTab,
-                routeStopsCount = uiState.optimizedRoute.orderedStops.size,
+                historyDaysCount = uiState.dailyHistory.size,
                 monitorSoldCount = uiState.monitorTotalSoldPiecesToday,
                 onSelectTab = { selectedTab = it }
             )
@@ -543,28 +487,8 @@ fun PosJosueScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                1 -> PosRouteOptimizationTabContent(
+                1 -> PosSalesHistoryTabContent(
                     uiState = uiState,
-                    onLaunchFullMapsRoute = {
-                        val uri = PosRouteOptimizer.buildGoogleMapsRouteUri(
-                            orderedStops = uiState.optimizedRoute.orderedStops,
-                            currentLocation = uiState.currentLocation
-                        )
-                        if (uri != null) {
-                            openExternalMapsUri(context, uri)
-                        }
-                    },
-                    onLaunchSingleStopMaps = { stop ->
-                        val uri = Uri.parse(
-                            String.format(
-                                Locale.US,
-                                "https://www.google.com/maps/dir/?api=1&destination=%.6f,%.6f&travelmode=driving",
-                                stop.latitude,
-                                stop.longitude
-                            )
-                        )
-                        openExternalMapsUri(context, uri)
-                    },
                     onSelectHistoryDay = { entry ->
                         selectedHistoryDateKey = entry.dateKey
                     },
@@ -584,21 +508,10 @@ fun PosJosueScreen(
     }
 }
 
-private fun openExternalMapsUri(context: android.content.Context, uri: Uri) {
-    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    runCatching {
-        context.startActivity(intent)
-    }.onFailure {
-        Toast.makeText(context, "No se encontró una app de mapas instalada.", Toast.LENGTH_SHORT).show()
-    }
-}
-
 @Composable
 private fun PosModeSegmentedBar(
     selectedTab: Int,
-    routeStopsCount: Int,
+    historyDaysCount: Int,
     monitorSoldCount: Long,
     onSelectTab: (Int) -> Unit
 ) {
@@ -622,16 +535,16 @@ private fun PosModeSegmentedBar(
                 modifier = Modifier.weight(1f)
             )
             PosSegmentTabButton(
-                label = if (routeStopsCount > 0) "Ruta ($routeStopsCount)" else "Ruta",
-                icon = Icons.Rounded.Route,
+                label = if (historyDaysCount > 0) "Historial ($historyDaysCount)" else "Historial",
+                icon = Icons.Rounded.History,
                 selected = selectedTab == 1,
                 onClick = { onSelectTab(1) },
-                testTagName = "pos_tab_route",
+                testTagName = "pos_tab_history",
                 modifier = Modifier.weight(1f)
             )
             PosSegmentTabButton(
                 label = if (monitorSoldCount > 0L) "Monitor ($monitorSoldCount)" else "Monitor",
-                icon = Icons.Rounded.Insights,
+                icon = Icons.Rounded.GridView,
                 selected = selectedTab == 2,
                 onClick = { onSelectTab(2) },
                 testTagName = "pos_tab_monitor",
@@ -778,7 +691,7 @@ private fun PosQuickSellTabContent(
                 onReopenDay = if (uiState.isDayClosedToday) onReopenDay else null,
                 isTogglingLunch = uiState.isTogglingLunch,
                 onToggleLunch = if (uiState.isLunchActiveToday) onToggleLunch else null,
-                primaryActionLabel = "Ver ruta y ventas de hoy",
+                primaryActionLabel = "Ver historial y ventas de hoy",
                 onPrimaryAction = onOpenRouteTab,
                 secondaryActionLabel = if (uiState.isDayClosedToday) null else "Agregar más piezas",
                 onSecondaryAction = if (uiState.isDayClosedToday) null else onOpenInventoryAdjust,
@@ -1995,128 +1908,89 @@ fun PosQuickNumberPad(
 }
 
 @Composable
-private fun PosRouteOptimizationTabContent(
+private fun PosSalesHistoryTabContent(
     uiState: PosJosueUiState,
-    onLaunchFullMapsRoute: () -> Unit,
-    onLaunchSingleStopMaps: (RouteHotspot) -> Unit,
     onSelectHistoryDay: (DailyRouteHistoryEntry) -> Unit,
     onDeleteSale: (PosRouteSale) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val route = uiState.optimizedRoute
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale("es", "MX")) }
-    val optimalPins = remember(route.orderedStops) { route.orderedStops.toStreetMapPins() }
+    val isDark = isDarkThemeActive
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .testTag("pos_route_optimization_list"),
+            .testTag("pos_sales_history_list"),
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Real Street Map + Optimal Route Hero
-        item(key = "route_hero_card") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+        // 1. 7-day automatic consolidation retention notice
+        item(key = "history_retention_banner") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (isDark) Color(0xFF1E1B4B).copy(alpha = 0.65f) else Color(0xFFEEF2FF),
+                border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = 0.32f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "RUTA ÓPTIMA INTELIGENTE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = if (route.orderedStops.isNotEmpty()) {
-                                "${route.orderedStops.size} zonas clave • ${PosRouteOptimizer.formatDistance(route.totalRouteDistanceMeters)}"
-                            } else {
-                                "Mapa en vivo de tus ventas"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        if (route.totalGeotaggedSales > 0) {
-                            Text(
-                                text = "Basada en ${route.totalGeotaggedSales} ventas (${route.totalGeotaggedGorditas} gorditas)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Inventory2,
+                        contentDescription = null,
+                        tint = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4338CA),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Las ventas individuales se guardan 7 días y después se consolidan automáticamente en 1 registro con el total vendido del día.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDark) Color(0xFFE0E7FF) else Color(0xFF312E81)
+                    )
+                }
+            }
+        }
 
-                    if (optimalPins.isNotEmpty() || uiState.currentLocation != null) {
-                        StreetRouteMapView(
-                            stops = optimalPins,
-                            currentLocation = uiState.currentLocation,
-                            routeColor = Color(0xFF2563EB),
-                            titleBadge = if (optimalPins.isNotEmpty()) {
-                                "Ruta óptima • ${optimalPins.size} paradas"
-                            } else {
-                                "Tu ubicación actual"
-                            },
-                            allowExpand = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
+        // 2. Saved Days History (Today + Past Days + Consolidated Days)
+        if (uiState.dailyHistory.isEmpty() && uiState.todaySales.isEmpty()) {
+            item(key = "history_empty_state") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp)
                         )
-                    }
-
-                    if (route.orderedStops.isNotEmpty()) {
-                        Button(
-                            onClick = onLaunchFullMapsRoute,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF2563EB),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("open_optimal_route_maps_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Directions,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Abrir ruta óptima en Google Maps",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Registra tus ventas en la pestaña Vender: guardaremos automáticamente cada ubicación para trazar la mejor ruta por donde vendes más gorditas.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
+                        Text(
+                            text = "Sin ventas registradas aún",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Las ventas que registres en la pestaña Vender aparecerán aquí organizadas por día.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }
         }
 
-        // 2. Saved Days History (Today + Past Days with tap-to-view day route on real street map)
         if (uiState.dailyHistory.isNotEmpty()) {
             item(key = "history_days_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2128,7 +2002,7 @@ private fun PosRouteOptimizationTabContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Toca un día para ver en el mapa la ruta exacta que seguiste para lograr esa venta",
+                        text = "Toca un día para ver el desglose completo de piezas y ventas",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2146,100 +2020,7 @@ private fun PosRouteOptimizationTabContent(
             }
         }
 
-        // 3. Ordered Recommended Stops
-        if (route.orderedStops.isNotEmpty()) {
-            item(key = "stops_header") {
-                Text(
-                    text = "PARADAS SUGERIDAS (ORDEN ÓPTIMO)",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            items(
-                items = route.orderedStops,
-                key = { it.id }
-            ) { stop ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (stop.rank == 1) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "${stop.rank}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "${stop.zoneLabel} • ${stop.totalGorditasSold} gorditas",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = "${stop.salesCount} ${if (stop.salesCount == 1) "venta" else "ventas"} • $${formatAmount(stop.totalRevenue)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(stop.peakHourWindow)
-                                        stop.distanceFromCurrentMeters?.let { dist ->
-                                            append(" • a ${PosRouteOptimizer.formatDistance(dist)}")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        IconButton(onClick = { onLaunchSingleStopMaps(stop) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Navigation,
-                                contentDescription = "Ir a ${stop.zoneLabel}",
-                                tint = Color(0xFF2563EB)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Today's Individual Sales Quick Log
+        // 3. Today's Individual Sales Quick Log
         if (uiState.todaySales.isNotEmpty()) {
             item(key = "today_sales_header") {
                 Text(
@@ -2257,7 +2038,7 @@ private fun PosRouteOptimizationTabContent(
             ) { sale ->
                 val isLunch = sale.lunchEntry
                 val isDayClosedRow = sale.dayClosedEntry
-                val amberTint = if (isDarkThemeActive) Color(0xFFFCD34D) else Color(0xFFB45309)
+                val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -2338,7 +2119,6 @@ private fun PosRouteOptimizationTabContent(
                                                 if (sale.manualDiscount > 0.005) {
                                                     append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
                                                 }
-                                                if (sale.hasGpsFix) append(" • GPS guardado")
                                             }
                                         }
                                     },

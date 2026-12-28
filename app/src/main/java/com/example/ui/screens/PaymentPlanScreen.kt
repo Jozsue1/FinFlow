@@ -104,6 +104,8 @@ import com.example.ui.components.CenteredSelectionPopupDialog
 import com.example.ui.components.DailyReserveScope
 import com.example.ui.components.FinancialCalculatorModal
 import com.example.ui.components.MonthlyContributionsLineChart
+import com.example.ui.components.PaymentCalendarHeroStrip
+import com.example.ui.components.PaymentNonWorkingCalendarDialog
 import com.example.ui.components.PaymentPlanPreferences
 import com.example.ui.components.PaymentWithReceiptCard
 import com.example.ui.components.PayrollPlanEmployeeActionDialog
@@ -351,7 +353,8 @@ private fun formatPlanDueLabel(
 
 private fun computeCardPendingContributionAmount(
     planUi: PaymentPlanUiModel,
-    useFullRemaining: Boolean = false
+    useFullRemaining: Boolean = false,
+    nonWorkingDateKeys: Set<String> = emptySet()
 ): Double {
     if (planUi.remainingAmount <= 0.009) return 0.0
     if (useFullRemaining) return planUi.remainingAmount
@@ -368,7 +371,8 @@ private fun computeCardPendingContributionAmount(
     ).coerceAtMost(planDueDay)
     val totalCycleDays = PaymentPlan.countBusinessDaysMonToSat(
         fromMillis = planStartDay,
-        toMillis = planDueDay
+        toMillis = planDueDay,
+        nonWorkingDateKeys = nonWorkingDateKeys
     ).coerceAtLeast(1)
     val baseDailyRounded10 = PaymentPlan.roundToNearestTen(plan.totalAmount / totalCycleDays.toDouble())
     val positiveContribsCount = planUi.contributions.count { it.amount > 0.0 }
@@ -395,6 +399,8 @@ fun PaymentPlanScreen(
     onDeliverEnCajaPayments: (PaymentPlanUiModel) -> Unit = {},
     onBatchApplyContributions: ((List<Pair<PaymentPlanUiModel, Double>>) -> Unit)? = null,
     onMarkPlanAsPaid: (PaymentPlanUiModel) -> Unit = {},
+    onToggleNonWorkingDateKey: (String) -> Unit = {},
+    onClearNonWorkingDateKeys: (Set<String>) -> Unit = {},
     onMultiSelectionActiveChange: (Boolean) -> Unit = {},
     nestedScrollConnection: NestedScrollConnection? = null,
     modifier: Modifier = Modifier
@@ -549,6 +555,7 @@ fun PaymentPlanScreen(
     var showMonthlyChart by rememberSaveable { mutableStateOf(false) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var showFinancialCalculator by rememberSaveable { mutableStateOf(false) }
+    var showNonWorkingCalendarDialog by rememberSaveable { mutableStateOf(false) }
 
     if (showFinancialCalculator) {
         FinancialCalculatorModal(
@@ -867,31 +874,60 @@ fun PaymentPlanScreen(
             it.plan.id in selectedPlanIds && it.remainingAmount > 0.009 && !it.isMarkedAsPaid
         }
     }
-    val suggestedOptionTotalSum = remember(selectedActivePlans) {
+    val suggestedOptionTotalSum = remember(selectedActivePlans, data.nonWorkingDateKeys) {
         selectedActivePlans.sumOf { planUi ->
-            computeCardPendingContributionAmount(planUi = planUi, useFullRemaining = false)
+            computeCardPendingContributionAmount(
+                planUi = planUi,
+                useFullRemaining = false,
+                nonWorkingDateKeys = data.nonWorkingDateKeys
+            )
         }
     }
-    val fullAccountOptionTotalSum = remember(selectedActivePlans) {
+    val fullAccountOptionTotalSum = remember(selectedActivePlans, data.nonWorkingDateKeys) {
         selectedActivePlans.sumOf { planUi ->
-            computeCardPendingContributionAmount(planUi = planUi, useFullRemaining = true)
+            computeCardPendingContributionAmount(
+                planUi = planUi,
+                useFullRemaining = true,
+                nonWorkingDateKeys = data.nonWorkingDateKeys
+            )
         }
     }
     val selectedPlansWithAmounts = remember(
         selectedActivePlans,
         sumFullRemainingMode,
-        fullRemainingCardIds
+        fullRemainingCardIds,
+        data.nonWorkingDateKeys
     ) {
         selectedActivePlans
             .map { planUi ->
                 val useFull = sumFullRemainingMode || planUi.plan.id in fullRemainingCardIds
                 val amount = computeCardPendingContributionAmount(
                     planUi = planUi,
-                    useFullRemaining = useFull
+                    useFullRemaining = useFull,
+                    nonWorkingDateKeys = data.nonWorkingDateKeys
                 )
                 planUi to amount
             }
             .filter { it.second > 0.009 }
+    }
+
+    val activePlanDueDateKeys = remember(data.paymentPlans) {
+        data.paymentPlans
+            .asSequence()
+            .filter { !it.isMarkedAsPaid && !it.isCompleted && it.plan.dueDateMillis > 0L }
+            .map { PaymentPlan.dateKeyForMillis(it.plan.dueDateMillis) }
+            .toSet()
+    }
+
+    if (showNonWorkingCalendarDialog) {
+        PaymentNonWorkingCalendarDialog(
+            nonWorkingDateKeys = data.nonWorkingDateKeys,
+            todaySuggestedTotal = scopedTodaySuggestedTotal,
+            dueDateKeys = activePlanDueDateKeys,
+            onToggleDateKey = onToggleNonWorkingDateKey,
+            onClearDateKeys = onClearNonWorkingDateKeys,
+            onDismiss = { showNonWorkingCalendarDialog = false }
+        )
     }
 
     val isMultiSelectBarVisible = selectedPlansWithAmounts.isNotEmpty()
@@ -973,6 +1009,8 @@ fun PaymentPlanScreen(
                                 payTodayTotal = payTodayTotal,
                                 paymentsDueToday = paymentsDueToday,
                                 activePlansCount = activeUnpaidTotalCount,
+                                nonWorkingDateKeys = data.nonWorkingDateKeys,
+                                onOpenNonWorkingCalendar = { showNonWorkingCalendarDialog = true },
                                 onSelectPlan = onSelectPlan
                             )
 
@@ -1152,6 +1190,35 @@ fun PaymentPlanScreen(
                                 )
                             }
 
+                            val todayKeyToolbar = remember(todayStartMillis) {
+                                PaymentPlan.dateKeyForMillis(todayStartMillis)
+                            }
+                            val hasUpcomingNonWorkingDays = remember(data.nonWorkingDateKeys, todayKeyToolbar) {
+                                data.nonWorkingDateKeys.any { it >= todayKeyToolbar }
+                            }
+                            FilledTonalIconButton(
+                                onClick = { showNonWorkingCalendarDialog = true },
+                                modifier = Modifier.testTag("open_non_working_calendar_button"),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = if (hasUpcomingNonWorkingDays) {
+                                        Color(0xFFF59E0B).copy(alpha = if (isDarkThemeActive) 0.28f else 0.22f)
+                                    } else {
+                                        if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                                    },
+                                    contentColor = if (hasUpcomingNonWorkingDays) {
+                                        if (isDarkThemeActive) Color(0xFFFBBF24) else Color(0xFF92400E)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = "Calendario de días inhábiles",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
                             FilledTonalIconButton(
                                 onClick = { showFinancialCalculator = true },
                                 modifier = Modifier.testTag("open_financial_calculator_button"),
@@ -1207,11 +1274,19 @@ fun PaymentPlanScreen(
                             val isCardSelected = planUi.plan.id in selectedPlanIds
                             val isSelectionMode = selectedPlanIds.isNotEmpty()
                             val useFullTotalForCard = isCardUsingFullAccountTotal(planUi.plan.id)
-                            val cardSuggestedAmount = remember(planUi) {
-                                computeCardPendingContributionAmount(planUi, useFullRemaining = false)
+                            val cardSuggestedAmount = remember(planUi, data.nonWorkingDateKeys) {
+                                computeCardPendingContributionAmount(
+                                    planUi = planUi,
+                                    useFullRemaining = false,
+                                    nonWorkingDateKeys = data.nonWorkingDateKeys
+                                )
                             }
-                            val cardFullTotalAmount = remember(planUi) {
-                                computeCardPendingContributionAmount(planUi, useFullRemaining = true)
+                            val cardFullTotalAmount = remember(planUi, data.nonWorkingDateKeys) {
+                                computeCardPendingContributionAmount(
+                                    planUi = planUi,
+                                    useFullRemaining = true,
+                                    nonWorkingDateKeys = data.nonWorkingDateKeys
+                                )
                             }
                             val cardBatchContribution = if (useFullTotalForCard) cardFullTotalAmount else cardSuggestedAmount
                             PaymentPlanAccountCard(
@@ -1265,11 +1340,19 @@ fun PaymentPlanScreen(
                         val isCardSelected = planUi.plan.id in selectedPlanIds
                         val isSelectionMode = selectedPlanIds.isNotEmpty()
                         val useFullTotalForCard = isCardUsingFullAccountTotal(planUi.plan.id)
-                        val cardSuggestedAmount = remember(planUi) {
-                            computeCardPendingContributionAmount(planUi, useFullRemaining = false)
+                        val cardSuggestedAmount = remember(planUi, data.nonWorkingDateKeys) {
+                            computeCardPendingContributionAmount(
+                                planUi = planUi,
+                                useFullRemaining = false,
+                                nonWorkingDateKeys = data.nonWorkingDateKeys
+                            )
                         }
-                        val cardFullTotalAmount = remember(planUi) {
-                            computeCardPendingContributionAmount(planUi, useFullRemaining = true)
+                        val cardFullTotalAmount = remember(planUi, data.nonWorkingDateKeys) {
+                            computeCardPendingContributionAmount(
+                                planUi = planUi,
+                                useFullRemaining = true,
+                                nonWorkingDateKeys = data.nonWorkingDateKeys
+                            )
                         }
                         val cardBatchContribution = if (useFullTotalForCard) cardFullTotalAmount else cardSuggestedAmount
                         PaymentPlanAccountCard(
@@ -1594,11 +1677,19 @@ fun PaymentPlanScreen(
                                             val isCardSelected = planUi.plan.id in selectedPlanIds
                                             val isSelectionMode = selectedPlanIds.isNotEmpty()
                                             val useFullTotalForCard = isCardUsingFullAccountTotal(planUi.plan.id)
-                                            val cardSuggestedAmount = remember(planUi) {
-                                                computeCardPendingContributionAmount(planUi, useFullRemaining = false)
+                                            val cardSuggestedAmount = remember(planUi, data.nonWorkingDateKeys) {
+                                                computeCardPendingContributionAmount(
+                                                    planUi = planUi,
+                                                    useFullRemaining = false,
+                                                    nonWorkingDateKeys = data.nonWorkingDateKeys
+                                                )
                                             }
-                                            val cardFullTotalAmount = remember(planUi) {
-                                                computeCardPendingContributionAmount(planUi, useFullRemaining = true)
+                                            val cardFullTotalAmount = remember(planUi, data.nonWorkingDateKeys) {
+                                                computeCardPendingContributionAmount(
+                                                    planUi = planUi,
+                                                    useFullRemaining = true,
+                                                    nonWorkingDateKeys = data.nonWorkingDateKeys
+                                                )
                                             }
                                             val cardBatchContribution = if (useFullTotalForCard) cardFullTotalAmount else cardSuggestedAmount
                                             PaymentPlanAccountCard(
@@ -2303,6 +2394,8 @@ private fun DailyPaymentPlanSummaryCard(
     payTodayTotal: Double,
     paymentsDueToday: List<DueTodayPaymentEntry>,
     activePlansCount: Int = 0,
+    nonWorkingDateKeys: Set<String> = emptySet(),
+    onOpenNonWorkingCalendar: () -> Unit = {},
     onSelectPlan: (PaymentPlanUiModel) -> Unit
 ) {
     val themePreset = LocalFinFlowThemePreset.current
@@ -2395,11 +2488,18 @@ private fun DailyPaymentPlanSummaryCard(
                         modifier = Modifier.testTag("today_suggested_total_text")
                     )
 
+                    val todayCalendarKey = remember {
+                        PaymentPlan.dateKeyForMillis(PaymentPlan.startOfDayMillis(System.currentTimeMillis()))
+                    }
+                    val isTodayMarkedOff = todayCalendarKey in nonWorkingDateKeys
                     Text(
-                        text = if (todaySuggestedTotal <= 0.009) {
-                            "¡Meta diaria al corriente!"
-                        } else {
-                            "Pendiente por apartar hoy"
+                        text = when {
+                            isTodayMarkedOff && todaySuggestedTotal <= 0.009 ->
+                                "Hoy es día inhábil • Sin ingresos programados"
+                            todaySuggestedTotal <= 0.009 ->
+                                "¡Meta diaria al corriente!"
+                            else ->
+                                "Pendiente por apartar hoy"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.78f)
@@ -2419,6 +2519,12 @@ private fun DailyPaymentPlanSummaryCard(
                     strokeWidth = 7.dp
                 )
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            PaymentCalendarHeroStrip(
+                nonWorkingDateKeys = nonWorkingDateKeys,
+                onOpenCalendar = onOpenNonWorkingCalendar
+            )
 
             AnimatedVisibility(
                 visible = showAlreadyContributedToday,
@@ -4297,11 +4403,13 @@ fun TrafficLightWeekRow(
         ) {
             indicators.forEach { dayIndicator ->
                 val isGreen = dayIndicator.status == TrafficLightStatus.GREEN
+                val isNonWorking = dayIndicator.status == TrafficLightStatus.NON_WORKING
                 val isInactiveDay = (planStartDayMillis > 0L && dayIndicator.dateMillis < planStartDayMillis) ||
                     dayIndicator.dateMillis > todayStartDayMillis
 
                 val dotColor = when {
                     isGreen -> TrafficGreen
+                    isNonWorking -> Color(0xFFF59E0B).copy(alpha = 0.22f)
                     dayIndicator.isToday && !isInactiveDay -> TrafficAmber
                     isInactiveDay -> TrafficInactiveDot
                     else -> TrafficRed
@@ -4317,14 +4425,38 @@ fun TrafficLightWeekRow(
                         text = initial,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (isDarkThemeActive) Color(0xFF94A3B8) else Color(0xFF64748B)
+                        color = if (isNonWorking) {
+                            Color(0xFFD97706)
+                        } else if (isDarkThemeActive) {
+                            Color(0xFF94A3B8)
+                        } else {
+                            Color(0xFF64748B)
+                        }
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
+                    if (isNonWorking) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                                .border(1.25.dp, Color(0xFFF59E0B), CircleShape)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(6.dp)
+                                    .height(1.5.dp)
+                                    .background(Color(0xFFD97706))
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                    }
                 }
             }
         }
@@ -4361,6 +4493,7 @@ fun PaymentPlanDetailScreen(
     onAttachOrReplaceReceipt: () -> Unit = {},
     onShareReceipt: (PaymentPlanReceipt) -> Unit = {},
     showTrafficLightChart: Boolean = true,
+    nonWorkingDateKeys: Set<String> = emptySet(),
     employees: List<EmployeeRecord> = emptyList(),
     payrollRecords: List<PayrollRecord> = emptyList(),
     onSavePayrollRecord: (PayrollRecord, Boolean) -> Unit = { _, _ -> },
@@ -4626,6 +4759,7 @@ fun PaymentPlanDetailScreen(
         if (showEditPlanDetailsDialog) {
             EditPaymentPlanDialog(
                 plan = plan,
+                nonWorkingDateKeys = nonWorkingDateKeys,
                 onDismiss = { showEditPlanDetailsDialog = false },
                 onSave = { newStartMillis, newDueMillis, newTotalAmount, newMinContributionAmount, newFlexFreq, newWeekStartDay ->
                     onUpdatePlanDetails(
@@ -7030,6 +7164,7 @@ private fun RecurringGlobalPlanCardScreen(
 @Composable
 private fun EditPaymentPlanDialog(
     plan: PaymentPlan,
+    nonWorkingDateKeys: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onSave: (
         newStartDateMillis: Long,
@@ -7183,7 +7318,8 @@ private fun EditPaymentPlanDialog(
     val validDates = isFlexMinPlan || PaymentPlan.startOfDayMillis(dueDateMillis) >= PaymentPlan.startOfDayMillis(startDateMillis)
     val previewBusinessDays = PaymentPlan.countBusinessDaysMonToSat(
         fromMillis = startDateMillis,
-        toMillis = dueDateMillis
+        toMillis = dueDateMillis,
+        nonWorkingDateKeys = nonWorkingDateKeys
     )
     val previewRemaining = (parsedAmount - plan.paidAmount).coerceAtLeast(0.0)
     val previewRecommendedDaily = if (previewRemaining > 0.0) {
@@ -8159,6 +8295,7 @@ private fun EditContributionDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreatePaymentPlanSheet(
+    nonWorkingDateKeys: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onCreatePlan: (
         name: String,
@@ -8275,7 +8412,8 @@ fun CreatePaymentPlanSheet(
 
     val firstInstallmentBusinessDays = PaymentPlan.countBusinessDaysMonToSat(
         fromMillis = startDateMillis,
-        toMillis = dueDateMillis
+        toMillis = dueDateMillis,
+        nonWorkingDateKeys = nonWorkingDateKeys
     )
     val firstInstallmentSuggestedDaily = if (parsedAmount > 0.0) {
         val candidate = PaymentPlan.roundToNearestTen(parsedAmount / firstInstallmentBusinessDays.toDouble())

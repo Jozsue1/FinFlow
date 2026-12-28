@@ -916,6 +916,7 @@ fun AuthenticatedLedgerShell(
 
     if (showCreatePaymentPlanSheet) {
         CreatePaymentPlanSheet(
+            nonWorkingDateKeys = activeData.nonWorkingDateKeys,
             onDismiss = { showCreatePaymentPlanSheet = false },
             onCreatePlan = { name, startDateMillis, dueDateMillis, isRecurring, frequency, totalInstallments, paymentAmount, minimumContributionAmount, flexibleFrequency, flexibleWeekStartDayOfWeek ->
                 viewModel.createPaymentPlan(
@@ -1095,6 +1096,7 @@ fun AuthenticatedLedgerShell(
             onDismiss = { selectedTransactionForEdit = null },
             onSave = { updatedTx ->
                 viewModel.updateTransaction(updatedTx)
+                posJosueViewModel.notifyAdminEditedPosIncome(updatedTx)
                 selectedTransactionForEdit = null
             },
             onDelete = { toDeleteTx ->
@@ -2363,6 +2365,12 @@ fun AuthenticatedLedgerShell(
                                                 closeDetailAfterPaidSave = false
                                                 pendingPaidPlanForReceipt = planUi
                                             },
+                                            onToggleNonWorkingDateKey = { dateKey ->
+                                                viewModel.togglePaymentNonWorkingDay(dateKey)
+                                            },
+                                            onClearNonWorkingDateKeys = { keys ->
+                                                viewModel.clearPaymentNonWorkingDays(keys)
+                                            },
                                             onMultiSelectionActiveChange = { isActive ->
                                                 isPaymentPlanMultiSelectActive = isActive
                                             }
@@ -2380,6 +2388,7 @@ fun AuthenticatedLedgerShell(
                                                 PaymentPlanDetailScreen(
                                                     planUi = activePlanDetail,
                                                     availableAccounts = currentDashboardData.cashAccountsSummary.accounts,
+                                                    nonWorkingDateKeys = currentDashboardData.nonWorkingDateKeys,
                                                     onBack = { selectedPaymentPlanId = null },
                                                     onApplyRecommendedContribution = { status, accountId, accountName ->
                                                         viewModel.applySuggestedContribution(

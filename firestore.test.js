@@ -1520,11 +1520,121 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
   );
   await assertSucceeds(posLunchRef.delete());
 
+  // Admin can create a 7-day consolidated dailySummaryEntry; employee is rejected
+  const consolidatedSummary = {
+    userId: ALICE_UID,
+    posKey: "COLONIA",
+    posName: "Colonia",
+    dateKey: "2026-12-10",
+    quantity: 74,
+    unitPrice: 20.0,
+    totalAmount: 1478.0,
+    manualDiscount: 2.0,
+    latitude: 0.0,
+    longitude: 0.0,
+    accuracyMeters: 0.0,
+    hasGpsFix: false,
+    soldAtMillis: Date.now() - 86400000 * 16,
+    recordedByUid: ALICE_UID,
+    recordedByEmail: "admin@finflow.mx",
+    recordedByName: "Resumen consolidado",
+    dailySummaryEntry: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(
+    adminDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("summary_colonia_2026-12-10")
+      .set(consolidatedSummary)
+  );
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("summary_emp_forbidden")
+      .set({
+        ...consolidatedSummary,
+        recordedByUid: empUid,
+        recordedByEmail: empEmail,
+      })
+  );
+  await assertSucceeds(
+    adminDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("summary_colonia_2026-12-10")
+      .delete()
+  );
+
+  // Employee records a sale today before Admin confirms/locks
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_before_lock")
+      .set(validEmpSale)
+  );
+
+  // Admin marks today's POS income as confirmedLocked + publishes Admin-edited values
+  await assertSucceeds(
+    adminDb.collection("pos_employee_access").doc(empEmail).update({
+      assignedDailyPieces: 70,
+      confirmedLocked: true,
+      adminOverrideActive: true,
+      adminOverrideSoldPieces: 62,
+      adminOverrideLunchPieces: 2,
+      adminOverrideLeftoverPieces: 6,
+      adminOverrideRevenue: 1240.0,
+      adminOverrideAtMillis: Date.now() - 100,
+      updatedAt: new Date(Date.now() - 101),
+    })
+  );
+
+  // Once confirmedLocked is true for today, employee CANNOT create new sales or delete today's sales
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_while_locked")
+      .set(validEmpSale)
+  );
+  await assertFails(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_before_lock")
+      .delete()
+  );
+
+  // Admin unlocks confirmedLocked -> employee can modify today again
+  await assertSucceeds(
+    adminDb.collection("pos_employee_access").doc(empEmail).update({
+      confirmedLocked: false,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertSucceeds(
+    empDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("emp_sale_before_lock")
+      .delete()
+  );
+
   // Admin updates employee access to inactive -> employee can no longer create sales
   await assertSucceeds(
     adminDb.collection("pos_employee_access").doc(empEmail).update({
       isActive: false,
-      updatedAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 99),
     })
   );
   await assertFails(
@@ -1539,6 +1649,94 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
   // Admin cleans up access record
   await assertSucceeds(adminDb.collection("pos_employee_access").doc(empEmail).delete());
 });
+
+test("PaymentNonWorkingDay rules enforce yyyy-MM-dd doc ID, schema, and owner isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const dateKey = "2026-12-31";
+  const validPayload = {
+    userId: ALICE_UID,
+    dateKey,
+    dateMillis: 1798718400000,
+    note: "Fin de año",
+    createdAt: new Date(Date.now() - 1000),
+    updatedAt: new Date(Date.now() - 1000),
+  };
+
+  const aliceCol = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("payment_non_working_days");
+
+  // Owner can create, read, list, update, and delete valid non-working days
+  await assertSucceeds(aliceCol.doc(dateKey).set(validPayload));
+  await assertSucceeds(aliceCol.doc(dateKey).get());
+  await assertSucceeds(aliceCol.get());
+  await assertSucceeds(
+    aliceCol.doc(dateKey).update({
+      note: "Descanso programado",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Invalid dateKey format or mismatched dateKey rejected
+  await assertFails(
+    aliceCol.doc("not-a-date").set({
+      ...validPayload,
+      dateKey: "not-a-date",
+    })
+  );
+  await assertFails(
+    aliceCol.doc("2026-12-30").set({
+      ...validPayload,
+      dateKey: "2026-12-31",
+    })
+  );
+
+  // Unauthenticated and cross-user access denied
+  await assertFails(
+    unauthDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payment_non_working_days")
+      .doc(dateKey)
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payment_non_working_days")
+      .doc(dateKey)
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payment_non_working_days")
+      .doc("2026-12-29")
+      .set({
+        ...validPayload,
+        userId: BOB_UID,
+        dateKey: "2026-12-29",
+      })
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payment_non_working_days")
+      .doc(dateKey)
+      .delete()
+  );
+
+  // Owner can delete
+  await assertSucceeds(aliceCol.doc(dateKey).delete());
+});
+
 
 
 

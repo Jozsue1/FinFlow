@@ -774,7 +774,7 @@
     },
     "PosRouteSale": {
       "title": "PosRouteSale",
-      "description": "Fast Point of Sale transaction for Josué (with GPS coordinates) or registered employee points of sale (without GPS) synced in real time to the Admin Monitor dashboard.",
+      "description": "Fast Point of Sale transaction for Josué or registered employee points of sale synced in real time to the Admin Monitor dashboard. Individual entries older than 7 days are automatically consolidated into one dailySummaryEntry record.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -794,6 +794,7 @@
         "recordedByName": { "type": "string" },
         "lunchEntry": { "type": "boolean" },
         "dayClosedEntry": { "type": "boolean" },
+        "dailySummaryEntry": { "type": "boolean" },
         "manualDiscount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -806,7 +807,7 @@
     },
     "PosEmployeeAccess": {
       "title": "PosEmployeeAccess",
-      "description": "Admin-managed access record mapping a registered employee's lowercase Google email to their assigned Point of Sale, unit price, and daily production quota without exposing Admin private collections.",
+      "description": "Admin-managed access record mapping a registered employee's lowercase Google email to their assigned Point of Sale, unit price, daily production quota, Admin-edited values, and confirmation lock state without exposing Admin private collections.",
       "type": "object",
       "properties": {
         "ownerUserId": { "type": "string" },
@@ -824,6 +825,13 @@
         "pendingPayrollCount": { "type": "integer" },
         "pendingPayrollLabel": { "type": "string" },
         "lunchPieces": { "type": "integer" },
+        "confirmedLocked": { "type": "boolean" },
+        "adminOverrideActive": { "type": "boolean" },
+        "adminOverrideSoldPieces": { "type": "integer" },
+        "adminOverrideLunchPieces": { "type": "integer" },
+        "adminOverrideLeftoverPieces": { "type": "integer" },
+        "adminOverrideRevenue": { "type": "number" },
+        "adminOverrideAtMillis": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -832,6 +840,20 @@
         "posKey", "posName", "unitPrice", "assignedDailyPieces",
         "assignedDateKey", "isActive", "createdAt", "updatedAt"
       ]
+    },
+    "PaymentNonWorkingDay": {
+      "title": "PaymentNonWorkingDay",
+      "description": "User-configured non-working day (día inhábil sin ingresos) excluded when computing daily savings targets for Payment Plans.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the authenticated owner." },
+        "dateKey": { "type": "string", "description": "Local calendar date key in yyyy-MM-dd format (matches document ID)." },
+        "dateMillis": { "type": "integer", "description": "Local noon epoch milliseconds for the non-working date." },
+        "note": { "type": "string", "description": "Optional short note or label for this non-working day." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "dateMillis", "note", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -932,6 +954,10 @@
     "/pos_employee_access/{emailId}": {
       "schema": { "$ref": "#/entities/PosEmployeeAccess" },
       "description": "Employee email-to-POS access directory managed by the Admin and readable individually by the matching signed-in employee."
+    },
+    "/users/{userId}/payment_non_working_days/{dateKey}": {
+      "schema": { "$ref": "#/entities/PaymentNonWorkingDay" },
+      "description": "User-scoped calendar dates marked as non-working (sin ingresos) excluded from Payment Plan daily target calculations."
     }
   }
 }

@@ -1,11 +1,15 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,22 +30,19 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.EventAvailable
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalOffer
-import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Restaurant
-import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,11 +61,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -72,7 +80,6 @@ import com.example.data.model.DailyRouteHistoryEntry
 import com.example.data.model.MonitorPosStatusUiModel
 import com.example.data.model.PosRouteSale
 import com.example.data.model.SundayConsignmentCalculator
-import com.example.location.PosRouteOptimizer
 import com.example.ui.theme.LocalFinFlowThemePreset
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
@@ -86,7 +93,12 @@ fun DailyRouteHistoryCard(
     onSelectDay: (DailyRouteHistoryEntry) -> Unit
 ) {
     val isDark = isDarkThemeActive
-    val accent = if (entry.isToday) Color(0xFF059669) else MaterialTheme.colorScheme.primary
+    val accent = when {
+        entry.isToday -> Color(0xFF059669)
+        entry.isConsolidatedSummary -> Color(0xFF6366F1)
+        else -> MaterialTheme.colorScheme.primary
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -115,7 +127,7 @@ fun DailyRouteHistoryCard(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (entry.chronologicalGpsSales.isNotEmpty()) Icons.Rounded.Route else Icons.Rounded.CalendarToday,
+                        imageVector = if (entry.isConsolidatedSummary) Icons.Rounded.Inventory2 else Icons.Rounded.CalendarToday,
                         contentDescription = null,
                         tint = accent,
                         modifier = Modifier.size(22.dp)
@@ -138,17 +150,17 @@ fun DailyRouteHistoryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (entry.chronologicalGpsSales.isNotEmpty()) {
+                    if (entry.isConsolidatedSummary) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF2563EB).copy(alpha = 0.14f)
+                            color = Color(0xFF6366F1).copy(alpha = 0.14f)
                         ) {
                             Text(
-                                text = "${entry.chronologicalGpsSales.size} pts GPS",
+                                text = "Consolidado",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8),
+                                color = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4338CA),
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -156,7 +168,12 @@ fun DailyRouteHistoryCard(
                 }
                 Text(
                     text = buildString {
-                        append("${entry.totalPieces} gorditas • ${entry.salesCount} ${if (entry.salesCount == 1) "venta" else "ventas"}")
+                        append("${entry.totalPieces} gorditas")
+                        if (entry.isConsolidatedSummary) {
+                            append(" • Resumen del día")
+                        } else {
+                            append(" • ${entry.salesCount} ${if (entry.salesCount == 1) "venta" else "ventas"}")
+                        }
                         if (entry.lunchPieces > 0L) {
                             append(" • Alm: ${entry.lunchPieces}")
                         }
@@ -166,16 +183,13 @@ fun DailyRouteHistoryCard(
                         if (entry.totalManualDiscount > 0.005) {
                             append(" • Desc: -$${formatAmount(entry.totalManualDiscount)}")
                         }
-                        if (entry.totalDistanceMeters > 10.0) {
-                            append(" • ${PosRouteOptimizer.formatDistance(entry.totalDistanceMeters)}")
-                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (entry.timeWindowLabel.isNotBlank()) {
+                if (entry.timeWindowLabel.isNotBlank() && !entry.isConsolidatedSummary) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -207,7 +221,7 @@ fun DailyRouteHistoryCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = "Ver ruta",
+                        text = "Ver detalle",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = accent
@@ -227,14 +241,10 @@ fun DailyRouteHistoryCard(
 @Composable
 fun DailyRouteDetailDialog(
     entry: DailyRouteHistoryEntry,
-    onOpenDayRouteInMaps: (DailyRouteHistoryEntry) -> Unit,
     onDeleteSale: (PosRouteSale) -> Unit,
     onDismiss: () -> Unit
 ) {
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale("es", "MX")) }
-    val dayPins = remember(entry.chronologicalGpsSales) {
-        entry.chronologicalGpsSales.toChronologicalStreetMapPins()
-    }
     val isDark = isDarkThemeActive
 
     Dialog(
@@ -260,7 +270,7 @@ fun DailyRouteDetailDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "RECORRIDO DEL DÍA",
+                            text = "RESUMEN DEL DÍA",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.8.sp,
@@ -306,15 +316,40 @@ fun DailyRouteDetailDialog(
                                     modifier = Modifier.weight(1f)
                                 )
                                 DayMetricChip(
-                                    label = "Recorrido",
-                                    value = if (entry.totalDistanceMeters > 5.0) {
-                                        PosRouteOptimizer.formatDistance(entry.totalDistanceMeters)
-                                    } else {
-                                        "${entry.salesCount} vtas"
-                                    },
+                                    label = "Registro",
+                                    value = if (entry.isConsolidatedSummary) "Consolidado" else "${entry.salesCount} vtas",
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+
+                            if (entry.isConsolidatedSummary) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isDark) Color(0xFF1E1B4B) else Color(0xFFEEF2FF),
+                                    border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Inventory2,
+                                            contentDescription = null,
+                                            tint = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4338CA),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Registro consolidado automáticamente después de 7 días. Se conserva el total de ventas del día en un solo registro.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isDark) Color(0xFFE0E7FF) else Color(0xFF312E81)
+                                        )
+                                    }
+                                }
+                            }
+
                             if (entry.lunchPieces > 0L) {
                                 val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                                 Surface(
@@ -414,67 +449,12 @@ fun DailyRouteDetailDialog(
                         }
                     }
 
-                    // Real street map of the day's chronological route
-                    item(key = "day_map") {
-                        if (dayPins.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                StreetRouteMapView(
-                                    stops = dayPins,
-                                    currentLocation = null,
-                                    routeColor = Color(0xFF059669),
-                                    titleBadge = "${dayPins.size} paradas • Orden cronológico",
-                                    allowExpand = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(250.dp)
-                                )
-                                Button(
-                                    onClick = { onOpenDayRouteInMaps(entry) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF2563EB),
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("open_day_route_maps_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Directions,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Abrir ruta de este día en Google Maps",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Este día no tuvo puntos GPS guardados, pero todas sus ventas permanecen registradas abajo.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(14.dp)
-                                )
-                            }
-                        }
-                    }
-
                     item(key = "day_sales_header") {
                         Text(
-                            text = if (entry.lunchPieces > 0L) {
-                                "MOVIMIENTOS DEL DÍA (${entry.salesCount} ventas + almuerzo)"
-                            } else {
-                                "VENTAS DEL DÍA (${entry.salesCount})"
+                            text = when {
+                                entry.isConsolidatedSummary -> "REGISTRO CONSOLIDADO DEL DÍA"
+                                entry.lunchPieces > 0L -> "MOVIMIENTOS DEL DÍA (${entry.salesCount} ventas + almuerzo)"
+                                else -> "VENTAS DEL DÍA (${entry.salesCount})"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -483,24 +463,24 @@ fun DailyRouteDetailDialog(
                         )
                     }
 
-                    val chronoGpsOrderById = entry.chronologicalGpsSales
-                        .mapIndexed { idx, s -> s.id to (idx + 1) }
-                        .toMap()
-
                     items(
                         items = entry.allDaySales,
                         key = { "day_sale_${it.id}" }
                     ) { sale ->
-                        val stopNum = chronoGpsOrderById[sale.id]
                         val isLunch = sale.lunchEntry
                         val isDayClosedRow = sale.dayClosedEntry
+                        val isConsolidatedRow = sale.dailySummaryEntry
                         val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(
                                 1.dp,
-                                if (isLunch || isDayClosedRow) amberTint.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                when {
+                                    isConsolidatedRow -> Color(0xFF6366F1).copy(alpha = 0.42f)
+                                    isLunch || isDayClosedRow -> amberTint.copy(alpha = 0.45f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                }
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -519,14 +499,22 @@ fun DailyRouteDetailDialog(
                                     Surface(
                                         shape = CircleShape,
                                         color = when {
+                                            isConsolidatedRow -> Color(0xFF6366F1).copy(alpha = 0.16f)
                                             isLunch || isDayClosedRow -> amberTint.copy(alpha = 0.16f)
-                                            stopNum != null -> Color(0xFF059669).copy(alpha = 0.16f)
                                             else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                                         },
                                         modifier = Modifier.size(34.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             when {
+                                                isConsolidatedRow -> {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Inventory2,
+                                                        contentDescription = null,
+                                                        tint = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4338CA),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
                                                 isDayClosedRow -> {
                                                     Icon(
                                                         imageVector = Icons.Rounded.EventAvailable,
@@ -545,10 +533,10 @@ fun DailyRouteDetailDialog(
                                                 }
                                                 else -> {
                                                     Text(
-                                                        text = stopNum?.let { "#$it" } ?: "${sale.quantity}",
+                                                        text = "${sale.quantity}",
                                                         style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = FontWeight.ExtraBold,
-                                                        color = if (stopNum != null) Color(0xFF059669) else MaterialTheme.colorScheme.primary
+                                                        color = MaterialTheme.colorScheme.primary
                                                     )
                                                 }
                                             }
@@ -557,6 +545,7 @@ fun DailyRouteDetailDialog(
                                     Column {
                                         Text(
                                             text = when {
+                                                isConsolidatedRow -> "Total del día • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
                                                 isDayClosedRow -> if (sale.quantity > 0L) {
                                                     "Cierre del día • Sobraron ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"}"
                                                 } else {
@@ -570,31 +559,36 @@ fun DailyRouteDetailDialog(
                                             color = if (isLunch || isDayClosedRow) amberTint else MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = buildString {
-                                                append(
-                                                    if (sale.soldAtMillis > 0L) {
-                                                        timeFormatter.format(Date(sale.soldAtMillis))
-                                                    } else when {
-                                                        isDayClosedRow -> "Cierre"
-                                                        isLunch -> "Almuerzo"
-                                                        else -> "Venta"
+                                            text = when {
+                                                isConsolidatedRow -> buildString {
+                                                    append("Resumen consolidado (>7 días)")
+                                                    if (sale.manualDiscount > 0.005) {
+                                                        append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
                                                     }
-                                                )
-                                                when {
-                                                    isDayClosedRow -> append(" • Jornada cerrada")
-                                                    isLunch -> append(" • Descontado de la cuenta")
-                                                    else -> {
-                                                        if (sale.manualDiscount > 0.005) {
-                                                            append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
+                                                }
+                                                else -> buildString {
+                                                    append(
+                                                        if (sale.soldAtMillis > 0L) {
+                                                            timeFormatter.format(Date(sale.soldAtMillis))
+                                                        } else when {
+                                                            isDayClosedRow -> "Cierre"
+                                                            isLunch -> "Almuerzo"
+                                                            else -> "Venta"
                                                         }
-                                                        if (sale.hasGpsFix) {
-                                                            append(" • GPS guardado")
+                                                    )
+                                                    when {
+                                                        isDayClosedRow -> append(" • Jornada cerrada")
+                                                        isLunch -> append(" • Descontado de la cuenta")
+                                                        else -> {
+                                                            if (sale.manualDiscount > 0.005) {
+                                                                append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
+                                                            }
                                                         }
                                                     }
                                                 }
                                             },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (!isLunch && !isDayClosedRow && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (!isConsolidatedRow && !isLunch && !isDayClosedRow && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -602,6 +596,7 @@ fun DailyRouteDetailDialog(
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = when {
+                                            isConsolidatedRow -> "Eliminar resumen del día"
                                             isDayClosedRow -> "Reabrir día"
                                             isLunch -> "Quitar almuerzo"
                                             else -> "Eliminar venta"
@@ -656,7 +651,9 @@ private fun DayMetricChip(
 }
 
 /**
- * Real-time Admin Monitor tab showing live progress cards for all other Points of Sale.
+ * Gallery-style Real-Time Admin Monitor Dashboard:
+ * Displays one visual card per Point of Sale with an animated circular progress chart.
+ * Tapping any gallery card opens its full live detail & sales sheet.
  */
 @Composable
 fun PosMonitorTabContent(
@@ -672,7 +669,10 @@ fun PosMonitorTabContent(
     val totalLunchToday = remember(monitorPoints) { monitorPoints.sumOf { it.lunchPiecesToday } }
     val totalAccountedToday = remember(monitorPoints) { monitorPoints.sumOf { it.accountedTodayPieces } }
     val totalManualDiscountToday = remember(monitorPoints) { monitorPoints.sumOf { it.manualDiscountToday } }
-    val activeReportingCount = remember(monitorPoints) { monitorPoints.count { it.salesCountToday > 0 || it.lunchPiecesToday > 0L } }
+    val activeReportingCount = remember(monitorPoints) {
+        monitorPoints.count { it.salesCountToday > 0 || it.lunchPiecesToday > 0L || it.confirmedLocked }
+    }
+    val confirmedCount = remember(monitorPoints) { monitorPoints.count { it.confirmedLocked } }
     val isSundayToday = remember { SundayConsignmentCalculator.isSundayDateKey(PosRouteSale.todayDateKey()) }
     val sundayMonitorTotals = remember(isSundayToday, totalSoldPiecesToday, totalManualDiscountToday, totalRevenueToday) {
         if (isSundayToday) {
@@ -686,220 +686,511 @@ fun PosMonitorTabContent(
         }
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("pos_monitor_list"),
-        contentPadding = PaddingValues(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Executive live overview hero card
-        item(key = "monitor_summary_hero") {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pos_monitor_summary_card"),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-            ) {
-                Column(
+    var selectedPosKey by remember { mutableStateOf<String?>(null) }
+    val selectedPoint = remember(selectedPosKey, monitorPoints) {
+        selectedPosKey?.let { key -> monitorPoints.firstOrNull { it.posKey == key } }
+    }
+
+    if (selectedPoint != null) {
+        MonitorPosDetailDialog(
+            point = selectedPoint,
+            showSundayConsignment = isSundayToday,
+            onDeleteSale = onDeleteRemoteSale,
+            onDismiss = { selectedPosKey = null }
+        )
+    }
+
+    val overallTargetProgress = if (totalAssigned > 0L) {
+        (totalAccountedToday.toFloat() / totalAssigned.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val animatedOverallProgress by animateFloatAsState(
+        targetValue = overallTargetProgress,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow),
+        label = "monitor_overall_progress"
+    )
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val columns = if (maxWidth >= 560.dp) 3 else 2
+        val pointRows = remember(monitorPoints, columns) { monitorPoints.chunked(columns) }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("pos_monitor_list"),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Executive live overview hero card
+            item(key = "monitor_summary_hero") {
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Brush.linearGradient(themePreset.incomeHeroGradient))
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .testTag("pos_monitor_summary_card"),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Brush.linearGradient(themePreset.incomeHeroGradient))
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "MONITOR EN TIEMPO REAL",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                color = Color.White.copy(alpha = 0.78f)
-                            )
-                            Text(
-                                text = "$${formatAmount(totalRevenueToday)}",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = buildString {
-                                    append("$totalSoldPiecesToday vendidas de $totalAssigned asignadas")
-                                    if (totalLunchToday > 0L) append(" • Alm: $totalLunchToday")
-                                    append(" • $activeReportingCount/${monitorPoints.size} puntos activos")
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.86f)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White.copy(alpha = 0.16f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.NotificationsActive,
-                                    contentDescription = "Alerta de campana activa",
-                                    tint = Color(0xFF6EE7B7),
-                                    modifier = Modifier.size(16.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "MONITOR GALERÍA • EN TIEMPO REAL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                    color = Color.White.copy(alpha = 0.78f)
                                 )
                                 Text(
-                                    text = "En vivo",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "$${formatAmount(totalRevenueToday)}",
+                                    style = MaterialTheme.typography.headlineMedium,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color.White
                                 )
+                                Text(
+                                    text = buildString {
+                                        append("$totalSoldPiecesToday vendidas de $totalAssigned")
+                                        if (totalLunchToday > 0L) append(" • Alm: $totalLunchToday")
+                                        append(" • $activeReportingCount/${monitorPoints.size} activos")
+                                        if (confirmedCount > 0) append(" • $confirmedCount conf.")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.88f)
+                                )
                             }
-                        }
-                    }
-
-                    val overallProgress = if (totalAssigned > 0L) {
-                        (totalAccountedToday.toFloat() / totalAssigned.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    LinearProgressIndicator(
-                        progress = { overallProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = Color(0xFF34D399),
-                        trackColor = Color.White.copy(alpha = 0.22f)
-                    )
-
-                    if (sundayMonitorTotals != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
                             Surface(
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color.White.copy(alpha = 0.14f)
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.16f)
                             ) {
-                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                                    Text(
-                                        text = "PROVEEDOR ($14/PZ)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFFDE68A)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.NotificationsActive,
+                                        contentDescription = "Alerta de campana activa",
+                                        tint = Color(0xFF6EE7B7),
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "$${formatAmount(sundayMonitorTotals.supplierPayableAmount)}",
-                                        style = MaterialTheme.typography.titleSmall,
+                                        text = "${(animatedOverallProgress * 100f).toInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White
                                     )
                                 }
                             }
-                            Surface(
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color.White.copy(alpha = 0.14f)
+                        }
+
+                        LinearProgressIndicator(
+                            progress = { animatedOverallProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = Color(0xFF34D399),
+                            trackColor = Color.White.copy(alpha = 0.22f)
+                        )
+
+                        if (sundayMonitorTotals != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                                    Text(
-                                        text = "MI GANANCIA ($8/PZ)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFA7F3D0)
-                                    )
-                                    Text(
-                                        text = "$${formatAmount(sundayMonitorTotals.myProfitAmount)}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFF6EE7B7)
-                                    )
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White.copy(alpha = 0.14f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                        Text(
+                                            text = "PROVEEDOR ($14/PZ)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFFDE68A)
+                                        )
+                                        Text(
+                                            text = "$${formatAmount(sundayMonitorTotals.supplierPayableAmount)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White.copy(alpha = 0.14f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                        Text(
+                                            text = "MI GANANCIA ($8/PZ)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFA7F3D0)
+                                        )
+                                        Text(
+                                            text = "$${formatAmount(sundayMonitorTotals.myProfitAmount)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF6EE7B7)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        if (monitorPoints.isEmpty()) {
-            item(key = "monitor_empty") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+            if (monitorPoints.isEmpty()) {
+                item(key = "monitor_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Insights,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp)
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Insights,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Text(
+                                text = "Sin puntos de venta registrados hoy",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Aquí aparecen automáticamente los puntos de venta que tienen un ingreso registrado hoy. Sus ventas y sobrantes actualizan tu registro de ingresos en tiempo real.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
+                item(key = "monitor_gallery_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PUNTOS DE VENTA (${monitorPoints.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.7.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Sin puntos de venta registrados hoy",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Aquí aparecen automáticamente los puntos de venta que tienen un ingreso registrado hoy. Sus ventas y sobrantes actualizan tu registro de ingresos en tiempo real.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "Toca una tarjeta para ver detalle",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
+
+                items(
+                    items = pointRows,
+                    key = { row -> "gallery_row_" + row.joinToString("_") { it.posKey } }
+                ) { rowPoints ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowPoints.forEach { point ->
+                            MonitorPosGalleryCard(
+                                point = point,
+                                isDark = isDark,
+                                showSundayConsignment = isSundayToday,
+                                onClick = { selectedPosKey = point.posKey },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(columns - rowPoints.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
-        } else {
-            items(
-                items = monitorPoints,
-                key = { "monitor_${it.posKey}" }
-            ) { point ->
-                MonitorPointProgressCard(
-                    point = point,
-                    isDark = isDark,
-                    showSundayConsignment = isSundayToday,
-                    onDeleteSale = onDeleteRemoteSale
-                )
+
+            item(key = "monitor_tip_card") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.24f else 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Email,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Cuando editas un ingreso desde Ingresos, el punto de venta refleja tus cambios en vivo. Al marcarlo como Confirmado, el punto queda bloqueado por hoy.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
         }
+    }
+}
 
-        item(key = "monitor_tip_card") {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.24f else 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+@Composable
+private fun MonitorPosGalleryCard(
+    point: MonitorPosStatusUiModel,
+    isDark: Boolean,
+    showSundayConsignment: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var hasAppeared by remember(point.posKey) { mutableStateOf(false) }
+    LaunchedEffect(point.posKey) {
+        hasAppeared = true
+    }
+
+    val targetProgress = if (hasAppeared) point.progressFraction.coerceIn(0f, 1f) else 0f
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessVeryLow
+        ),
+        label = "gallery_ring_${point.posKey}"
+    )
+
+    val primaryAccent = when {
+        point.confirmedLocked -> Color(0xFF059669)
+        point.isDayClosedToday && point.closedLeftoverPiecesToday > 0L -> Color(0xFFD97706)
+        point.progressFraction >= 0.85f -> Color(0xFF10B981)
+        point.accountedTodayPieces > 0L -> Color(0xFF2563EB)
+        else -> if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
+    }
+    val secondaryAccent = when {
+        point.confirmedLocked -> Color(0xFF34D399)
+        point.isDayClosedToday && point.closedLeftoverPiecesToday > 0L -> Color(0xFFFBBF24)
+        point.progressFraction >= 0.85f -> Color(0xFF6EE7B7)
+        point.accountedTodayPieces > 0L -> Color(0xFF38BDF8)
+        else -> primaryAccent.copy(alpha = 0.55f)
+    }
+    val statusLabel = when {
+        point.confirmedLocked -> "Confirmado"
+        point.isDayClosedToday -> "Cerrado"
+        point.salesCountToday > 0 || point.lunchPiecesToday > 0L -> "En vivo"
+        !point.hasEmailAccess -> "Sin correo"
+        else -> "Listo"
+    }
+    val centerSubLabel = when {
+        point.confirmedLocked -> "bloqueado"
+        point.isDayClosedToday -> "cerrado"
+        point.assignedDailyPieces > 0L && point.remainingPieces == 0L -> "agotado"
+        else -> "vendido"
+    }
+
+    Card(
+        onClick = onClick,
+        modifier = modifier
+            .testTag("monitor_pos_card_${point.posKey.lowercase(Locale.ROOT)}"),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = if (point.confirmedLocked || point.accountedTodayPieces > 0L) 1.3.dp else 1.dp,
+            color = if (point.confirmedLocked || point.accountedTodayPieces > 0L) {
+                primaryAccent.copy(alpha = 0.42f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Top status badge row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = primaryAccent.copy(alpha = if (isDark) 0.24f else 0.13f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (point.confirmedLocked) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = primaryAccent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(primaryAccent)
+                            )
+                        }
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryAccent,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (point.adminOverrideActive && !point.confirmedLocked) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = "Editado por administrador",
+                        tint = Color(0xFF3B82F6),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            // Animated Circular Progress Chart
+            AnimatedCircularProgressChart(
+                progress = animatedProgress,
+                primaryColor = primaryAccent,
+                secondaryColor = secondaryAccent,
+                centerPercentage = "${(animatedProgress * 100f).toInt()}%",
+                centerSubtitle = centerSubLabel,
+                ringSize = 102.dp,
+                strokeWidth = 10.dp,
+                isDark = isDark
+            )
+
+            // POS Name + Employee Name
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = point.posName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = point.employeeName.ifBlank { "Sin empleado" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            // Revenue + Pieces summary container
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.35f else 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Email,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                    Text(
+                        text = "$${formatAmount(point.soldTodayRevenue)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
+                        maxLines = 1
                     )
                     Text(
-                        text = "Agrega el correo de Google de cada empleado en Empleados. Al iniciar sesión en su teléfono, solo verán su Punto de Venta y cada venta sonará una campana sutil aquí.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = buildString {
+                            append("${point.soldTodayPieces}/${point.assignedDailyPieces} pz")
+                            if (point.isDayClosedToday) {
+                                append(" • Sob: ${point.closedLeftoverPiecesToday}")
+                            } else if (point.assignedDailyPieces > 0L) {
+                                append(" • Rest: ${point.remainingPieces}")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (showSundayConsignment && point.soldTodayPieces > 0L) {
+                val sundayCalc = remember(point.soldTodayPieces, point.manualDiscountToday, point.soldTodayRevenue) {
+                    SundayConsignmentCalculator.calculate(
+                        soldPieces = point.soldTodayPieces,
+                        leftoverPieces = if (point.isDayClosedToday) point.closedLeftoverPiecesToday else point.remainingPieces,
+                        manualDiscountAmount = point.manualDiscountToday,
+                        actualSaleRevenue = point.soldTodayRevenue
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isDark) Color(0xFF172033) else Color(0xFFF5F3FF),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Gan: $${formatAmount(sundayCalc.myProfitAmount)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -908,343 +1199,466 @@ fun PosMonitorTabContent(
 }
 
 @Composable
-private fun MonitorPointProgressCard(
-    point: MonitorPosStatusUiModel,
+private fun AnimatedCircularProgressChart(
+    progress: Float,
+    primaryColor: Color,
+    secondaryColor: Color,
+    centerPercentage: String,
+    centerSubtitle: String,
+    ringSize: Dp,
+    strokeWidth: Dp,
     isDark: Boolean,
-    showSundayConsignment: Boolean = false,
-    onDeleteSale: (PosRouteSale) -> Unit
+    modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val trackColor = if (isDark) Color(0xFF334155).copy(alpha = 0.55f) else Color(0xFFE2E8F0)
+
+    Box(
+        modifier = modifier.size(ringSize),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = strokeWidth.toPx()
+            val inset = strokePx / 2f + 2.dp.toPx()
+            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+            val topLeft = Offset(inset, inset)
+
+            // Soft background glow circle
+            drawCircle(
+                color = primaryColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+                radius = (size.minDimension / 2f) - inset
+            )
+
+            // Track ring
+            drawArc(
+                color = trackColor,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+
+            // Active progress sweep
+            val sweep = (progress.coerceIn(0f, 1f) * 360f).let { raw ->
+                if (progress > 0.001f) raw.coerceAtLeast(10f) else 0f
+            }
+            if (sweep > 0f) {
+                drawArc(
+                    brush = Brush.linearGradient(
+                        colors = listOf(primaryColor, secondaryColor),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    ),
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = centerPercentage,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = centerSubtitle,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonitorPosDetailDialog(
+    point: MonitorPosStatusUiModel,
+    showSundayConsignment: Boolean,
+    onDeleteSale: (PosRouteSale) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = isDarkThemeActive
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale("es", "MX")) }
-    val pct = (point.progressFraction * 100f).toInt()
-    val progressColor = when {
-        point.progressFraction >= 0.9f -> Color(0xFF10B981)
-        point.progressFraction >= 0.45f -> Color(0xFF2563EB)
-        point.accountedTodayPieces > 0L -> Color(0xFFF59E0B)
-        else -> MaterialTheme.colorScheme.outline
+    val primaryAccent = when {
+        point.confirmedLocked -> Color(0xFF059669)
+        point.isDayClosedToday && point.closedLeftoverPiecesToday > 0L -> Color(0xFFD97706)
+        point.progressFraction >= 0.85f -> Color(0xFF10B981)
+        else -> Color(0xFF2563EB)
+    }
+    val secondaryAccent = when {
+        point.confirmedLocked -> Color(0xFF34D399)
+        point.isDayClosedToday && point.closedLeftoverPiecesToday > 0L -> Color(0xFFFBBF24)
+        point.progressFraction >= 0.85f -> Color(0xFF6EE7B7)
+        else -> Color(0xFF38BDF8)
     }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("monitor_pos_card_${point.posKey.lowercase(Locale.ROOT)}"),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            1.dp,
-            if (point.accountedTodayPieces > 0L) progressColor.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    var appeared by remember(point.posKey) { mutableStateOf(false) }
+    LaunchedEffect(point.posKey) { appeared = true }
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (appeared) point.progressFraction.coerceIn(0f, 1f) else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessVeryLow),
+        label = "detail_ring_${point.posKey}"
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(15.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxSize()
+                .padding(14.dp)
+                .testTag("monitor_pos_detail_dialog"),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.background
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(13.dp),
-                        color = progressColor.copy(alpha = if (isDark) 0.22f else 0.13f),
-                        modifier = Modifier.size(44.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Storefront,
-                                contentDescription = null,
-                                tint = progressColor,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = point.posName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = primaryAccent.copy(alpha = 0.15f),
+                            modifier = Modifier.size(40.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (point.confirmedLocked) Icons.Rounded.Verified else Icons.Rounded.Storefront,
+                                    contentDescription = null,
+                                    tint = primaryAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = point.posName,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = point.employeeName.ifBlank { "Sin empleado asignado" },
-                                style = MaterialTheme.typography.labelMedium,
+                                text = buildString {
+                                    append(point.employeeName.ifBlank { "Sin empleado asignado" })
+                                    if (point.employeeEmail.isNotBlank()) {
+                                        append(" • ${point.employeeEmail}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "$${formatAmount(point.soldTodayRevenue)}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
-                    )
-                    Text(
-                        text = "$pct% vendido",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = progressColor
-                    )
-                }
-            }
-
-            LinearProgressIndicator(
-                progress = { point.progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = progressColor,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = buildString {
-                        append("Vendidas: ${point.soldTodayPieces} / ${point.assignedDailyPieces}")
-                        if (point.lunchPiecesToday > 0L) {
-                            append(" • Alm: ${point.lunchPiecesToday}")
-                        }
-                        if (point.manualDiscountToday > 0.005) {
-                            append(" • Desc: -$${formatAmount(point.manualDiscountToday)}")
-                        }
-                        if (point.isDayClosedToday) {
-                            append(" • Sobraron: ${point.closedLeftoverPiecesToday}")
-                        } else if (point.assignedDailyPieces > 0L) {
-                            append(" • Restan: ${point.remainingPieces}")
-                        }
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-
-                val badgeBg = when {
-                    point.isDayClosedToday -> Color(0xFFD97706).copy(alpha = 0.16f)
-                    point.hasEmailAccess -> Color(0xFF10B981).copy(alpha = 0.14f)
-                    else -> MaterialTheme.colorScheme.surfaceVariant
-                }
-                val badgeText = when {
-                    point.isDayClosedToday -> "Cerrado"
-                    point.hasEmailAccess -> "POS Activo"
-                    else -> "Sin correo"
-                }
-                val badgeColor = when {
-                    point.isDayClosedToday -> if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
-                    point.hasEmailAccess -> if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeBg
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            if (showSundayConsignment && point.soldTodayPieces > 0L) {
-                val pointSunday = remember(point.soldTodayPieces, point.manualDiscountToday, point.soldTodayRevenue, point.closedLeftoverPiecesToday) {
-                    SundayConsignmentCalculator.calculate(
-                        soldPieces = point.soldTodayPieces,
-                        leftoverPieces = if (point.isDayClosedToday) point.closedLeftoverPiecesToday else point.remainingPieces,
-                        manualDiscountAmount = point.manualDiscountToday,
-                        actualSaleRevenue = point.soldTodayRevenue
-                    )
-                }
-                val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
-                val greenTint = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isDark) Color(0xFF172033) else Color(0xFFF5F3FF),
-                    border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = if (isDark) 0.35f else 0.22f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Proveedor: $${formatAmount(pointSunday.supplierPayableAmount)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = amberTint
-                        )
-                        Text(
-                            text = "Mi ganancia: $${formatAmount(pointSunday.myProfitAmount)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = greenTint
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Cerrar detalle del punto"
                         )
                     }
                 }
-            }
 
-            if (point.employeeEmail.isNotBlank() || point.lastSaleMillis > 0L || point.productionBreakdownLabel.isNotBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = buildString {
-                            if (point.employeeEmail.isNotBlank()) append(point.employeeEmail)
-                            if (point.productionBreakdownLabel.isNotBlank()) {
-                                if (isNotEmpty()) append(" • ")
-                                append(point.productionBreakdownLabel)
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (point.lastSaleMillis > 0L) {
-                        Text(
-                            text = "Última: ${timeFormatter.format(Date(point.lastSaleMillis))}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            if (point.todaySales.isNotEmpty()) {
-                Surface(
-                    onClick = { expanded = !expanded },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
+                        .weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (point.lunchPiecesToday > 0L) {
-                                if (expanded) {
-                                    "Ocultar movimientos (${point.salesCountToday} vtas + alm.)"
-                                } else {
-                                    "Ver movimientos (${point.salesCountToday} vtas + alm.)"
+                    // Hero Chart & Status Banner
+                    item(key = "monitor_detail_hero") {
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.2.dp, primaryAccent.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AnimatedCircularProgressChart(
+                                        progress = animatedProgress,
+                                        primaryColor = primaryAccent,
+                                        secondaryColor = secondaryAccent,
+                                        centerPercentage = "${(animatedProgress * 100f).toInt()}%",
+                                        centerSubtitle = if (point.confirmedLocked) "confirmado" else "avance",
+                                        ringSize = 112.dp,
+                                        strokeWidth = 11.dp,
+                                        isDark = isDark
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "VENTA DE HOY",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "$${formatAmount(point.soldTodayRevenue)}",
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+                                        )
+                                        if (point.lastSaleMillis > 0L) {
+                                            Text(
+                                                text = "Última venta: ${timeFormatter.format(Date(point.lastSaleMillis))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        if (point.productionBreakdownLabel.isNotBlank()) {
+                                            Text(
+                                                text = point.productionBreakdownLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                 }
-                            } else {
-                                if (expanded) "Ocultar ventas de hoy (${point.salesCountToday})" else "Ver ventas de hoy (${point.salesCountToday})"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
+
+                                if (point.confirmedLocked) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFF10B981).copy(alpha = 0.14f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                tint = primaryAccent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Ingreso confirmado: la terminal de este punto está bloqueada para modificaciones hoy.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = primaryAccent
+                                            )
+                                        }
+                                    }
+                                } else if (point.adminOverrideActive) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFF3B82F6).copy(alpha = 0.14f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Sync,
+                                                contentDescription = null,
+                                                tint = Color(0xFF2563EB),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Valores sincronizados desde tu edición en Ingresos.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    DayMetricChip(
+                                        label = "Entregadas",
+                                        value = "${point.assignedDailyPieces} pz",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DayMetricChip(
+                                        label = "Vendidas",
+                                        value = "${point.soldTodayPieces} pz",
+                                        valueColor = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DayMetricChip(
+                                        label = if (point.isDayClosedToday) "Sobraron" else "Restan",
+                                        value = "${if (point.isDayClosedToday) point.closedLeftoverPiecesToday else point.remainingPieces} pz",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                if (point.lunchPiecesToday > 0L || point.manualDiscountToday > 0.005) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (point.lunchPiecesToday > 0L) {
+                                            DayMetricChip(
+                                                label = "Almuerzo",
+                                                value = "${point.lunchPiecesToday} pz",
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (point.manualDiscountToday > 0.005) {
+                                            DayMetricChip(
+                                                label = "Deducciones",
+                                                value = "-$${formatAmount(point.manualDiscountToday)}",
+                                                valueColor = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showSundayConsignment && point.soldTodayPieces > 0L) {
+                        item(key = "monitor_detail_sunday") {
+                            PosSundayConsignmentCard(
+                                soldPieces = point.soldTodayPieces,
+                                leftoverPieces = if (point.isDayClosedToday) point.closedLeftoverPiecesToday else point.remainingPieces,
+                                manualDiscountAmount = point.manualDiscountToday,
+                                actualSaleRevenue = point.soldTodayRevenue
+                            )
+                        }
+                    }
+
+                    item(key = "monitor_detail_sales_header") {
+                        Text(
+                            text = "MOVIMIENTOS DE HOY (${point.todaySales.size})",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Icon(
-                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            letterSpacing = 0.6.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
 
-                AnimatedVisibility(visible = expanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        point.todaySales.forEach { sale ->
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    if (point.todaySales.isEmpty()) {
+                        item(key = "monitor_detail_no_sales") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Aún no hay ventas individuales registradas desde la terminal de este punto hoy.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        items(
+                            items = point.todaySales,
+                            key = { "detail_remote_sale_${it.id}" }
+                        ) { sale ->
                             val isLunch = sale.lunchEntry
                             val isDayClosedRow = sale.dayClosedEntry
                             val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isLunch || isDayClosedRow) amberTint.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = when {
-                                            isDayClosedRow -> if (sale.quantity > 0L) {
-                                                "Cierre del día • Sobraron ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"}"
-                                            } else {
-                                                "Cierre del día • Sin sobrantes"
-                                            }
-                                            isLunch -> "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
-                                            else -> "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isLunch || isDayClosedRow) amberTint else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            if (sale.soldAtMillis > 0L) append(timeFormatter.format(Date(sale.soldAtMillis)))
-                                            if (isDayClosedRow) {
-                                                if (isNotEmpty()) append(" • ")
-                                                append("Jornada cerrada")
-                                            } else if (!isLunch && sale.manualDiscount > 0.005) {
-                                                if (isNotEmpty()) append(" • ")
-                                                append("Desc. -$${formatAmount(sale.manualDiscount)}")
-                                            }
-                                            if (sale.recordedByName.isNotBlank()) {
-                                                if (isNotEmpty()) append(" • ")
-                                                append(sale.recordedByName)
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (!isLunch && !isDayClosedRow && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(onClick = { onDeleteSale(sale) }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = when {
-                                            isDayClosedRow -> "Reabrir día"
-                                            isLunch -> "Quitar almuerzo"
-                                            else -> "Eliminar venta remota"
-                                        },
-                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.78f),
-                                        modifier = Modifier.size(19.dp)
-                                    )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = when {
+                                                isDayClosedRow -> if (sale.quantity > 0L) {
+                                                    "Cierre del día • Sobraron ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"}"
+                                                } else {
+                                                    "Cierre del día • Sin sobrantes"
+                                                }
+                                                isLunch -> "Almuerzo • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • Descontado"
+                                                else -> "${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isLunch || isDayClosedRow) amberTint else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                if (sale.soldAtMillis > 0L) append(timeFormatter.format(Date(sale.soldAtMillis)))
+                                                if (isDayClosedRow) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append("Jornada cerrada")
+                                                } else if (!isLunch && sale.manualDiscount > 0.005) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append("Desc. -$${formatAmount(sale.manualDiscount)}")
+                                                }
+                                                if (sale.recordedByName.isNotBlank()) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append(sale.recordedByName)
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (!isLunch && !isDayClosedRow && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteSale(sale) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = when {
+                                                isDayClosedRow -> "Reabrir día"
+                                                isLunch -> "Quitar almuerzo"
+                                                else -> "Eliminar venta remota"
+                                            },
+                                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

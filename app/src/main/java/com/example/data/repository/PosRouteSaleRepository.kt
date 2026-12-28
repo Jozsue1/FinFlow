@@ -166,6 +166,45 @@ class PosRouteSaleRepository(
     }
 
     /**
+     * Atomically consolidates old individual POS sales (> 7 days) into a single daily summary
+     * document (or removes stale zero-sale metadata entries) using Firestore WriteBatches.
+     */
+    suspend fun consolidateDaySales(
+        ownerUid: String,
+        summarySale: PosRouteSale?,
+        docIdsToDelete: List<String>
+    ): Result<Unit> {
+        return try {
+            val currentUid = requireUserId()
+            require(currentUid == ownerUid && ownerUid.isNotBlank()) {
+                "Solo el administrador puede consolidar ventas históricas."
+            }
+            val colRef = salesCollection(ownerUid)
+            val cleanDeletes = docIdsToDelete
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != summarySale?.id }
+                .distinct()
+
+            if (summarySale != null && summarySale.id.isNotBlank()) {
+                colRef.document(summarySale.id).set(summarySale.toCreateMap(ownerUid)).await()
+            }
+
+            cleanDeletes.chunked(400).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { docId ->
+                    batch.delete(colRef.document(docId))
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError("CONSOLIDATE", "users/$ownerUid/pos_route_sales", e))
+        }
+    }
+
+    /**
      * Real-time document listener for a signed-in user checking whether their Google email
      * is registered as an active POS employee.
      * Emits null if no employee access document exists or cannot be read.

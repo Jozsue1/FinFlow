@@ -39,10 +39,14 @@ import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,6 +83,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -126,6 +131,15 @@ fun EmployeePosScreen(
         if (uiState.lastSaleFeedback != null) {
             delay(2800L)
             viewModel.clearFeedback()
+        }
+    }
+
+    LaunchedEffect(uiState.isConfirmedLockedToday) {
+        if (uiState.isConfirmedLockedToday) {
+            showExtendedKeypad = false
+            showDayDetailDialog = false
+            showPaymentCheckoutDialog = false
+            showCloseDayConfirmDialog = false
         }
     }
 
@@ -392,7 +406,7 @@ fun EmployeePosScreen(
                 }
 
                 if (selectedTab == 0) {
-                    if (!uiState.isLoading && uiState.assignedDailyPieces <= 0L) {
+                    if (!uiState.isLoading && uiState.assignedDailyPieces <= 0L && !uiState.isConfirmedLockedToday) {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -415,31 +429,41 @@ fun EmployeePosScreen(
                                 selectedQuantity = qty
                             },
                             onOpenExtendedKeypad = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showExtendedKeypad = true
+                                if (!uiState.isConfirmedLockedToday) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showExtendedKeypad = true
+                                }
                             },
                             onOpenDayDetail = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showDayDetailDialog = true
+                                if (!uiState.isConfirmedLockedToday) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showDayDetailDialog = true
+                                }
                             },
                             onViewHistory = { selectedTab = 1 },
                             onToggleLunch = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.toggleTodayLunch()
+                                if (!uiState.isConfirmedLockedToday) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.toggleTodayLunch()
+                                }
                             },
                             onConfirmSale = {
-                                if (selectedQuantity > 0 && !uiState.isRecordingSale) {
+                                if (selectedQuantity > 0 && !uiState.isRecordingSale && !uiState.isConfirmedLockedToday) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showPaymentCheckoutDialog = true
                                 }
                             },
                             onRequestCloseDay = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showCloseDayConfirmDialog = true
+                                if (!uiState.isConfirmedLockedToday) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showCloseDayConfirmDialog = true
+                                }
                             },
                             onReopenDay = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.reopenDay()
+                                if (!uiState.isConfirmedLockedToday) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.reopenDay()
+                                }
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -448,6 +472,7 @@ fun EmployeePosScreen(
                     EmployeeSalesHistoryContent(
                         historyByDay = uiState.historyByDay,
                         employeeUid = employeeUid,
+                        isConfirmedLockedToday = uiState.isConfirmedLockedToday,
                         onDeleteOwnSale = { sale -> viewModel.deleteOwnSale(sale) },
                         modifier = Modifier.weight(1f)
                     )
@@ -563,12 +588,28 @@ private fun EmployeeQuickSellContent(
     val isDayFinishedForToday = isSoldOutForToday || uiState.isDayClosedToday
     val amberAccent = if (isDarkThemeActive) Color(0xFFFCD34D) else Color(0xFFB45309)
 
+    val isLockedByAdmin = uiState.isConfirmedLockedToday
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (isLockedByAdmin) {
+            EmployeeConfirmedLockedCard(
+                posName = uiState.access.posName.ifBlank { "Punto de Venta" },
+                assignedPieces = uiState.assignedDailyPieces,
+                soldPieces = uiState.soldTodayPieces,
+                lunchPieces = uiState.lunchPiecesToday,
+                leftoverPieces = if (uiState.isDayClosedToday) uiState.closedLeftoverPiecesToday else uiState.remainingPieces,
+                totalRevenue = uiState.soldTodayRevenue,
+                onViewHistory = onViewHistory
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            return@Column
+        }
+
         // Slim animated daily progress bar — tap to open detail card (including Almuerzo & deductions)
         if (!isDayFinishedForToday) {
             PosSlimAnimatedProgressBar(
@@ -579,6 +620,36 @@ private fun EmployeeQuickSellContent(
                 onClick = onOpenDayDetail,
                 testTagName = "employee_pos_inventory_card"
             )
+
+            if (uiState.isAdminOverrideSyncedToday) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isDarkThemeActive) Color(0xFF1E3A8A).copy(alpha = 0.45f) else Color(0xFFEFF6FF),
+                    border = BorderStroke(1.dp, Color(0xFF3B82F6).copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("employee_admin_synced_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Sync,
+                            contentDescription = null,
+                            tint = if (isDarkThemeActive) Color(0xFF93C5FD) else Color(0xFF1D4ED8),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Cantidades sincronizadas desde el panel de administrador",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDarkThemeActive) Color(0xFFDBEAFE) else Color(0xFF1E3A8A)
+                        )
+                    }
+                }
+            }
         }
 
         if (isDayFinishedForToday) {
@@ -759,9 +830,210 @@ private fun EmployeeQuickSellContent(
 }
 
 @Composable
+private fun EmployeeConfirmedLockedCard(
+    posName: String,
+    assignedPieces: Long,
+    soldPieces: Long,
+    lunchPieces: Long,
+    leftoverPieces: Long,
+    totalRevenue: Double,
+    onViewHistory: () -> Unit
+) {
+    val isDark = isDarkThemeActive
+    val emerald = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+    val badgeBg = if (isDark) Color(0xFF064E3B) else Color(0xFFD1FAE5)
+    val surfaceMetric = if (isDark) Color(0xFF0F172A).copy(alpha = 0.7f) else Color(0xFFF0FDF4)
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("employee_confirmed_locked_card"),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.5.dp, emerald.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                Surface(
+                    shape = CircleShape,
+                    color = badgeBg,
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = null,
+                            tint = emerald,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = emerald,
+                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Bloqueado",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "INGRESO CONFIRMADO • ${posName.uppercase(Locale.ROOT)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.9.sp,
+                    color = emerald
+                )
+                Text(
+                    text = "Jornada confirmada y bloqueada",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "El administrador confirmó tu corte del día. Ya no es posible registrar ni modificar ventas de hoy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = surfaceMetric,
+                border = BorderStroke(1.dp, emerald.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "VENTA TOTAL CONFIRMADA",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = emerald
+                    )
+                    Text(
+                        text = "$${formatAmount(totalRevenue)}",
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = emerald
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "$assignedPieces",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Entregadas",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "$soldPieces",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = emerald
+                            )
+                            Text(
+                                text = "Vendidas",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (lunchPieces > 0L) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "$lunchPieces",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = "Almuerzo",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (leftoverPieces > 0L) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "$leftoverPieces",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = "Sobraron",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onViewHistory,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("employee_confirmed_view_history_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Ver historial de ventas",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun EmployeeSalesHistoryContent(
     historyByDay: List<EmployeeDayHistoryGroup>,
     employeeUid: String,
+    isConfirmedLockedToday: Boolean,
     onDeleteOwnSale: (PosRouteSale) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -863,14 +1135,53 @@ private fun EmployeeSalesHistoryContent(
                                     }
                                 }
                                 Column {
-                                    Text(
-                                        text = dayGroup.displayDate,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = dayGroup.displayDate,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        if (dayGroup.isToday && isConfirmedLockedToday) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xFF10B981).copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "Confirmado",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857),
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        } else if (dayGroup.isConsolidatedSummary) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    text = "Consolidado",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = buildString {
-                                            append("${dayGroup.totalPieces} gorditas • ${dayGroup.salesCount} ${if (dayGroup.salesCount == 1) "venta" else "ventas"}")
+                                            append("${dayGroup.totalPieces} gorditas")
+                                            if (!dayGroup.isConsolidatedSummary) {
+                                                append(" • ${dayGroup.salesCount} ${if (dayGroup.salesCount == 1) "venta" else "ventas"}")
+                                            } else {
+                                                append(" • Resumen diario")
+                                            }
                                             if (dayGroup.lunchPieces > 0L) {
                                                 append(" • Alm: ${dayGroup.lunchPieces} pz")
                                             }
@@ -917,7 +1228,11 @@ private fun EmployeeSalesHistoryContent(
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                                 val isLunch = sale.lunchEntry
                                 val isDayClosedRow = sale.dayClosedEntry
+                                val isConsolidatedRow = sale.dailySummaryEntry
                                 val amberTint = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                                val canDeleteRow = sale.recordedByUid == employeeUid &&
+                                    !isConsolidatedRow &&
+                                    !(isConfirmedLockedToday && dayGroup.isToday)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -932,11 +1247,23 @@ private fun EmployeeSalesHistoryContent(
                                     ) {
                                         Surface(
                                             shape = CircleShape,
-                                            color = if (isLunch || isDayClosedRow) amberTint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                            color = when {
+                                                isConsolidatedRow -> MaterialTheme.colorScheme.secondaryContainer
+                                                isLunch || isDayClosedRow -> amberTint.copy(alpha = 0.16f)
+                                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            },
                                             modifier = Modifier.size(34.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 when {
+                                                    isConsolidatedRow -> {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Inventory2,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
                                                     isDayClosedRow -> {
                                                         Icon(
                                                             imageVector = Icons.Rounded.EventAvailable,
@@ -967,6 +1294,7 @@ private fun EmployeeSalesHistoryContent(
                                         Column {
                                             Text(
                                                 text = when {
+                                                    isConsolidatedRow -> "Total del día • ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"} • $${formatAmount(sale.totalAmount)}"
                                                     isDayClosedRow -> if (sale.quantity > 0L) {
                                                         "Cierre del día • Sobraron ${sale.quantity} ${if (sale.quantity == 1L) "gordita" else "gorditas"}"
                                                     } else {
@@ -980,21 +1308,24 @@ private fun EmployeeSalesHistoryContent(
                                                 color = if (isLunch || isDayClosedRow) amberTint else MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
-                                                text = buildString {
-                                                    append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else "Registrada")
-                                                    if (isDayClosedRow) {
-                                                        append(" • Jornada cerrada")
-                                                    } else if (!isLunch && sale.manualDiscount > 0.005) {
-                                                        append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
+                                                text = when {
+                                                    isConsolidatedRow -> "Resumen consolidado automáticamente (>7 días)"
+                                                    else -> buildString {
+                                                        append(if (sale.soldAtMillis > 0L) timeFormatter.format(Date(sale.soldAtMillis)) else "Registrada")
+                                                        if (isDayClosedRow) {
+                                                            append(" • Jornada cerrada")
+                                                        } else if (!isLunch && sale.manualDiscount > 0.005) {
+                                                            append(" • Desc. -$${formatAmount(sale.manualDiscount)}")
+                                                        }
                                                     }
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (!isLunch && !isDayClosedRow && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (!isConsolidatedRow && !isLunch && !isDayClosedRow && sale.manualDiscount > 0.005) amberTint else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
 
-                                    if (sale.recordedByUid == employeeUid) {
+                                    if (canDeleteRow) {
                                         IconButton(onClick = { onDeleteOwnSale(sale) }) {
                                             Icon(
                                                 imageVector = Icons.Rounded.DeleteOutline,

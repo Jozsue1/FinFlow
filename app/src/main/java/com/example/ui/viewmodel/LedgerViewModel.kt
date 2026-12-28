@@ -20,6 +20,7 @@ import com.example.data.model.LedgerTransaction
 import com.example.data.model.ContributionStatus
 import com.example.data.model.PaymentContribution
 import com.example.data.model.PaymentFrequencyType
+import com.example.data.model.PaymentNonWorkingDay
 import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentPlanFrequency
 import com.example.data.model.PaymentPlanReceipt
@@ -138,7 +139,9 @@ data class PaymentPlanUiModel(
     val pagadoAmount: Double = 0.0,
     val flexiblePaymentFrequency: FlexiblePaymentFrequency = FlexiblePaymentFrequency.NONE,
     val hasContributedInCurrentPeriod: Boolean = false,
-    val currentPeriodContributedAmount: Double = 0.0
+    val currentPeriodContributedAmount: Double = 0.0,
+    val nonWorkingDaysInRemainingCycle: Int = 0,
+    val isTodayNonWorkingDay: Boolean = false
 )
 
 @Immutable
@@ -264,7 +267,9 @@ data class LedgerDashboardData(
     val currentWeekPosDeductions: Double = 0.0,
     val currentWeekGorditas: Long = 0L,
     val currentWeekPaidExpenses: Double = 0.0,
-    val currentWeekPendingExpenses: Double = 0.0
+    val currentWeekPendingExpenses: Double = 0.0,
+    val nonWorkingDays: List<PaymentNonWorkingDay> = emptyList(),
+    val nonWorkingDateKeys: Set<String> = emptySet()
 )
 
 @Immutable
@@ -482,6 +487,14 @@ class LedgerViewModel(
             }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val paymentNonWorkingDaysFlow = _syncRefreshTrigger.flatMapLatest {
+        repository.observePaymentNonWorkingDays(currentUserId)
+            .catch { e ->
+                Log.w(TAG, "Error observing payment non-working days", e)
+            }
+    }
+
     private val _productionPresets = MutableStateFlow<List<ProductionPreset>>(
         ProductionPreset.defaultPresets(currentUserId)
     )
@@ -651,6 +664,10 @@ class LedgerViewModel(
         cachedDashboardByUser[currentUserId]?.cashAccountsSummary?.transfers ?: emptyList()
 
     @Volatile
+    private var baseNonWorkingDays: List<PaymentNonWorkingDay> =
+        cachedDashboardByUser[currentUserId]?.nonWorkingDays ?: emptyList()
+
+    @Volatile
     private var baseHasPendingWrites: Boolean = false
 
     // --- TEMPORARY LOCAL DEVICE MEMORY (INSTANTANEOUS 0ms UI UPDATES) ---
@@ -664,6 +681,7 @@ class LedgerViewModel(
     private val _optimisticallyDeletedContributionIds = MutableStateFlow<Set<String>>(emptySet())
     private val _optimisticallyDeletedTransferIds = MutableStateFlow<Set<String>>(emptySet())
     private val _optimisticallyDeletedCategoryIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticallyDeletedNonWorkingKeys = MutableStateFlow<Set<String>>(emptySet())
 
     private val _optimisticallyUpsertedTxs = MutableStateFlow<Map<String, LedgerTransaction>>(emptyMap())
     private val _optimisticallyUpsertedPlans = MutableStateFlow<Map<String, PaymentPlan>>(emptyMap())
@@ -673,6 +691,7 @@ class LedgerViewModel(
     private val _optimisticallyUpsertedAccounts = MutableStateFlow<Map<String, FinancialAccount>>(emptyMap())
     private val _optimisticallyUpsertedTransfers = MutableStateFlow<Map<String, AccountTransfer>>(emptyMap())
     private val _optimisticallyUpsertedCategories = MutableStateFlow<Map<String, LedgerCategory>>(emptyMap())
+    private val _optimisticallyUpsertedNonWorkingDays = MutableStateFlow<Map<String, PaymentNonWorkingDay>>(emptyMap())
 
     /**
      * Returns the total number of records currently held in temporary local device memory
@@ -723,6 +742,7 @@ class LedgerViewModel(
         val contributionsRef: List<PaymentContribution>,
         val accountsRef: List<FinancialAccount>,
         val transfersRef: List<AccountTransfer>,
+        val nonWorkingDateKeysSnapshot: Set<String>,
         val dayBucket: Long,
         val activeListPlans: List<PaymentPlanUiModel>,
         val planWeekGroups: List<PaymentPlanWeekGroup>,
@@ -980,6 +1000,21 @@ class LedgerViewModel(
                 ).also { cachedTransactionsSlice = it }
             }
 
+            val delNwd = _optimisticallyDeletedNonWorkingKeys.value
+            val upsNwd = _optimisticallyUpsertedNonWorkingDays.value
+            val bNwd = baseNonWorkingDays
+            val effectiveNonWorkingDays = mergeOptimisticList(
+                remoteList = bNwd,
+                deletedIds = delNwd,
+                upsertedMap = upsNwd,
+                idSelector = { it.dateKey.ifBlank { it.id } },
+                comparator = compareBy<PaymentNonWorkingDay> { it.dateKey.ifBlank { it.id } }
+            )
+            val effectiveNonWorkingDateKeys = effectiveNonWorkingDays
+                .map { it.dateKey.ifBlank { it.id } }
+                .filter { PaymentNonWorkingDay.isValidDateKey(it) }
+                .toSet()
+
             val existingPlanSlice = cachedPlansAndAccountsSlice
             val planSlice = if (
                 existingPlanSlice != null &&
@@ -987,6 +1022,7 @@ class LedgerViewModel(
                 existingPlanSlice.contributionsRef === rawContributions &&
                 existingPlanSlice.accountsRef === rawAccounts &&
                 existingPlanSlice.transfersRef === rawTransfers &&
+                existingPlanSlice.nonWorkingDateKeysSnapshot == effectiveNonWorkingDateKeys &&
                 existingPlanSlice.dayBucket == dayBucket
             ) {
                 existingPlanSlice
@@ -994,7 +1030,8 @@ class LedgerViewModel(
                 val planUiModels = buildPaymentPlanUiModels(
                     plans = rawPlans,
                     contributions = rawContributions,
-                    todayMillis = nowMillis
+                    todayMillis = nowMillis,
+                    nonWorkingDateKeys = effectiveNonWorkingDateKeys
                 )
                 val activeListPlans = planUiModels.filter { !it.isMarkedAsPaid }
                 val completedPaidPlans = planUiModels
@@ -1027,6 +1064,7 @@ class LedgerViewModel(
                     contributionsRef = rawContributions,
                     accountsRef = rawAccounts,
                     transfersRef = rawTransfers,
+                    nonWorkingDateKeysSnapshot = effectiveNonWorkingDateKeys,
                     dayBucket = dayBucket,
                     activeListPlans = activeListPlans,
                     planWeekGroups = planWeekGroups,
@@ -1066,7 +1104,9 @@ class LedgerViewModel(
                 currentWeekPosDeductions = txSlice.currentWeekPosDeductions,
                 currentWeekGorditas = txSlice.currentWeekGorditas,
                 currentWeekPaidExpenses = txSlice.currentWeekPaidExpenses,
-                currentWeekPendingExpenses = txSlice.currentWeekPendingExpenses
+                currentWeekPendingExpenses = txSlice.currentWeekPendingExpenses,
+                nonWorkingDays = effectiveNonWorkingDays,
+                nonWorkingDateKeys = effectiveNonWorkingDateKeys
             )
 
             val existingCache = cachedDashboardByUser[currentUserId]
@@ -1707,6 +1747,116 @@ class LedgerViewModel(
                     remoteAguinaldoContributions = remoteList
                     recomputeAguinaldoContributions()
                 }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            paymentNonWorkingDaysFlow.collect { remoteList ->
+                synchronized(stateLock) {
+                    baseNonWorkingDays = remoteList
+                    refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                }
+            }
+        }
+    }
+
+    /**
+     * Toggles a single calendar date ("yyyy-MM-dd") as a non-working day ("día inhábil sin ingresos")
+     * with instantaneous optimistic recalculation and background Firestore sync.
+     */
+    fun togglePaymentNonWorkingDay(dateKey: String, note: String = "") {
+        val cleanKey = dateKey.trim()
+        if (!PaymentNonWorkingDay.isValidDateKey(cleanKey)) return
+        val noonMillis = PaymentPlan.parseDateKeyToLocalNoonMillis(cleanKey) ?: return
+        val cal = Calendar.getInstance().apply { timeInMillis = noonMillis }
+        if (cal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY) {
+            postBanner("Los domingos ya están excluidos automáticamente")
+            return
+        }
+
+        val currentKeys = (dashboardState.value as? UiState.Success)?.data?.nonWorkingDateKeys.orEmpty()
+        val isCurrentlyMarked = cleanKey in currentKeys
+
+        if (isCurrentlyMarked) {
+            synchronized(stateLock) {
+                _optimisticallyUpsertedNonWorkingDays.value = _optimisticallyUpsertedNonWorkingDays.value - cleanKey
+                _optimisticallyDeletedNonWorkingKeys.value = _optimisticallyDeletedNonWorkingKeys.value + cleanKey
+                refreshDashboardStateImmediate(deferPatternsToBackground = true)
+            }
+            launchSyncTask {
+                val result = repository.deletePaymentNonWorkingDay(cleanKey)
+                synchronized(stateLock) {
+                    _optimisticallyDeletedNonWorkingKeys.value = _optimisticallyDeletedNonWorkingKeys.value - cleanKey
+                    if (result.isSuccess) {
+                        baseNonWorkingDays = baseNonWorkingDays.filterNot { (it.dateKey.ifBlank { it.id }) == cleanKey }
+                    }
+                    refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                }
+                result.onFailure {
+                    postBanner("No se pudo actualizar el calendario. Verifica tu conexión.")
+                }
+            }
+        } else {
+            val newItem = PaymentNonWorkingDay(
+                id = cleanKey,
+                userId = currentUserId,
+                dateKey = cleanKey,
+                dateMillis = noonMillis,
+                note = note.trim().take(120)
+            )
+            synchronized(stateLock) {
+                _optimisticallyDeletedNonWorkingKeys.value = _optimisticallyDeletedNonWorkingKeys.value - cleanKey
+                _optimisticallyUpsertedNonWorkingDays.value = _optimisticallyUpsertedNonWorkingDays.value + (cleanKey to newItem)
+                refreshDashboardStateImmediate(deferPatternsToBackground = true)
+            }
+            launchSyncTask {
+                val result = repository.savePaymentNonWorkingDay(newItem)
+                synchronized(stateLock) {
+                    _optimisticallyUpsertedNonWorkingDays.value = _optimisticallyUpsertedNonWorkingDays.value - cleanKey
+                    if (result.isSuccess) {
+                        baseNonWorkingDays = baseNonWorkingDays
+                            .filterNot { (it.dateKey.ifBlank { it.id }) == cleanKey } + newItem
+                    }
+                    refreshDashboardStateImmediate(deferPatternsToBackground = true)
+                }
+                result.onFailure {
+                    postBanner("No se pudo guardar el día inhábil. Verifica tu conexión.")
+                }
+            }
+        }
+    }
+
+    /**
+     * Clears a batch of non-working days (e.g. clearing this week's or all upcoming non-working days).
+     */
+    fun clearPaymentNonWorkingDays(dateKeysToRemove: Set<String>) {
+        val validKeys = dateKeysToRemove
+            .map { it.trim() }
+            .filter { PaymentNonWorkingDay.isValidDateKey(it) }
+            .toSet()
+        if (validKeys.isEmpty()) return
+
+        synchronized(stateLock) {
+            _optimisticallyUpsertedNonWorkingDays.value = _optimisticallyUpsertedNonWorkingDays.value - validKeys
+            _optimisticallyDeletedNonWorkingKeys.value = _optimisticallyDeletedNonWorkingKeys.value + validKeys
+            refreshDashboardStateImmediate(deferPatternsToBackground = true)
+        }
+        launchSyncTask {
+            val succeeded = mutableSetOf<String>()
+            for (key in validKeys) {
+                val res = repository.deletePaymentNonWorkingDay(key)
+                if (res.isSuccess) succeeded.add(key)
+            }
+            synchronized(stateLock) {
+                _optimisticallyDeletedNonWorkingKeys.value = _optimisticallyDeletedNonWorkingKeys.value - validKeys
+                if (succeeded.isNotEmpty()) {
+                    baseNonWorkingDays = baseNonWorkingDays.filterNot { (it.dateKey.ifBlank { it.id }) in succeeded }
+                }
+                refreshDashboardStateImmediate(deferPatternsToBackground = true)
+            }
+            if (succeeded.size < validKeys.size) {
+                postBanner("Algunos días no se pudieron actualizar. Verifica tu conexión.")
+            } else {
+                postBanner("Calendario actualizado • Cálculo diario recalculado")
             }
         }
     }
@@ -5018,9 +5168,11 @@ class LedgerViewModel(
             val planStartDay = PaymentPlan.startOfDayMillis(
                 if (planUi.plan.startDateMillis > 0L) planUi.plan.startDateMillis else todayStart
             ).coerceAtMost(planDueDay)
+            val activeNonWorkingKeys = (dashboardState.value as? UiState.Success)?.data?.nonWorkingDateKeys.orEmpty()
             val totalCycleDays = PaymentPlan.countBusinessDaysMonToSat(
                 fromMillis = planStartDay,
-                toMillis = planDueDay
+                toMillis = planDueDay,
+                nonWorkingDateKeys = activeNonWorkingKeys
             ).coerceAtLeast(1)
             val baseDailyRounded10 = PaymentPlan.roundToNearestTen(planUi.plan.totalAmount / totalCycleDays.toDouble())
             val positiveContribsCount = planUi.contributions.count { it.amount > 0.0 }
@@ -6732,7 +6884,8 @@ class LedgerViewModel(
         fun buildPaymentPlanUiModels(
             plans: List<PaymentPlan>,
             contributions: List<PaymentContribution>,
-            todayMillis: Long = System.currentTimeMillis()
+            todayMillis: Long = System.currentTimeMillis(),
+            nonWorkingDateKeys: Set<String> = emptySet()
         ): List<PaymentPlanUiModel> {
             if (plans.isEmpty()) return emptyList()
             val contribsByPlan = contributions.groupBy { it.planId }
@@ -6925,18 +7078,35 @@ class LedgerViewModel(
                         !hasEarlierActiveInstallment
                 }
 
-                // Calculate remaining business days (Monday through Saturday) from today (or effectiveStartDate if in future)
-                // up to dueDate for the plan so overdue or due-today plans require their remaining balance today.
+                // Calculate remaining working days (Monday through Saturday, excluding user-marked non-working days)
+                // from today (or effectiveStartDate if in future) up to dueDate for the plan.
                 val remainingCycleFromDay = maxOf(todayStart, effectivePlanStartDay)
+                val todayDateKey = PaymentPlan.dateKeyForMillis(todayStart)
+                val isTodayMarkedNonWorking = nonWorkingDateKeys.isNotEmpty() && todayDateKey in nonWorkingDateKeys
+                val remainingWorkingDaysRaw = if (remainingCycleFromDay > planDueDay) {
+                    0
+                } else {
+                    PaymentPlan.countRawWorkingDaysMonToSat(
+                        fromMillis = remainingCycleFromDay,
+                        toMillis = planDueDay,
+                        nonWorkingDateKeys = nonWorkingDateKeys
+                    )
+                }
+                val nonWorkingInRemainingCycle = if (remainingCycleFromDay > planDueDay) {
+                    0
+                } else {
+                    PaymentPlan.countCustomNonWorkingDaysInRange(
+                        fromMillis = remainingCycleFromDay,
+                        toMillis = planDueDay,
+                        nonWorkingDateKeys = nonWorkingDateKeys
+                    )
+                }
                 val businessDays = if (isFlexMinPlan) {
                     kotlin.math.ceil(remaining / flexMinAmount).toInt().coerceAtLeast(1)
                 } else if (remainingCycleFromDay > planDueDay) {
                     1
                 } else {
-                    PaymentPlan.countBusinessDaysMonToSat(
-                        fromMillis = remainingCycleFromDay,
-                        toMillis = planDueDay
-                    ).coerceAtLeast(1)
+                    remainingWorkingDaysRaw.coerceAtLeast(1)
                 }
 
                 val rawDaily = if (isCompleted) {
@@ -6948,7 +7118,8 @@ class LedgerViewModel(
                 }
                 val totalCycleBusinessDays = PaymentPlan.countBusinessDaysMonToSat(
                     fromMillis = effectivePlanStartDay,
-                    toMillis = planDueDay
+                    toMillis = planDueDay,
+                    nonWorkingDateKeys = nonWorkingDateKeys
                 ).coerceAtLeast(1)
                 val baseDailyRounded10 = PaymentPlan.roundToNearestTen(
                     plan.totalAmount / totalCycleBusinessDays.toDouble()
@@ -6973,10 +7144,17 @@ class LedgerViewModel(
 
                 // Only include accounts with a fixed daily schedule that have begun their contribution cycle;
                 // flexible minimum-payment plans do not enforce a rigid daily obligation in "Total a aportar hoy".
-                // When an account is due today or overdue and still has unpaid balance, a partial payment today
-                // does NOT fulfill today's liquidation requirement.
+                // When today is explicitly marked as a non-working day ("sin ingresos") and the plan is not overdue/due today
+                // (still has remaining working days ahead), today's expected contribution prompt is $0.
                 val todayFulfilledByPartial = hasContributedToday && !isOverdueOrDueToday
-                val todayPrompt = if (isCompleted || isFlexMinPlan || todayFulfilledByPartial || !hasStartedCycle) {
+                val skipPromptForNonWorkingToday = isTodayMarkedNonWorking && !isOverdueOrDueToday && remainingWorkingDaysRaw > 0
+                val todayPrompt = if (
+                    isCompleted ||
+                    isFlexMinPlan ||
+                    todayFulfilledByPartial ||
+                    !hasStartedCycle ||
+                    skipPromptForNonWorkingToday
+                ) {
                     0.0
                 } else {
                     rounded10
@@ -7031,7 +7209,8 @@ class LedgerViewModel(
                 val trafficLights = PaymentPlan.buildWeekTrafficLightIndicators(
                     plan = planWithSyncedPaid,
                     contributions = planContribs,
-                    todayMillis = todayMillis
+                    todayMillis = todayMillis,
+                    nonWorkingDateKeys = nonWorkingDateKeys
                 )
                 val (dueYear, dueWeek) = LedgerTransaction.computeYearAndWeek(normalizedDueMillis)
 
@@ -7078,7 +7257,9 @@ class LedgerViewModel(
                     pagadoAmount = pagadoSum,
                     flexiblePaymentFrequency = flexFreq,
                     hasContributedInCurrentPeriod = hasContributedInPeriod,
-                    currentPeriodContributedAmount = currentPeriodContributedSum
+                    currentPeriodContributedAmount = currentPeriodContributedSum,
+                    nonWorkingDaysInRemainingCycle = nonWorkingInRemainingCycle,
+                    isTodayNonWorkingDay = isTodayMarkedNonWorking
                 )
             }
         }

@@ -11,6 +11,7 @@ import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.ContributionStatus
 import com.example.data.model.PaymentContribution
+import com.example.data.model.PaymentNonWorkingDay
 import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentPlanReceipt
 import com.example.data.model.PaymentPlanStatus
@@ -2408,6 +2409,138 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         require(contributionId.isNotBlank()) { "Aguinaldo contribution ID must not be blank" }
         val docRef = db.collection("users").document(uid)
             .collection("aguinaldo_contributions").document(contributionId)
+        return try {
+            docRef.delete().awaitWithOfflineSupport()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // --- PAYMENT CALENDAR NON-WORKING DAYS ("DÍAS INHÁBILES") ---
+
+    private fun parsePaymentNonWorkingDayDocument(
+        doc: DocumentSnapshot,
+        fallbackUserId: String
+    ): PaymentNonWorkingDay? {
+        if (!doc.exists()) return null
+        val fallbackKey = doc.id.trim()
+        return try {
+            val raw = doc.toObject(
+                PaymentNonWorkingDay::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            if (raw != null) {
+                val resolvedKey = raw.dateKey.trim().ifBlank { fallbackKey }
+                if (!PaymentNonWorkingDay.isValidDateKey(resolvedKey)) return null
+                raw.copy(
+                    id = resolvedKey,
+                    userId = raw.userId.ifBlank { fallbackUserId },
+                    dateKey = resolvedKey,
+                    dateMillis = raw.dateMillis.takeIf { it > 0L }
+                        ?: PaymentPlan.parseDateKeyToLocalNoonMillis(resolvedKey)
+                        ?: System.currentTimeMillis()
+                )
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            try {
+                val data = doc.data ?: return null
+                val resolvedKey = (data["dateKey"] as? String)?.trim()?.ifBlank { fallbackKey } ?: fallbackKey
+                if (!PaymentNonWorkingDay.isValidDateKey(resolvedKey)) return null
+                PaymentNonWorkingDay(
+                    id = resolvedKey,
+                    userId = (data["userId"] as? String)?.ifBlank { fallbackUserId } ?: fallbackUserId,
+                    dateKey = resolvedKey,
+                    dateMillis = (data["dateMillis"] as? Number)?.toLong()?.takeIf { it > 0L }
+                        ?: PaymentPlan.parseDateKeyToLocalNoonMillis(resolvedKey)
+                        ?: System.currentTimeMillis(),
+                    note = (data["note"] as? String).orEmpty(),
+                    createdAt = doc.getTimestamp("createdAt"),
+                    updatedAt = doc.getTimestamp("updatedAt")
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun observePaymentNonWorkingDays(userId: String): Flow<List<PaymentNonWorkingDay>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        val path = "users/$userId/payment_non_working_days"
+        emitAll(
+            db.collection("users").document(userId).collection("payment_non_working_days")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.mapNotNull { doc -> parsePaymentNonWorkingDayDocument(doc, userId) } }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<com.google.firebase.firestore.FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    try {
+                        val cached = db.collection("users").document(userId)
+                            .collection("payment_non_working_days")
+                            .get(Source.CACHE).await()
+                        emit(cached.documents.mapNotNull { doc -> parsePaymentNonWorkingDayDocument(doc, userId) })
+                    } catch (_: Exception) {
+                        throw error
+                    }
+                }
+        )
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun savePaymentNonWorkingDay(day: PaymentNonWorkingDay): Result<String> {
+        val uid = requireUserId()
+        val cleanKey = day.dateKey.trim().ifBlank { day.id.trim() }
+        require(PaymentNonWorkingDay.isValidDateKey(cleanKey)) {
+            "dateKey must be in yyyy-MM-dd format"
+        }
+        val docRef = db.collection("users").document(uid)
+            .collection("payment_non_working_days").document(cleanKey)
+        val normalized = day.copy(
+            id = cleanKey,
+            userId = uid,
+            dateKey = cleanKey,
+            dateMillis = day.dateMillis.takeIf { it > 0L }
+                ?: PaymentPlan.parseDateKeyToLocalNoonMillis(cleanKey)
+                ?: PaymentPlan.normalizeCalendarDateMillis(System.currentTimeMillis()),
+            note = day.note.trim().take(120)
+        )
+        return try {
+            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
+            val existsAlready = cachedSnap?.exists() == true ||
+                day.createdAt != null ||
+                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            if (existsAlready) {
+                docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
+            } else {
+                docRef.set(normalized.toCreateMap(uid)).awaitWithOfflineSupport()
+            }
+            Result.success(cleanKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePaymentNonWorkingDay(dateKey: String): Result<Unit> {
+        val uid = requireUserId()
+        val cleanKey = dateKey.trim()
+        require(PaymentNonWorkingDay.isValidDateKey(cleanKey)) {
+            "dateKey must be in yyyy-MM-dd format"
+        }
+        val docRef = db.collection("users").document(uid)
+            .collection("payment_non_working_days").document(cleanKey)
         return try {
             docRef.delete().awaitWithOfflineSupport()
             Result.success(Unit)

@@ -107,7 +107,8 @@ enum class TrafficLightStatus {
     GREEN,
     RED,
     TODAY_PENDING,
-    INACTIVE
+    INACTIVE,
+    NON_WORKING
 }
 
 @Immutable
@@ -856,24 +857,142 @@ data class PaymentPlan(
         }
 
         /**
-         * Counts the number of business days (Monday through Saturday, excluding Sunday)
-         * between [fromMillis] and [toMillis] inclusive.
+         * Formats [millis] into a local calendar date key ("yyyy-MM-dd") safely without SimpleDateFormat contention.
          */
-        fun countBusinessDaysMonToSat(fromMillis: Long, toMillis: Long): Int {
+        fun dateKeyForMillis(millis: Long): String {
+            val cal = Calendar.getInstance().apply { timeInMillis = millis }
+            val year = cal.get(Calendar.YEAR)
+            val month = cal.get(Calendar.MONTH) + 1
+            val day = cal.get(Calendar.DAY_OF_MONTH)
+            return String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+        }
+
+        /**
+         * Parses a "yyyy-MM-dd" date key into local 12:00:00 noon epoch milliseconds.
+         */
+        fun parseDateKeyToLocalNoonMillis(dateKey: String): Long? {
+            val parts = dateKey.trim().split("-")
+            if (parts.size != 3) return null
+            val year = parts[0].toIntOrNull() ?: return null
+            val month = parts[1].toIntOrNull() ?: return null
+            val day = parts[2].toIntOrNull() ?: return null
+            if (year !in 2000..2100 || month !in 1..12 || day !in 1..31) return null
+            return Calendar.getInstance().apply {
+                clear()
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month - 1)
+                set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, 12)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        /**
+         * Returns true if [millis] falls on Sunday or on a date key explicitly marked as non-working.
+         */
+        fun isNonWorkingDay(millis: Long, nonWorkingDateKeys: Set<String>): Boolean {
+            val cal = Calendar.getInstance().apply { timeInMillis = millis }
+            if (cal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY) return true
+            if (nonWorkingDateKeys.isEmpty()) return false
+            val key = String.format(
+                Locale.US,
+                "%04d-%02d-%02d",
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH)
+            )
+            return key in nonWorkingDateKeys
+        }
+
+        /**
+         * Counts the exact number of working days (Monday through Saturday, excluding Sundays and
+         * any user-selected [nonWorkingDateKeys]) between [fromMillis] and [toMillis] inclusive.
+         * May return 0 if every day in the range is Sunday or marked non-working.
+         */
+        fun countRawWorkingDaysMonToSat(
+            fromMillis: Long,
+            toMillis: Long,
+            nonWorkingDateKeys: Set<String> = emptySet()
+        ): Int {
             val startDay = startOfDayMillis(fromMillis)
             val endDay = startOfDayMillis(toMillis)
-            if (endDay < startDay) return 1
+            if (endDay < startDay) return 0
 
             val cal = Calendar.getInstance().apply { timeInMillis = startDay }
             var count = 0
             while (cal.timeInMillis <= endDay) {
                 val dow = cal.get(Calendar.DAY_OF_WEEK)
                 if (dow != Calendar.SUNDAY) {
-                    count++
+                    val isCustomOff = nonWorkingDateKeys.isNotEmpty() && String.format(
+                        Locale.US,
+                        "%04d-%02d-%02d",
+                        cal.get(Calendar.YEAR),
+                        cal.get(Calendar.MONTH) + 1,
+                        cal.get(Calendar.DAY_OF_MONTH)
+                    ) in nonWorkingDateKeys
+                    if (!isCustomOff) {
+                        count++
+                    }
                 }
                 cal.add(Calendar.DAY_OF_YEAR, 1)
             }
-            return count.coerceAtLeast(1)
+            return count
+        }
+
+        /**
+         * Counts how many user-selected [nonWorkingDateKeys] (Mon-Sat) fall inside [fromMillis]..[toMillis] inclusive.
+         */
+        fun countCustomNonWorkingDaysInRange(
+            fromMillis: Long,
+            toMillis: Long,
+            nonWorkingDateKeys: Set<String>
+        ): Int {
+            if (nonWorkingDateKeys.isEmpty()) return 0
+            val startDay = startOfDayMillis(fromMillis)
+            val endDay = startOfDayMillis(toMillis)
+            if (endDay < startDay) return 0
+
+            val cal = Calendar.getInstance().apply { timeInMillis = startDay }
+            var count = 0
+            while (cal.timeInMillis <= endDay) {
+                val dow = cal.get(Calendar.DAY_OF_WEEK)
+                if (dow != Calendar.SUNDAY) {
+                    val key = String.format(
+                        Locale.US,
+                        "%04d-%02d-%02d",
+                        cal.get(Calendar.YEAR),
+                        cal.get(Calendar.MONTH) + 1,
+                        cal.get(Calendar.DAY_OF_MONTH)
+                    )
+                    if (key in nonWorkingDateKeys) {
+                        count++
+                    }
+                }
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return count
+        }
+
+        /**
+         * Counts the number of business days (Monday through Saturday, excluding Sunday and
+         * any user-selected [nonWorkingDateKeys]) between [fromMillis] and [toMillis] inclusive,
+         * guaranteed to be at least 1 for safe daily division.
+         */
+        fun countBusinessDaysMonToSat(
+            fromMillis: Long,
+            toMillis: Long,
+            nonWorkingDateKeys: Set<String> = emptySet()
+        ): Int {
+            val startDay = startOfDayMillis(fromMillis)
+            val endDay = startOfDayMillis(toMillis)
+            if (endDay < startDay) return 1
+            return countRawWorkingDaysMonToSat(
+                fromMillis = startDay,
+                toMillis = endDay,
+                nonWorkingDateKeys = nonWorkingDateKeys
+            ).coerceAtLeast(1)
         }
 
         fun advanceDateByFrequency(
@@ -904,7 +1023,8 @@ data class PaymentPlan(
             plan: PaymentPlan,
             contributions: List<PaymentContribution>,
             todayMillis: Long = System.currentTimeMillis(),
-            effectiveStartOverrideMillis: Long? = null
+            effectiveStartOverrideMillis: Long? = null,
+            nonWorkingDateKeys: Set<String> = emptySet()
         ): List<DayTrafficLightIndicator> {
             val todayStart = startOfDayMillis(todayMillis)
             val dueStart = startOfDayMillis(plan.dueDateMillis)
@@ -955,11 +1075,13 @@ data class PaymentPlan(
                     val isCompletedPlan = (plan.totalAmount - plan.paidAmount) <= 0.009 &&
                         dayStartMillis in effectivePlanStart..todayStart
                     val isTodayFlag = isSameCalendarDay(dayStartMillis, todayStart)
+                    val isMarkedNonWorking = nonWorkingDateKeys.isNotEmpty() &&
+                        dateKeyForMillis(dayStartMillis) in nonWorkingDateKeys
 
-                    val lightStatus = if (daySum > 0.0 || isCompletedPlan) {
-                        TrafficLightStatus.GREEN
-                    } else {
-                        TrafficLightStatus.RED
+                    val lightStatus = when {
+                        daySum > 0.0 || isCompletedPlan -> TrafficLightStatus.GREEN
+                        isMarkedNonWorking -> TrafficLightStatus.NON_WORKING
+                        else -> TrafficLightStatus.RED
                     }
 
                     indicators.add(
@@ -2885,5 +3007,57 @@ data class PayrollRecord(
         )
     }
 }
+
+/**
+ * Represents a user-configured non-working calendar day ("día inhábil sin ingresos")
+ * excluded when calculating Payment Plan daily savings targets.
+ * Stored in Firestore at `/users/{userId}/payment_non_working_days/{dateKey}`.
+ */
+@Keep
+@Immutable
+@IgnoreExtraProperties
+data class PaymentNonWorkingDay(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val dateKey: String = "",
+    val dateMillis: Long = 0L,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(overrideUserId: String = userId): Map<String, Any> {
+        val cleanKey = dateKey.trim().ifBlank { id.trim() }
+        val resolvedMillis = dateMillis.takeIf { it > 0L }
+            ?: PaymentPlan.parseDateKeyToLocalNoonMillis(cleanKey)
+            ?: PaymentPlan.normalizeCalendarDateMillis(System.currentTimeMillis())
+        return mapOf(
+            "userId" to overrideUserId.ifBlank { userId },
+            "dateKey" to cleanKey,
+            "dateMillis" to resolvedMillis,
+            "note" to note.trim().take(120),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun toUpdateMap(): Map<String, Any> {
+        val cleanKey = dateKey.trim().ifBlank { id.trim() }
+        val resolvedMillis = dateMillis.takeIf { it > 0L }
+            ?: PaymentPlan.parseDateKeyToLocalNoonMillis(cleanKey)
+            ?: PaymentPlan.normalizeCalendarDateMillis(System.currentTimeMillis())
+        return mapOf(
+            "dateMillis" to resolvedMillis,
+            "note" to note.trim().take(120),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    companion object {
+        private val DATE_KEY_REGEX = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+        fun isValidDateKey(raw: String): Boolean = DATE_KEY_REGEX.matches(raw.trim())
+    }
+}
+
 
 

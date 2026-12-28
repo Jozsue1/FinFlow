@@ -349,21 +349,31 @@ service cloud.firestore {
              isNumber(data.unitPrice) && data.unitPrice >= 0 && data.unitPrice <= 10000 &&
              (!('lunchEntry' in data) || data.lunchEntry is bool) &&
              (!('dayClosedEntry' in data) || data.dayClosedEntry is bool) &&
+             (!('dailySummaryEntry' in data) || data.dailySummaryEntry is bool) &&
              (!('manualDiscount' in data) || (isNumber(data.manualDiscount) && data.manualDiscount >= 0 && data.manualDiscount <= 10000)) &&
              (
                (('lunchEntry' in data) && data.lunchEntry == true &&
                 (!('dayClosedEntry' in data) || data.dayClosedEntry == false) &&
+                (!('dailySummaryEntry' in data) || data.dailySummaryEntry == false) &&
                 data.quantity >= 1 && data.quantity <= 50 &&
                 isNumber(data.totalAmount) && data.totalAmount == 0 &&
                 (!('manualDiscount' in data) || data.manualDiscount == 0)) ||
                (('dayClosedEntry' in data) && data.dayClosedEntry == true &&
                 (!('lunchEntry' in data) || data.lunchEntry == false) &&
+                (!('dailySummaryEntry' in data) || data.dailySummaryEntry == false) &&
                 data.quantity >= 0 && data.quantity <= 10000 &&
                 isNumber(data.totalAmount) && data.totalAmount == 0 &&
                 (!('manualDiscount' in data) || data.manualDiscount == 0) &&
                 data.hasGpsFix == false && data.latitude == 0 && data.longitude == 0) ||
+               (('dailySummaryEntry' in data) && data.dailySummaryEntry == true &&
+                (!('lunchEntry' in data) || data.lunchEntry == false) &&
+                (!('dayClosedEntry' in data) || data.dayClosedEntry == false) &&
+                data.quantity >= 0 && data.quantity <= 10000 &&
+                isNumber(data.totalAmount) && data.totalAmount >= 0 && data.totalAmount <= 500000 &&
+                data.hasGpsFix == false && data.latitude == 0 && data.longitude == 0) ||
                ((!('lunchEntry' in data) || data.lunchEntry == false) &&
                 (!('dayClosedEntry' in data) || data.dayClosedEntry == false) &&
+                (!('dailySummaryEntry' in data) || data.dailySummaryEntry == false) &&
                 data.quantity >= 1 && data.quantity <= 500 &&
                 isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 500000)
              ) &&
@@ -395,6 +405,13 @@ service cloud.firestore {
              (!('pendingPayrollCount' in data) || (isNumber(data.pendingPayrollCount) && data.pendingPayrollCount >= 0 && data.pendingPayrollCount <= 100)) &&
              (!('pendingPayrollLabel' in data) || (data.pendingPayrollLabel is string && data.pendingPayrollLabel.size() <= 140)) &&
              (!('lunchPieces' in data) || (isNumber(data.lunchPieces) && data.lunchPieces >= 0 && data.lunchPieces <= 50)) &&
+             (!('confirmedLocked' in data) || data.confirmedLocked is bool) &&
+             (!('adminOverrideActive' in data) || data.adminOverrideActive is bool) &&
+             (!('adminOverrideSoldPieces' in data) || (isNumber(data.adminOverrideSoldPieces) && data.adminOverrideSoldPieces >= 0 && data.adminOverrideSoldPieces <= 10000)) &&
+             (!('adminOverrideLunchPieces' in data) || (isNumber(data.adminOverrideLunchPieces) && data.adminOverrideLunchPieces >= 0 && data.adminOverrideLunchPieces <= 50)) &&
+             (!('adminOverrideLeftoverPieces' in data) || (isNumber(data.adminOverrideLeftoverPieces) && data.adminOverrideLeftoverPieces >= 0 && data.adminOverrideLeftoverPieces <= 10000)) &&
+             (!('adminOverrideRevenue' in data) || (isNumber(data.adminOverrideRevenue) && data.adminOverrideRevenue >= 0 && data.adminOverrideRevenue <= 500000)) &&
+             (!('adminOverrideAtMillis' in data) || (isNumber(data.adminOverrideAtMillis) && data.adminOverrideAtMillis >= 0)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -408,6 +425,19 @@ service cloud.firestore {
              data.encryptedChunkBase64 is string && data.encryptedChunkBase64.size() >= 24 && data.encryptedChunkBase64.size() <= 920000 &&
              data.ivBase64 is string && data.ivBase64.size() >= 12 && data.ivBase64.size() <= 64 &&
              isNumber(data.aadVersion) && data.aadVersion >= 1 && data.aadVersion <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDateKeyId(id) {
+      return id is string && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidPaymentNonWorkingDay(data, userId, dateKey) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId == userId &&
+             data.dateKey is string && data.dateKey == dateKey && isValidDateKeyId(data.dateKey) &&
+             isNumber(data.dateMillis) && data.dateMillis > 0 &&
+             data.note is string && data.note.size() <= 120 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -1076,7 +1106,7 @@ service cloud.firestore {
                          request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid);
       }
 
-      // 19. POS Quick Sales (Josué GPS + Registered Employee POS Sales synced live to Admin Monitor)
+      // 19. POS Quick Sales (Admin + Registered Employee POS Sales synced live to Admin Monitor)
       match /pos_route_sales/{saleId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (
                       request.auth.uid == userId ||
@@ -1101,12 +1131,16 @@ service cloud.firestore {
                            'unitPrice', 'totalAmount', 'latitude', 'longitude',
                            'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
                            'recordedByUid', 'recordedByEmail', 'recordedByName',
-                           'lunchEntry', 'dayClosedEntry', 'manualDiscount',
+                           'lunchEntry', 'dayClosedEntry', 'dailySummaryEntry', 'manualDiscount',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidPosRouteSale(incoming(), userId) && (
                            request.auth.uid == userId ||
                            (isActiveEmployeeForPos(userId, incoming().posKey) &&
+                            (!('dailySummaryEntry' in incoming()) || incoming().dailySummaryEntry == false) &&
+                            !(('confirmedLocked' in get(employeeAccessPath()).data) &&
+                              get(employeeAccessPath()).data.confirmedLocked == true &&
+                              get(employeeAccessPath()).data.assignedDateKey == incoming().dateKey) &&
                             incoming().hasGpsFix == false &&
                             incoming().latitude == 0 &&
                             incoming().longitude == 0 &&
@@ -1124,16 +1158,54 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'quantity', 'unitPrice', 'totalAmount', 'latitude', 'longitude',
-                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'dayClosedEntry', 'manualDiscount', 'updatedAt'
+                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'dayClosedEntry',
+                           'dailySummaryEntry', 'manualDiscount', 'updatedAt'
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (
                          (request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid)) ||
                          (resource != null &&
                           isActiveEmployeeForPos(userId, existing().posKey) &&
+                          (!('dailySummaryEntry' in existing()) || existing().dailySummaryEntry == false) &&
+                          !(('confirmedLocked' in get(employeeAccessPath()).data) &&
+                            get(employeeAccessPath()).data.confirmedLocked == true &&
+                            get(employeeAccessPath()).data.assignedDateKey == existing().dateKey) &&
                           'recordedByUid' in existing() &&
                           existing().recordedByUid == request.auth.uid)
                        );
+      }
+
+      // 21. Payment Calendar Non-Working Days (Días Inhábiles sin ingresos)
+      match /payment_non_working_days/{dateKey} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidDateKeyId(dateKey) &&
+                      request.auth.uid == userId;
+
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() && isValidId(userId) && isValidDateKeyId(dateKey) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'dateMillis', 'note', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'dateMillis', 'note', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPaymentNonWorkingDay(incoming(), userId, dateKey);
+
+        allow update: if isSignedIn() && isValidId(userId) && isValidDateKeyId(dateKey) &&
+                         request.auth.uid == userId &&
+                         existing().userId == request.auth.uid &&
+                         isValidPaymentNonWorkingDay(incoming(), userId, dateKey) &&
+                         incoming().userId == existing().userId &&
+                         incoming().dateKey == existing().dateKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dateMillis', 'note', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidDateKeyId(dateKey) &&
+                         request.auth.uid == userId &&
+                         (resource == null || existing().userId == request.auth.uid);
       }
     }
 
@@ -1159,6 +1231,10 @@ service cloud.firestore {
                          'hasPendingPayroll', 'pendingPayrollAmount',
                          'pendingPayrollCount', 'pendingPayrollLabel',
                          'lunchPieces',
+                         'confirmedLocked', 'adminOverrideActive',
+                         'adminOverrideSoldPieces', 'adminOverrideLunchPieces',
+                         'adminOverrideLeftoverPieces', 'adminOverrideRevenue',
+                         'adminOverrideAtMillis',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidPosEmployeeAccess(incoming(), emailId);
@@ -1173,7 +1249,12 @@ service cloud.firestore {
                          'employeeId', 'employeeName', 'posKey', 'posName',
                          'unitPrice', 'assignedDailyPieces', 'assignedDateKey',
                          'isActive', 'hasPendingPayroll', 'pendingPayrollAmount',
-                         'pendingPayrollCount', 'pendingPayrollLabel', 'lunchPieces', 'updatedAt'
+                         'pendingPayrollCount', 'pendingPayrollLabel', 'lunchPieces',
+                         'confirmedLocked', 'adminOverrideActive',
+                         'adminOverrideSoldPieces', 'adminOverrideLunchPieces',
+                         'adminOverrideLeftoverPieces', 'adminOverrideRevenue',
+                         'adminOverrideAtMillis',
+                         'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidEmailDocId(emailId) &&

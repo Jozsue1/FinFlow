@@ -26,6 +26,7 @@ data class EmployeeDayHistoryGroup(
     val dateKey: String,
     val displayDate: String,
     val isToday: Boolean,
+    val isConsolidatedSummary: Boolean = false,
     val totalPieces: Long,
     val totalRevenue: Double,
     val salesCount: Int,
@@ -55,11 +56,16 @@ data class EmployeePosUiState(
     val todaySalesCount: Int = 0,
     val todaySales: List<PosRouteSale> = emptyList(),
     val historyByDay: List<EmployeeDayHistoryGroup> = emptyList(),
+    val isAdminOverrideSyncedToday: Boolean = false,
     val lastSaleFeedback: String? = null,
     val errorMessage: String? = null
 ) {
     val configuredLunchPieces: Long
         get() = access.lunchPieces.coerceIn(0L, 50L)
+
+    val isConfirmedLockedToday: Boolean
+        get() = access.confirmedLocked &&
+            (access.assignedDateKey.isBlank() || access.assignedDateKey == todayDateKey)
 
     val isLunchActiveToday: Boolean
         get() = lunchPiecesToday > 0L
@@ -75,7 +81,11 @@ data class EmployeePosUiState(
         get() = (soldTodayPieces + lunchPiecesToday).coerceAtLeast(0L)
 
     val remainingPieces: Long
-        get() = (assignedDailyPieces - accountedTodayPieces).coerceAtLeast(0L)
+        get() = if (isDayClosedToday || isConfirmedLockedToday) {
+            closedLeftoverPiecesToday.coerceAtLeast(0L)
+        } else {
+            (assignedDailyPieces - accountedTodayPieces).coerceAtLeast(0L)
+        }
 
     val progressFraction: Float
         get() = if (assignedDailyPieces > 0L) {
@@ -137,6 +147,7 @@ class EmployeePosViewModel(
                 .collect { liveAccess ->
                     val effective = liveAccess ?: fallback
                     _uiState.update { it.copy(access = effective) }
+                    recomputeSalesState(latestPosSales)
                     if (effective.ownerUserId.isNotBlank() && effective.posKey.isNotBlank()) {
                         startObservingPosSales(effective.ownerUserId, effective.posKey)
                     }
@@ -182,26 +193,61 @@ class EmployeePosViewModel(
 
     private fun recomputeSalesState(posSales: List<PosRouteSale>) {
         val todayKey = PosRouteSale.todayDateKey()
+        val access = _uiState.value.access
         val todayList = posSales.filter { it.dateKey == todayKey }
-        val todayPaidSales = todayList.filter { !it.lunchEntry && !it.dayClosedEntry }
-        val todayLunchPieces = todayList.filter { it.lunchEntry }.sumOf { it.quantity }
+        val todayPaidSales = todayList.filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
+        val rawLunchPieces = todayList.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }
         val closeEntry = todayList.firstOrNull { it.dayClosedEntry }
         val todayDiscountTotal = todayPaidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
         val todayDiscountCount = todayPaidSales.count { it.manualDiscount > 0.005 }
+        val rawSoldPieces = todayPaidSales.sumOf { it.quantity }
+        val rawSoldRevenue = todayPaidSales.sumOf { it.totalAmount }
+
+        val accessIsForToday = access.assignedDateKey.isBlank() || access.assignedDateKey == todayKey
+        val isConfirmedToday = accessIsForToday && access.confirmedLocked
+        val latestTodaySaleMs = todayList.maxOfOrNull { it.soldAtMillis } ?: 0L
+        val useAdminOverride = accessIsForToday && (
+            isConfirmedToday ||
+                (access.adminOverrideActive && access.adminOverrideAtMillis >= latestTodaySaleMs)
+            )
+
+        val effectiveSoldPieces = if (useAdminOverride) {
+            access.adminOverrideSoldPieces.coerceAtLeast(0L)
+        } else {
+            rawSoldPieces
+        }
+        val effectiveLunchPieces = if (useAdminOverride) {
+            access.adminOverrideLunchPieces.coerceIn(0L, 50L)
+        } else {
+            rawLunchPieces
+        }
+        val effectiveSoldRevenue = if (useAdminOverride) {
+            access.adminOverrideRevenue.coerceAtLeast(0.0)
+        } else {
+            rawSoldRevenue
+        }
+        val effectiveIsDayClosed = (closeEntry != null) || isConfirmedToday
+        val effectiveClosedLeftover = when {
+            useAdminOverride -> access.adminOverrideLeftoverPieces.coerceAtLeast(0L)
+            closeEntry != null -> closeEntry.quantity.coerceAtLeast(0L)
+            else -> 0L
+        }
+
         val grouped = groupSalesByDay(posSales, todayKey)
         _uiState.update { state ->
             state.copy(
                 isLoading = false,
                 todayDateKey = todayKey,
                 todaySales = todayList,
-                soldTodayPieces = todayPaidSales.sumOf { it.quantity },
-                lunchPiecesToday = todayLunchPieces,
-                isDayClosedToday = closeEntry != null,
-                closedLeftoverPiecesToday = closeEntry?.quantity?.coerceAtLeast(0L) ?: 0L,
-                soldTodayRevenue = todayPaidSales.sumOf { it.totalAmount },
+                soldTodayPieces = effectiveSoldPieces,
+                lunchPiecesToday = effectiveLunchPieces,
+                isDayClosedToday = effectiveIsDayClosed,
+                closedLeftoverPiecesToday = effectiveClosedLeftover,
+                soldTodayRevenue = effectiveSoldRevenue,
                 todayManualDiscountTotal = todayDiscountTotal,
                 todayDiscountedSalesCount = todayDiscountCount,
                 todaySalesCount = todayPaidSales.size,
+                isAdminOverrideSyncedToday = useAdminOverride,
                 historyByDay = grouped
             )
         }
@@ -221,8 +267,9 @@ class EmployeePosViewModel(
             .sortedByDescending { it.key }
             .map { (dateKey, daySales) ->
                 val sorted = daySales.sortedByDescending { it.soldAtMillis }
+                val isConsolidated = sorted.size == 1 && sorted.first().dailySummaryEntry
                 val paidSales = daySales.filter { !it.lunchEntry && !it.dayClosedEntry }
-                val lunchDayPieces = daySales.filter { it.lunchEntry }.sumOf { it.quantity }
+                val lunchDayPieces = daySales.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }
                 val closeDoc = daySales.firstOrNull { it.dayClosedEntry }
                 val discountDayTotal = paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
                 val discountDayCount = paidSales.count { it.manualDiscount > 0.005 }
@@ -239,9 +286,10 @@ class EmployeePosViewModel(
                     dateKey = dateKey,
                     displayDate = if (isToday) "Hoy • $label" else label,
                     isToday = isToday,
+                    isConsolidatedSummary = isConsolidated,
                     totalPieces = paidSales.sumOf { it.quantity },
                     totalRevenue = paidSales.sumOf { it.totalAmount },
-                    salesCount = paidSales.size,
+                    salesCount = if (isConsolidated) 1 else paidSales.size,
                     sales = sorted,
                     lunchPieces = lunchDayPieces,
                     totalManualDiscount = discountDayTotal,
@@ -260,6 +308,10 @@ class EmployeePosViewModel(
         val cleanQty = quantity.coerceIn(1, 500)
         val currentState = _uiState.value
         if (currentState.isRecordingSale) return
+        if (currentState.isConfirmedLockedToday) {
+            _uiState.update { it.copy(errorMessage = "El ingreso de hoy ya fue confirmado por el administrador. No se permiten cambios.") }
+            return
+        }
         val access = currentState.access
         if (access.ownerUserId.isBlank() || access.posKey.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Tu punto de venta aún no está configurado.") }
@@ -329,6 +381,10 @@ class EmployeePosViewModel(
     fun toggleTodayLunch() {
         val currentState = _uiState.value
         if (currentState.isTogglingLunch) return
+        if (currentState.isConfirmedLockedToday) {
+            _uiState.update { it.copy(errorMessage = "El ingreso de hoy ya fue confirmado por el administrador.") }
+            return
+        }
         val access = currentState.access
         if (access.ownerUserId.isBlank() || access.posKey.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Tu punto de venta aún no está configurado.") }
@@ -418,6 +474,10 @@ class EmployeePosViewModel(
     fun closeDayWithLeftovers(onCompleted: () -> Unit = {}) {
         val currentState = _uiState.value
         if (currentState.isClosingDay) return
+        if (currentState.isConfirmedLockedToday) {
+            _uiState.update { it.copy(errorMessage = "El ingreso de hoy ya fue confirmado por el administrador.") }
+            return
+        }
         val access = currentState.access
         if (access.ownerUserId.isBlank() || access.posKey.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Tu punto de venta aún no está configurado.") }
@@ -478,6 +538,10 @@ class EmployeePosViewModel(
     fun reopenDay(onCompleted: () -> Unit = {}) {
         val currentState = _uiState.value
         if (currentState.isClosingDay) return
+        if (currentState.isConfirmedLockedToday) {
+            _uiState.update { it.copy(errorMessage = "El ingreso de hoy está confirmado y bloqueado por el administrador.") }
+            return
+        }
         val access = currentState.access
         if (access.ownerUserId.isBlank()) return
         val existingCloseDocs = currentState.todaySales.filter { it.dayClosedEntry }
@@ -511,8 +575,17 @@ class EmployeePosViewModel(
     }
 
     fun deleteOwnSale(sale: PosRouteSale) {
-        val ownerUid = _uiState.value.access.ownerUserId
+        val state = _uiState.value
+        val ownerUid = state.access.ownerUserId
         if (ownerUid.isBlank() || sale.id.isBlank()) return
+        if (sale.dailySummaryEntry) {
+            _uiState.update { it.copy(errorMessage = "El resumen histórico consolidado no puede eliminarse desde este punto.") }
+            return
+        }
+        if (state.isConfirmedLockedToday && sale.dateKey == state.todayDateKey) {
+            _uiState.update { it.copy(errorMessage = "El ingreso de hoy ya fue confirmado y bloqueado por el administrador.") }
+            return
+        }
         viewModelScope.launch {
             val result = repository.deleteSaleForOwner(ownerUid, sale.id)
             result.onFailure { err ->

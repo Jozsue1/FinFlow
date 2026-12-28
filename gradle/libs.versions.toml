@@ -42,8 +42,6 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 biometric = "1.1.0"
 androidxMedia = "1.7.0"
-playServicesMaps = "19.1.0"
-mapsCompose = "6.4.1"
 
 
 [libraries]
@@ -100,8 +98,6 @@ androidx-credentials = { group = "androidx.credentials", name = "credentials", v
 androidx-credentials-play-services = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
 googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 androidx-media = { group = "androidx.media", name = "media", version.ref = "androidxMedia" }
-play-services-maps = { group = "com.google.android.gms", name = "play-services-maps", version.ref = "playServicesMaps" }
-maps-compose = { group = "com.google.maps.android", name = "maps-compose", version.ref = "mapsCompose" }
 
 
 [plugins]
