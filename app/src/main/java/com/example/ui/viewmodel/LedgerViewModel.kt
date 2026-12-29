@@ -3364,6 +3364,14 @@ class LedgerViewModel(
             sundaySupplierAmount = sundayBreakdown?.supplierPayableAmount ?: 0.0
         )
 
+        val todayKey = PaymentPlan.dateKeyForMillis(System.currentTimeMillis())
+        val txDateKey = PaymentPlan.dateKeyForMillis(dateMillis)
+        val initialPosPaymentStatus = if (txDateKey >= todayKey) {
+            PaymentStatus.PENDING.name
+        } else {
+            PaymentStatus.PAID.name
+        }
+
         val txId = UUID.randomUUID().toString()
         val syncedExpenseId = if (cleanExpense > 0.0) UUID.randomUUID().toString() else ""
         val tx = LedgerTransaction(
@@ -3384,7 +3392,7 @@ class LedgerViewModel(
             posUnitPrice = effectivePosUnitPrice,
             linkedExpenseReason = pointExpenseReason.trim(),
             linkedExpenseId = syncedExpenseId,
-            paymentStatus = PaymentStatus.PAID.name,
+            paymentStatus = initialPosPaymentStatus,
             reason = "Venta PV: ${pos.name} ($gorditasSold pz)",
             details = formattedDetails
         )

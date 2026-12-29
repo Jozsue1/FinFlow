@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -105,15 +106,25 @@ fun DeferPaymentPlanDialog(
     SafeModalDialog(
         onDismissRequest = onDismiss,
         maxWidth = 480.dp
-    ) {
-        Column(
+    ) { maxAvailableHeight ->
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("defer_payment_plan_dialog")
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .heightIn(max = maxAvailableHeight)
+                .testTag("defer_payment_plan_dialog"),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            shadowElevation = 16.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             // Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -541,6 +552,7 @@ fun DeferPaymentPlanDialog(
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
+            }
             }
         }
     }

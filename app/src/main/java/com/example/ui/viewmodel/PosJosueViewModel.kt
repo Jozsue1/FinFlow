@@ -256,6 +256,34 @@ class PosJosueViewModel(
         prefs.getLong(adminEditTimestampPrefKey(dateKey, posKey), 0L)
 
     /**
+     * Determines whether Admin's income figures should override live POS terminal progress.
+     * - Confirmed (PAID) incomes ALWAYS override and lock the POS as completed.
+     * - Pending incomes with no live sales MUST start at 0% (open/ready) instead of showing
+     *   100% completed immediately after registering today's inventory.
+     */
+    private fun shouldApplyAdminOverride(
+        incomeGroup: TodayPosIncomeGroup?,
+        adminEditMs: Long,
+        latestSaleMs: Long,
+        rawSoldPieces: Long,
+        hasAnyLiveSales: Boolean
+    ): Boolean {
+        if (incomeGroup == null) return false
+        if (incomeGroup.isConfirmedLocked) return true
+        if (adminEditMs <= 0L || adminEditMs < latestSaleMs) return false
+        if (!hasAnyLiveSales) {
+            val isUntouchedFullDefault = incomeGroup.totalLeftoverPieces == 0L &&
+                incomeGroup.totalLunchPieces == 0L &&
+                incomeGroup.totalSoldPieces >= incomeGroup.totalDeliveredPieces &&
+                incomeGroup.totalDeliveredPieces > 0L
+            return !isUntouchedFullDefault
+        }
+        return incomeGroup.totalSoldPieces != rawSoldPieces ||
+            incomeGroup.totalLeftoverPieces > 0L ||
+            incomeGroup.totalLunchPieces > 0L
+    }
+
+    /**
      * Called when Admin explicitly edits or confirms a POS income record from Ingresos.
      * Immediately marks Admin's values as authoritative so individual POS terminals and Monitor
      * update right away (and locks the employee POS if paymentStatus == PAID).
@@ -704,10 +732,13 @@ class PosJosueViewModel(
         val josueIncomeGroup = latestTodayPosIncomeByPoint["JOSUE"]
         val josueAdminEditAt = getAdminEditTimestampMillis(todayKey, "JOSUE")
         val latestJosueSaleMs = todayList.maxOfOrNull { it.soldAtMillis } ?: 0L
-        val useAdminJosueOverride = josueIncomeGroup != null && (
-            josueIncomeGroup.isConfirmedLocked ||
-                (josueAdminEditAt > 0L && josueAdminEditAt >= latestJosueSaleMs)
-            )
+        val useAdminJosueOverride = shouldApplyAdminOverride(
+            incomeGroup = josueIncomeGroup,
+            adminEditMs = josueAdminEditAt,
+            latestSaleMs = latestJosueSaleMs,
+            rawSoldPieces = rawSoldPieces,
+            hasAnyLiveSales = todayList.isNotEmpty()
+        )
         val soldPieces = if (useAdminJosueOverride && josueIncomeGroup != null) {
             josueIncomeGroup.totalSoldPieces
         } else {
@@ -958,16 +989,13 @@ class PosJosueViewModel(
 
             val adminEditMs = getAdminEditTimestampMillis(todayKey, posKey)
             val isConfirmedLocked = incomeGroup?.isConfirmedLocked == true
-            val hasNoLiveSalesButAdminEdited = salesForPoint.isEmpty() && incomeGroup != null && (
-                incomeGroup.totalSoldPieces > 0L ||
-                    incomeGroup.totalLunchPieces > 0L ||
-                    incomeGroup.totalLeftoverPieces > 0L
-                )
-            val useAdminOverride = incomeGroup != null && (
-                isConfirmedLocked ||
-                    (adminEditMs > 0L && adminEditMs >= latestSaleMs) ||
-                    hasNoLiveSalesButAdminEdited
-                )
+            val useAdminOverride = shouldApplyAdminOverride(
+                incomeGroup = incomeGroup,
+                adminEditMs = adminEditMs,
+                latestSaleMs = latestSaleMs,
+                rawSoldPieces = rawSoldPieces,
+                hasAnyLiveSales = salesForPoint.isNotEmpty()
+            )
 
             val effectiveSoldPieces = if (useAdminOverride && incomeGroup != null) {
                 incomeGroup.totalSoldPieces
@@ -1112,18 +1140,18 @@ class PosJosueViewModel(
             val todaySalesForEmp = latestAllSales.filter { sale ->
                 sale.dateKey == todayKey && ProductionPreset.canonicalPosKey(sale.posKey.ifBlank { sale.posName }) == canonicalKey
             }
+            val empRawSoldPieces = todaySalesForEmp
+                .filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
+                .sumOf { it.quantity }
             val latestSaleMs = todaySalesForEmp.maxOfOrNull { it.soldAtMillis } ?: 0L
             val adminEditMs = getAdminEditTimestampMillis(todayKey, canonicalKey)
-            val hasNoLiveSalesButAdminEdited = todaySalesForEmp.isEmpty() && matchedIncomeGroup != null && (
-                matchedIncomeGroup.totalSoldPieces > 0L ||
-                    matchedIncomeGroup.totalLunchPieces > 0L ||
-                    matchedIncomeGroup.totalLeftoverPieces > 0L
-                )
-            val adminOverrideActive = matchedIncomeGroup != null && (
-                confirmedLocked ||
-                    (adminEditMs > 0L && adminEditMs >= latestSaleMs) ||
-                    hasNoLiveSalesButAdminEdited
-                )
+            val adminOverrideActive = shouldApplyAdminOverride(
+                incomeGroup = matchedIncomeGroup,
+                adminEditMs = adminEditMs,
+                latestSaleMs = latestSaleMs,
+                rawSoldPieces = empRawSoldPieces,
+                hasAnyLiveSales = todaySalesForEmp.isNotEmpty()
+            )
             val overrideAtMs = if (adminOverrideActive) {
                 adminEditMs.takeIf { it > 0L } ?: System.currentTimeMillis()
             } else {

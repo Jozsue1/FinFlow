@@ -5347,8 +5347,9 @@ fun PaymentPlanDetailScreen(
                     Surface(
                         onClick = { showDeferInstallmentDialog = true },
                         shape = RoundedCornerShape(18.dp),
-                        color = deferAccent.copy(alpha = if (isDarkThemeActive) 0.14f else 0.10f),
-                        border = BorderStroke(1.dp, deferAccent.copy(alpha = 0.42f)),
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 2.dp,
+                        border = BorderStroke(1.2.dp, deferAccent.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 56.dp)
