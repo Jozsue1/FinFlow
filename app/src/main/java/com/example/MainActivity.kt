@@ -2447,6 +2447,15 @@ fun AuthenticatedLedgerShell(
                                                             newFlexibleWeekStartDayOfWeek = newFlexibleWeekStartDayOfWeek
                                                         )
                                                     },
+                                                    onDeferInstallment = { subsequentPlans, weeksToDefer, interestPercent, shiftSubsequentPlans ->
+                                                        viewModel.deferPaymentPlanInstallment(
+                                                            targetPlanUi = activePlanDetail,
+                                                            subsequentPlans = subsequentPlans,
+                                                            weeksToDefer = weeksToDefer,
+                                                            interestPercent = interestPercent,
+                                                            shiftSubsequentPlans = shiftSubsequentPlans
+                                                        )
+                                                    },
                                                     onMarkPlanAsPaid = {
                                                         receiptDialogError = null
                                                         closeDetailAfterPaidSave = true

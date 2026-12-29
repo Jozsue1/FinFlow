@@ -5110,6 +5110,132 @@ class LedgerViewModel(
         }
     }
 
+    /**
+     * Postpones [targetPlanUi] by [weeksToDefer] week(s), adding [interestPercent]% interest
+     * exclusively to [targetPlanUi], and optionally shifts [subsequentPlans] forward by the
+     * exact same number of weeks without applying interest to them.
+     */
+    fun deferPaymentPlanInstallment(
+        targetPlanUi: PaymentPlanUiModel,
+        subsequentPlans: List<PaymentPlanUiModel>,
+        weeksToDefer: Int = 1,
+        interestPercent: Double = 10.0,
+        shiftSubsequentPlans: Boolean = true
+    ) {
+        val safeWeeks = weeksToDefer.coerceIn(1, 12)
+        val safeInterestPct = interestPercent.coerceIn(0.0, 200.0)
+        val daysShift = safeWeeks * 7
+        val todayStart = PaymentPlan.startOfDayMillis(System.currentTimeMillis())
+
+        val targetPlan = targetPlanUi.plan
+        if (targetPlan.id.isBlank()) return
+
+        val targetStartNormalized = PaymentPlan.normalizeCalendarDateMillis(targetPlan.startDateMillis)
+        val targetDueNormalized = PaymentPlan.normalizeCalendarDateMillis(targetPlan.dueDateMillis)
+        val newTargetStart = if (PaymentPlan.startOfDayMillis(targetStartNormalized) > todayStart) {
+            PaymentPlan.shiftCalendarDays(targetStartNormalized, daysShift)
+        } else {
+            targetStartNormalized
+        }
+        val newTargetDue = maxOf(
+            PaymentPlan.shiftCalendarDays(targetDueNormalized, daysShift),
+            PaymentPlan.startOfDayMillis(newTargetStart)
+        )
+        val interestAmount = kotlin.math.round((targetPlan.totalAmount * (safeInterestPct / 100.0)) * 100.0) / 100.0
+        val newTargetTotal = kotlin.math.round((targetPlan.totalAmount + interestAmount) * 100.0) / 100.0
+        val targetHasPending = targetPlanUi.paidAmount < newTargetTotal - 0.009
+        val targetNextStatus = when {
+            targetHasPending -> PaymentPlanStatus.ACTIVE.name
+            targetPlan.status == PaymentPlanStatus.PAID.name -> PaymentPlanStatus.PAID.name
+            else -> PaymentPlanStatus.COMPLETED.name
+        }
+
+        val updatedTarget = targetPlan.copy(
+            startDateMillis = newTargetStart,
+            dueDateMillis = newTargetDue,
+            totalAmount = newTargetTotal,
+            status = targetNextStatus,
+            paidAtMillis = if (targetHasPending) 0L else targetPlan.paidAtMillis,
+            paidFromAccountId = if (targetHasPending) "" else targetPlan.paidFromAccountId,
+            paidFromAccountName = if (targetHasPending) "" else targetPlan.paidFromAccountName
+        )
+
+        val entries = mutableListOf(
+            LedgerRepository.DeferredPlanBatchEntry(
+                plan = targetPlan,
+                newStartDateMillis = newTargetStart,
+                newDueDateMillis = newTargetDue,
+                newTotalAmount = newTargetTotal,
+                currentPaidAmount = targetPlanUi.paidAmount
+            )
+        )
+        val optimisticMap = linkedMapOf(updatedTarget.id to updatedTarget)
+
+        val filteredSubsequent = if (shiftSubsequentPlans) {
+            subsequentPlans
+                .filter {
+                    it.plan.id.isNotBlank() &&
+                        it.plan.id != targetPlan.id &&
+                        !it.isMarkedAsPaid &&
+                        it.plan.status != PaymentPlanStatus.PAID.name
+                }
+                .distinctBy { it.plan.id }
+        } else {
+            emptyList()
+        }
+
+        filteredSubsequent.forEach { nextUi ->
+            val nextPlan = nextUi.plan
+            val shiftedStart = PaymentPlan.shiftCalendarDays(nextPlan.startDateMillis, daysShift)
+            val shiftedDue = maxOf(
+                PaymentPlan.shiftCalendarDays(nextPlan.dueDateMillis, daysShift),
+                PaymentPlan.startOfDayMillis(shiftedStart)
+            )
+            val updatedNext = nextPlan.copy(
+                startDateMillis = shiftedStart,
+                dueDateMillis = shiftedDue
+            )
+            optimisticMap[updatedNext.id] = updatedNext
+            entries.add(
+                LedgerRepository.DeferredPlanBatchEntry(
+                    plan = nextPlan,
+                    newStartDateMillis = shiftedStart,
+                    newDueDateMillis = shiftedDue,
+                    newTotalAmount = nextPlan.totalAmount,
+                    currentPaidAmount = nextUi.paidAmount
+                )
+            )
+        }
+
+        _optimisticallyUpsertedPlans.update { it + optimisticMap }
+        refreshDashboardStateImmediate()
+
+        val weeksLabel = if (safeWeeks == 1) "1 semana" else "$safeWeeks semanas"
+        val interestSuffix = if (interestAmount > 0.009) {
+            " (+${if (safeInterestPct % 1.0 == 0.0) "${safeInterestPct.toInt()}%" else "$safeInterestPct%"}: +$${formatAmount(interestAmount)})"
+        } else {
+            ""
+        }
+        val shiftedSuffix = when (filteredSubsequent.size) {
+            0 -> ""
+            1 -> " • Se recorrió 1 pago siguiente."
+            else -> " • Se recorrieron ${filteredSubsequent.size} pagos siguientes."
+        }
+        postBanner("Pago aplazado $weeksLabel$interestSuffix$shiftedSuffix")
+
+        val affectedIds = optimisticMap.keys.toSet()
+        launchSyncTask {
+            val result = repository.deferPaymentPlanInstallments(entries)
+            if (result.isSuccess) {
+                commitAndReleaseTempPlans(upserted = optimisticMap)
+            } else {
+                _optimisticallyUpsertedPlans.update { current -> current - affectedIds }
+                refreshDashboardStateImmediate()
+                postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al aplazar el pago")
+            }
+        }
+    }
+
     private fun resolvePreferredContributionAccount(
         planUi: PaymentPlanUiModel,
         requestedAccountId: String?,

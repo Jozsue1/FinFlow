@@ -847,6 +847,24 @@ data class PaymentPlan(
         }
 
         /**
+         * Shifts a calendar timestamp by [days] calendar days while preserving local noon
+         * across Daylight Saving Time transitions.
+         */
+        fun shiftCalendarDays(millis: Long, days: Int): Long {
+            val normalized = normalizeCalendarDateMillis(millis)
+            if (days == 0) return normalized
+            val cal = Calendar.getInstance().apply {
+                timeInMillis = normalized
+                add(Calendar.DAY_OF_YEAR, days)
+                set(Calendar.HOUR_OF_DAY, 12)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            return cal.timeInMillis
+        }
+
+        /**
          * Rounds any positive contribution amount to the nearest multiple of 10 to simplify cash distribution.
          * For example: $143 -> $140, $146 -> $150, $4 -> $10.
          */

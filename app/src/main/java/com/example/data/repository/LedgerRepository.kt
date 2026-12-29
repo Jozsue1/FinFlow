@@ -1509,6 +1509,66 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    data class DeferredPlanBatchEntry(
+        val plan: PaymentPlan,
+        val newStartDateMillis: Long,
+        val newDueDateMillis: Long,
+        val newTotalAmount: Double,
+        val currentPaidAmount: Double
+    )
+
+    suspend fun deferPaymentPlanInstallments(
+        entries: List<DeferredPlanBatchEntry>
+    ): Result<Unit> {
+        val uid = requireUserId()
+        val validEntries = entries.filter { it.plan.id.isNotBlank() }
+        if (validEntries.isEmpty()) return Result.success(Unit)
+        val plansCollection = db.collection("users").document(uid).collection("payment_plans")
+
+        return try {
+            for (chunk in validEntries.chunked(200)) {
+                val batch = db.batch()
+                chunk.forEach { entry ->
+                    val plan = entry.plan
+                    val safeStart = PaymentPlan.normalizeCalendarDateMillis(entry.newStartDateMillis).coerceAtLeast(0L)
+                    val safeDue = maxOf(
+                        PaymentPlan.normalizeCalendarDateMillis(entry.newDueDateMillis),
+                        PaymentPlan.startOfDayMillis(safeStart)
+                    )
+                    val safeTotal = entry.newTotalAmount.coerceAtLeast(0.01)
+                    val safePaid = entry.currentPaidAmount.coerceAtLeast(0.0)
+                    val hasPendingBalance = safePaid < safeTotal - 0.009
+                    val nextStatus = when {
+                        hasPendingBalance -> PaymentPlanStatus.ACTIVE.name
+                        plan.status == PaymentPlanStatus.PAID.name -> PaymentPlanStatus.PAID.name
+                        else -> PaymentPlanStatus.COMPLETED.name
+                    }
+                    val updates = mutableMapOf<String, Any>(
+                        "startDateMillis" to safeStart,
+                        "dueDateMillis" to safeDue,
+                        "totalAmount" to safeTotal,
+                        "paidAmount" to safePaid,
+                        "status" to nextStatus,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (hasPendingBalance) {
+                        updates["paidAtMillis"] = 0L
+                        updates["paidFromAccountId"] = ""
+                        updates["paidFromAccountName"] = ""
+                    }
+                    batch.update(plansCollection.document(plan.id), updates)
+                }
+                batch.commit().awaitWithOfflineSupport()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, plansCollection.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun addPaymentContribution(
         plan: PaymentPlan,
         amount: Double,

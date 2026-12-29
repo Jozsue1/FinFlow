@@ -80,6 +80,7 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreTime
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
@@ -101,6 +102,7 @@ import com.example.reminders.PaymentPlanReminderManager
 import com.example.ui.components.AttachReceiptOptionalCard
 import com.example.ui.components.CenteredSelectionPopupDialog
 import com.example.ui.components.DailyReserveScope
+import com.example.ui.components.DeferPaymentPlanDialog
 import com.example.ui.components.DetailOverviewAccountBreakdownSection
 import com.example.ui.components.GroupedContributionsHistoryCard
 import com.example.ui.components.MonthlyContributionsLineChart
@@ -4395,6 +4397,7 @@ fun PaymentPlanDetailScreen(
     onDeliverEnCajaPayments: () -> Unit = {},
     onDeleteContribution: (contribution: PaymentContribution) -> Unit,
     onUpdatePlanDetails: (newStartDateMillis: Long, newDueDateMillis: Long, newTotalAmount: Double, newMinimumContributionAmount: Double, newFlexibleFrequency: FlexiblePaymentFrequency, newFlexibleWeekStartDayOfWeek: Int?) -> Unit = { _, _, _, _, _, _ -> },
+    onDeferInstallment: (subsequentPlans: List<PaymentPlanUiModel>, weeksToDefer: Int, interestPercent: Double, shiftSubsequentPlans: Boolean) -> Unit = { _, _, _, _ -> },
     onMarkPlanAsPaid: () -> Unit = {},
     onDeletePlan: () -> Unit,
     onDeleteSeriesPlans: (List<PaymentPlanUiModel>) -> Unit = { onDeletePlan() },
@@ -4578,6 +4581,7 @@ fun PaymentPlanDetailScreen(
 
     var selectedContributionForEdit by remember { mutableStateOf<PaymentContribution?>(null) }
     var showEditPlanDetailsDialog by remember { mutableStateOf(false) }
+    var showDeferInstallmentDialog by remember { mutableStateOf(false) }
     var showDeletePlanConfirmation by remember { mutableStateOf(false) }
     var activeContributionPanel by rememberSaveable(plan.id) { mutableStateOf("NONE") }
     var showPayrollExtraControls by rememberSaveable(plan.id) { mutableStateOf(false) }
@@ -4687,6 +4691,34 @@ fun PaymentPlanDetailScreen(
                     )
                     showEditPlanDetailsDialog = false
                 }
+            )
+        }
+        if (showDeferInstallmentDialog) {
+            val targetIdxInSeries = remember(relatedSeriesPlans, plan.id) {
+                relatedSeriesPlans.indexOfFirst { it.plan.id == plan.id }
+            }
+            val subsequentUnpaidSeriesPlans = remember(relatedSeriesPlans, targetIdxInSeries) {
+                if (targetIdxInSeries >= 0) {
+                    relatedSeriesPlans
+                        .drop(targetIdxInSeries + 1)
+                        .filter { !it.isMarkedAsPaid && it.plan.status != PaymentPlanStatus.PAID.name }
+                } else {
+                    emptyList()
+                }
+            }
+            DeferPaymentPlanDialog(
+                targetPlanUi = planUi,
+                subsequentUnpaidPlans = subsequentUnpaidSeriesPlans,
+                onConfirm = { weeksToDefer, interestPercent, shiftSubsequent ->
+                    showDeferInstallmentDialog = false
+                    onDeferInstallment(
+                        subsequentUnpaidSeriesPlans,
+                        weeksToDefer,
+                        interestPercent,
+                        shiftSubsequent
+                    )
+                },
+                onDismiss = { showDeferInstallmentDialog = false }
             )
         }
     }
@@ -4805,6 +4837,18 @@ fun PaymentPlanDetailScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!isFullyCompleted && !isFlexMinPlan) {
+                            IconButton(
+                                onClick = { showDeferInstallmentDialog = true },
+                                modifier = Modifier.testTag("defer_plan_top_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreTime,
+                                    contentDescription = "Aplazar pago 1 semana",
+                                    tint = Color(0xFFF59E0B)
+                                )
+                            }
+                        }
                         if (!isFullyCompleted) {
                             IconButton(
                                 onClick = { showEditPlanDetailsDialog = true },
@@ -5279,6 +5323,89 @@ fun PaymentPlanDetailScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             DetailOverviewAccountBreakdownSection(
                                 items = detailAccountBreakdown
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isFullyCompleted && !isFlexMinPlan && isRecurringOrInstallmentPlan && !isPayrollPlan) {
+                item(key = "detail_defer_installment_card") {
+                    val targetIdxForCard = remember(relatedSeriesPlans, plan.id) {
+                        relatedSeriesPlans.indexOfFirst { it.plan.id == plan.id }
+                    }
+                    val followingUnpaidCount = remember(relatedSeriesPlans, targetIdxForCard) {
+                        if (targetIdxForCard >= 0) {
+                            relatedSeriesPlans
+                                .drop(targetIdxForCard + 1)
+                                .count { !it.isMarkedAsPaid && it.plan.status != PaymentPlanStatus.PAID.name }
+                        } else {
+                            0
+                        }
+                    }
+                    val deferAccent = Color(0xFFF59E0B)
+                    Surface(
+                        onClick = { showDeferInstallmentDialog = true },
+                        shape = RoundedCornerShape(18.dp),
+                        color = deferAccent.copy(alpha = if (isDarkThemeActive) 0.14f else 0.10f),
+                        border = BorderStroke(1.dp, deferAccent.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                            .testTag("detail_defer_installment_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(deferAccent.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreTime,
+                                        contentDescription = "Aplazar 1 semana",
+                                        tint = deferAccent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Aplazar 1 semana (+10% interés)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (followingUnpaidCount > 0) {
+                                            "Recorre automáticamente $followingUnpaidCount ${if (followingUnpaidCount == 1) "pago siguiente" else "pagos siguientes"}"
+                                        } else {
+                                            "Suma +10% solo a este pago y recorre su fecha"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = deferAccent,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
