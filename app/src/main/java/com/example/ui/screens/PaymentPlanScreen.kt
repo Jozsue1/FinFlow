@@ -104,7 +104,6 @@ import com.example.ui.components.CenteredSelectionPopupDialog
 import com.example.ui.components.DailyReserveScope
 import com.example.ui.components.FinancialCalculatorModal
 import com.example.ui.components.MonthlyContributionsLineChart
-import com.example.ui.components.PaymentCalendarHeroStrip
 import com.example.ui.components.PaymentNonWorkingCalendarDialog
 import com.example.ui.components.PaymentPlanPreferences
 import com.example.ui.components.PaymentWithReceiptCard
@@ -1010,16 +1009,8 @@ fun PaymentPlanScreen(
                                 paymentsDueToday = paymentsDueToday,
                                 activePlansCount = activeUnpaidTotalCount,
                                 nonWorkingDateKeys = data.nonWorkingDateKeys,
-                                onOpenNonWorkingCalendar = { showNonWorkingCalendarDialog = true },
                                 onSelectPlan = onSelectPlan
                             )
-
-                            if (overdueCount > 0) {
-                                OverdueAlertQuickStrip(
-                                    overdueCount = overdueCount,
-                                    overdueTotalAmountText = "$${formatAmount(overdueTotalAmount)}"
-                                )
-                            }
                         }
                     }
 
@@ -2395,7 +2386,6 @@ private fun DailyPaymentPlanSummaryCard(
     paymentsDueToday: List<DueTodayPaymentEntry>,
     activePlansCount: Int = 0,
     nonWorkingDateKeys: Set<String> = emptySet(),
-    onOpenNonWorkingCalendar: () -> Unit = {},
     onSelectPlan: (PaymentPlanUiModel) -> Unit
 ) {
     val themePreset = LocalFinFlowThemePreset.current
@@ -2519,12 +2509,6 @@ private fun DailyPaymentPlanSummaryCard(
                     strokeWidth = 7.dp
                 )
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            PaymentCalendarHeroStrip(
-                nonWorkingDateKeys = nonWorkingDateKeys,
-                onOpenCalendar = onOpenNonWorkingCalendar
-            )
 
             AnimatedVisibility(
                 visible = showAlreadyContributedToday,
