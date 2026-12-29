@@ -78,7 +78,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Notifications
@@ -102,7 +101,8 @@ import com.example.reminders.PaymentPlanReminderManager
 import com.example.ui.components.AttachReceiptOptionalCard
 import com.example.ui.components.CenteredSelectionPopupDialog
 import com.example.ui.components.DailyReserveScope
-import com.example.ui.components.FinancialCalculatorModal
+import com.example.ui.components.DetailOverviewAccountBreakdownSection
+import com.example.ui.components.GroupedContributionsHistoryCard
 import com.example.ui.components.MonthlyContributionsLineChart
 import com.example.ui.components.PaymentNonWorkingCalendarDialog
 import com.example.ui.components.PaymentPlanPreferences
@@ -112,6 +112,7 @@ import com.example.ui.components.PayrollPlanReferencedTableCard
 import com.example.ui.components.PopupSelectorOption
 import com.example.ui.components.ReceiptViewerDialog
 import com.example.ui.components.SafeModalDialog
+import com.example.ui.components.buildPaymentAccountLocationBreakdown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -553,14 +554,7 @@ fun PaymentPlanScreen(
 
     var showMonthlyChart by rememberSaveable { mutableStateOf(false) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
-    var showFinancialCalculator by rememberSaveable { mutableStateOf(false) }
     var showNonWorkingCalendarDialog by rememberSaveable { mutableStateOf(false) }
-
-    if (showFinancialCalculator) {
-        FinancialCalculatorModal(
-            onDismiss = { showFinancialCalculator = false }
-        )
-    }
 
     val allContributions = remember(data.paymentPlans, data.completedPaymentPlans) {
         (data.paymentPlans + data.completedPaymentPlans)
@@ -1206,29 +1200,6 @@ fun PaymentPlanScreen(
                                 Icon(
                                     imageVector = Icons.Default.CalendarMonth,
                                     contentDescription = "Calendario de días inhábiles",
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            FilledTonalIconButton(
-                                onClick = { showFinancialCalculator = true },
-                                modifier = Modifier.testTag("open_financial_calculator_button"),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = if (showFinancialCalculator) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFE2E8F0)
-                                    },
-                                    contentColor = if (showFinancialCalculator) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Calculate,
-                                    contentDescription = "Abrir calculadora y contador de billetes",
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -3686,47 +3657,7 @@ fun PaymentPlanAccountCard(
                     val hasReservedCashToDeliver = planUi.enCajaAmount > 0.009
                     val showQuickControls = !isSelectionMode && !isPeriodCovered
 
-                    if (isPeriodCovered) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = TrafficGreenBg,
-                                border = BorderStroke(1.dp, TrafficGreen.copy(alpha = 0.35f)),
-                                modifier = Modifier.testTag("flex_period_covered_badge_${plan.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = TrafficGreen,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "${flexFrequency.periodCoveredLabel} • $${formatAmount(planUi.currentPeriodContributedAmount)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = TrafficGreen,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Toca para abonar más",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                    } else if (planUi.hasContributedToday) {
+                    if (!isPeriodCovered && planUi.hasContributedToday) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -5226,6 +5157,13 @@ fun PaymentPlanDetailScreen(
                             }
                         }
 
+                        val detailAccountBreakdown = remember(planUi.contributions, effectiveAccountOptions) {
+                            buildPaymentAccountLocationBreakdown(
+                                contributions = planUi.contributions,
+                                accountOptions = effectiveAccountOptions
+                            )
+                        }
+
                         if (!hasFullContributions) {
                             Spacer(modifier = Modifier.height(14.dp))
 
@@ -5302,6 +5240,13 @@ fun PaymentPlanDetailScreen(
                                 }
                             }
 
+                            if (detailAccountBreakdown.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                DetailOverviewAccountBreakdownSection(
+                                    items = detailAccountBreakdown
+                                )
+                            }
+
                             if (showTrafficLightChart && !isFlexMinPlan && !isDetailOverdue) {
                                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -5330,6 +5275,11 @@ fun PaymentPlanDetailScreen(
                                         .testTag("detail_settle_overdue_btn")
                                 )
                             }
+                        } else if (detailAccountBreakdown.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            DetailOverviewAccountBreakdownSection(
+                                items = detailAccountBreakdown
+                            )
                         }
                     }
                 }
@@ -5521,36 +5471,6 @@ fun PaymentPlanDetailScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                            if (isFlexMinPlan &&
-                                planUi.flexiblePaymentFrequency != FlexiblePaymentFrequency.NONE &&
-                                planUi.hasContributedInCurrentPeriod
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = TrafficGreenBg,
-                                    border = BorderStroke(1.dp, TrafficGreen.copy(alpha = 0.35f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = null,
-                                            tint = TrafficGreen,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "${planUi.flexiblePaymentFrequency.periodCoveredLabel} ($${formatAmount(planUi.currentPeriodContributedAmount)}) • Puedes registrar abonos extra aquí",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TrafficGreen
-                                        )
-                                    }
-                                }
-                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -5888,155 +5808,32 @@ fun PaymentPlanDetailScreen(
                 }
             }
 
-            // Account card displaying the history of contributions made to that account
+            // Collapsible grouped contribution history separated by location / status
             item(key = "detail_contributions_history_card") {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("account_contributions_history_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.History,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Historial de Aportaciones",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                text = "${planUi.contributions.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        if (planUi.contributions.isEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Sin aportaciones registradas",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp)
-                                )
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                planUi.contributions.forEach { contrib ->
-                                    val resolvedContribAccountName = remember(contrib.accountId, contrib.accountName, effectiveAccountOptions) {
-                                        effectiveAccountOptions.find { it.id == contrib.accountId }?.name
-                                            ?: contrib.accountName.takeIf {
-                                                it.isNotBlank() && !it.equals(PaymentContribution.DIRECT_PAID_ACCOUNT_NAME, ignoreCase = true)
-                                            }
-                                            ?: PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME
-                                    }
-                                    val itemModifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { selectedContributionForEdit = contrib }
-                                        .testTag("contribution_item_${contrib.id}")
-                                    Surface(
-                                        modifier = itemModifier,
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = cleanWhatsAppMarker(contrib.note).ifBlank { "Aporte" },
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f, fill = false)
-                                                    )
-                                                    if (contrib.isFromWhatsApp) {
-                                                        WhatsAppOriginBadge(
-                                                            modifier = Modifier.testTag("contrib_whatsapp_badge_${contrib.id}")
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "${formatReadableDate(contrib.dateMillis)} (${dayOfWeekSpanishName(contrib.dateMillis)})",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                    ContributionStatusBadge(
-                                                        status = contrib.contributionStatus,
-                                                        accountName = if (contrib.contributionStatus == ContributionStatus.EN_CAJA) {
-                                                            resolvedContribAccountName
-                                                        } else {
-                                                            null
-                                                        },
-                                                        onClick = { onToggleContributionStatus(contrib) },
-                                                        modifier = Modifier.testTag("contrib_status_badge_${contrib.id}")
-                                                    )
-                                                }
-                                            }
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    text = "+$${formatAmount(contrib.amount)}",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = TrafficGreen
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Icon(
-                                                    imageVector = Icons.Default.Edit,
-                                                    contentDescription = "Editar o eliminar aporte",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (hasFullContributions && !planUi.isMarkedAsPaid) {
+                GroupedContributionsHistoryCard(
+                    contributions = planUi.contributions,
+                    accountOptions = effectiveAccountOptions,
+                    onEditContribution = { contrib -> selectedContributionForEdit = contrib },
+                    onToggleContributionStatus = onToggleContributionStatus,
+                    formatDateLabel = { dateMillis ->
+                        "${formatReadableDate(dateMillis)} (${dayOfWeekSpanishName(dateMillis)})"
+                    },
+                    cleanNote = { note -> cleanWhatsAppMarker(note) },
+                    statusBadgeContent = { contrib, resolvedAccountName, onToggle ->
+                        ContributionStatusBadge(
+                            status = contrib.contributionStatus,
+                            accountName = resolvedAccountName,
+                            onClick = onToggle,
+                            modifier = Modifier.testTag("contrib_status_badge_${contrib.id}")
+                        )
+                    },
+                    whatsAppBadgeContent = { contribId ->
+                        WhatsAppOriginBadge(
+                            modifier = Modifier.testTag("contrib_whatsapp_badge_$contribId")
+                        )
+                    },
+                    footerContent = if (hasFullContributions && !planUi.isMarkedAsPaid) {
+                        {
                             Spacer(modifier = Modifier.height(16.dp))
                             LongPressMarkAsPaidButton(
                                 onMarkAsPaid = onMarkPlanAsPaid,
@@ -6049,8 +5846,10 @@ fun PaymentPlanDetailScreen(
                                     .testTag("detail_mark_plan_paid_btn")
                             )
                         }
+                    } else {
+                        null
                     }
-                }
+                )
             }
         }
     }

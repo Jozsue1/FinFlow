@@ -55,10 +55,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.EmployeeRecord
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.PaymentContribution
+import com.example.data.model.PayrollRecord
+import com.example.ui.components.CashFlowBreakevenProjectionCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalFinFlowThemePreset
+import com.example.ui.viewmodel.LedgerDashboardData
 import com.example.ui.viewmodel.LedgerViewModel
 import java.util.Calendar
 import java.util.Locale
@@ -149,7 +153,10 @@ fun SummarySectionCard(
 fun SummaryOverviewView(
     snapshot: SummaryAnalyticsSnapshot,
     periodLabel: String,
-    onNavigateTab: (SummaryDashboardTab) -> Unit
+    onNavigateTab: (SummaryDashboardTab) -> Unit,
+    dashboardData: LedgerDashboardData? = null,
+    payrollRecords: List<PayrollRecord> = emptyList(),
+    employees: List<EmployeeRecord> = emptyList()
 ) {
     val preset = LocalFinFlowThemePreset.current
     val heroColors = if (snapshot.netProfit >= 0.0) preset.incomeHeroGradient else preset.expenseHeroGradient
@@ -317,6 +324,15 @@ fun SummaryOverviewView(
                 onClick = { onNavigateTab(SummaryDashboardTab.EXPENSES) },
                 modifier = Modifier.weight(1f),
                 testTag = "summary_kpi_pending"
+            )
+        }
+
+        // 2.5 Positive Cash-Flow & Pending Payments Coverage Projection Chart
+        if (dashboardData != null) {
+            CashFlowBreakevenProjectionCard(
+                data = dashboardData,
+                payrollRecords = payrollRecords,
+                employees = employees
             )
         }
 
@@ -725,7 +741,10 @@ fun SummaryCashflowView(
     allExpenses: List<LedgerTransaction>,
     allContributions: List<PaymentContribution>,
     selectedYear: Int,
-    selectedMonth: Int
+    selectedMonth: Int,
+    dashboardData: LedgerDashboardData? = null,
+    payrollRecords: List<PayrollRecord> = emptyList(),
+    employees: List<EmployeeRecord> = emptyList()
 ) {
     val incomeColor = SummaryChartPalette.income
     val expenseColor = SummaryChartPalette.expense
@@ -785,6 +804,15 @@ fun SummaryCashflowView(
     val activeBucket = activeSeries.getOrNull(selectedIdx.coerceIn(0, (activeSeries.size - 1).coerceAtLeast(0)))
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 0. Positive Cash-Flow & Pending Payments Coverage Projection
+        if (dashboardData != null) {
+            CashFlowBreakevenProjectionCard(
+                data = dashboardData,
+                payrollRecords = payrollRecords,
+                employees = employees
+            )
+        }
+
         // 1. Multi-series interactive trend card
         SummarySectionCard(
             title = "Evolución de flujo",

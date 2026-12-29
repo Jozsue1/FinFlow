@@ -2586,7 +2586,8 @@ fun AuthenticatedLedgerShell(
                                         onMarkAsPaid = { viewModel.markExpenseAsPaid(it) },
                                         onDeleteTransaction = { transactionPendingDelete = it },
                                         onSelectTransaction = { selectedTransactionForEdit = it },
-                                        payrollRecords = payrollRecords
+                                        payrollRecords = payrollRecords,
+                                        employees = employees
                                     )
                                 }
                                 LedgerTab.VEHICLES -> {

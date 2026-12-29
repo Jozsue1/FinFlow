@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.EmployeeRecord
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.PayrollRecord
 import com.example.data.model.TransactionType
@@ -96,6 +97,7 @@ fun SummaryScreen(
     onDeleteTransaction: (LedgerTransaction) -> Unit,
     onSelectTransaction: (LedgerTransaction) -> Unit = {},
     payrollRecords: List<PayrollRecord> = emptyList(),
+    employees: List<EmployeeRecord> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val nowCalendar = remember { Calendar.getInstance(Locale("es", "MX")) }
@@ -540,7 +542,10 @@ fun SummaryScreen(
                         SummaryDashboardTab.OVERVIEW -> SummaryOverviewView(
                             snapshot = snapshot,
                             periodLabel = activePeriodLabel,
-                            onNavigateTab = { target -> activeTabName = target.name }
+                            onNavigateTab = { target -> activeTabName = target.name },
+                            dashboardData = data,
+                            payrollRecords = payrollRecords,
+                            employees = employees
                         )
                         SummaryDashboardTab.CASHFLOW -> SummaryCashflowView(
                             snapshot = snapshot,
@@ -548,7 +553,10 @@ fun SummaryScreen(
                             allExpenses = data.expenseTransactions,
                             allContributions = allContributions,
                             selectedYear = selectedYear,
-                            selectedMonth = selectedMonth
+                            selectedMonth = selectedMonth,
+                            dashboardData = data,
+                            payrollRecords = payrollRecords,
+                            employees = employees
                         )
                         SummaryDashboardTab.INCOME -> SummaryIncomeView(
                             snapshot = snapshot,
