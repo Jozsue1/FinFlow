@@ -56,6 +56,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,7 +82,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -150,8 +155,13 @@ fun CashAccountsScreen(
         isIncome: Boolean,
         concept: String
     ) -> Unit = { _, _, _, _ -> },
+    onUpdatePlanWalletFolderSlot: (
+        planUi: PaymentPlanUiModel,
+        folderSlot: String
+    ) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val summary = data.cashAccountsSummary
     val accounts = summary.accounts
 
@@ -164,11 +174,60 @@ fun CashAccountsScreen(
     // 0 = "Planes Completados", 1 = "Ingresos Manuales"
     var selectedSectionTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedPlanForQuickLoan by remember { mutableStateOf<ReadyPlanForLoanUiModel?>(null) }
+    var planForFolderSlotPicker by remember { mutableStateOf<ReadyPlanForLoanUiModel?>(null) }
     var loanPendingReturnConfirmation by remember { mutableStateOf<QuickLoanUiModel?>(null) }
     var showManualMovementDialog by rememberSaveable { mutableStateOf(false) }
 
+    // Local verification checklist state for counting physical cash in the organizer
+    var checkedReadyPlanIds by remember {
+        mutableStateOf(CashCountChecklistStore.loadCheckedPlanIds(context))
+    }
+    var sortReadyPlansByFolder by remember {
+        mutableStateOf(CashCountChecklistStore.loadSortByFolder(context))
+    }
+
+    val displayedReadyPlans = remember(summary.readyPlansForLoan, sortReadyPlansByFolder) {
+        if (sortReadyPlansByFolder) {
+            summary.readyPlansForLoan.sortedWith(
+                compareBy<ReadyPlanForLoanUiModel> { it.planUi.plan.walletFolderSortIndex }
+                    .thenBy { it.planUi.plan.displayLabel }
+            )
+        } else {
+            summary.readyPlansForLoan
+        }
+    }
+
+    val activeReadyPlanIds = remember(summary.readyPlansForLoan) {
+        summary.readyPlansForLoan.map { it.planUi.plan.id }.toSet()
+    }
+    val verifiedReadyPlans = remember(summary.readyPlansForLoan, checkedReadyPlanIds, activeReadyPlanIds) {
+        val validChecked = checkedReadyPlanIds.intersect(activeReadyPlanIds)
+        summary.readyPlansForLoan.filter { it.planUi.plan.id in validChecked }
+    }
+    val verifiedCashCountAmount = remember(verifiedReadyPlans) {
+        verifiedReadyPlans.sumOf { it.availableToLoan }
+    }
+    val totalReadyPlansCashAmount = remember(summary.readyPlansForLoan) {
+        summary.readyPlansForLoan.sumOf { it.availableToLoan }
+    }
+    val assignedFolderCount = remember(summary.readyPlansForLoan) {
+        summary.readyPlansForLoan.count { it.planUi.plan.normalizedWalletFolderSlot.isNotEmpty() }
+    }
+
     val selectedAccountUi = remember(selectedAccountIdForDetail, accounts) {
         selectedAccountIdForDetail?.let { id -> accounts.find { it.account.id == id } }
+    }
+
+    planForFolderSlotPicker?.let { targetItem ->
+        WalletFolderSlotPickerDialog(
+            targetItem = targetItem,
+            allReadyPlans = summary.readyPlansForLoan,
+            onSelectSlot = { slot ->
+                onUpdatePlanWalletFolderSlot(targetItem.planUi, slot)
+                planForFolderSlotPicker = null
+            },
+            onDismiss = { planForFolderSlotPicker = null }
+        )
     }
 
     if (showAddAccountDialog) {
@@ -701,12 +760,45 @@ fun CashAccountsScreen(
                         }
                     }
                 } else {
+                    item(key = "cash_count_summary_banner") {
+                        CashCountProgressSummaryCard(
+                            checkedCount = verifiedReadyPlans.size,
+                            totalCount = summary.readyPlansForLoan.size,
+                            verifiedAmount = verifiedCashCountAmount,
+                            unverifiedAmount = (totalReadyPlansCashAmount - verifiedCashCountAmount).coerceAtLeast(0.0),
+                            assignedFolderCount = assignedFolderCount,
+                            sortByFolder = sortReadyPlansByFolder,
+                            onToggleSortByFolder = {
+                                val next = !sortReadyPlansByFolder
+                                sortReadyPlansByFolder = next
+                                CashCountChecklistStore.saveSortByFolder(context, next)
+                            },
+                            onResetChecklist = {
+                                checkedReadyPlanIds = emptySet()
+                                CashCountChecklistStore.saveCheckedPlanIds(context, emptySet())
+                            }
+                        )
+                    }
+
                     items(
-                        items = summary.readyPlansForLoan,
+                        items = displayedReadyPlans,
                         key = { "ready_loan_${it.planUi.plan.id}" }
                     ) { readyItem ->
+                        val planId = readyItem.planUi.plan.id
+                        val isVerified = planId in checkedReadyPlanIds
                         ReadyPlanForLoanCard(
                             item = readyItem,
+                            isChecked = isVerified,
+                            onCheckedChange = { checked ->
+                                val nextSet = if (checked) {
+                                    checkedReadyPlanIds + planId
+                                } else {
+                                    checkedReadyPlanIds - planId
+                                }
+                                checkedReadyPlanIds = nextSet
+                                CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
+                            },
+                            onFolderSlotClick = { planForFolderSlotPicker = readyItem },
                             onClick = { selectedPlanForQuickLoan = readyItem }
                         )
                     }
@@ -1046,23 +1138,40 @@ private fun AddAccountMiniCard(
 @Composable
 private fun ReadyPlanForLoanCard(
     item: ReadyPlanForLoanUiModel,
+    isChecked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onFolderSlotClick: () -> Unit,
     onClick: () -> Unit
 ) {
     val plan = item.planUi.plan
+    val isDark = isDarkThemeActive
+    val folderSlot = plan.normalizedWalletFolderSlot
+    val accentEmerald = Color(0xFF10B981)
+    val cardContainerColor = if (isChecked) {
+        if (isDark) Color(0xFF064E3B).copy(alpha = 0.28f) else Color(0xFFF0FDF4)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val cardBorderColor = if (isChecked) {
+        accentEmerald.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
             .testTag("ready_plan_loan_card_${plan.id}"),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
+        border = BorderStroke(if (isChecked) 1.5.dp else 1.dp, cardBorderColor),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -1070,7 +1179,30 @@ private fun ReadyPlanForLoanCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Checkbox(
+                    checked = isChecked,
+                    onCheckedChange = onCheckedChange,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = accentEmerald,
+                        checkmarkColor = Color.White,
+                        uncheckedColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .semantics {
+                            contentDescription = if (isChecked) {
+                                "Desmarcar verificación de efectivo para ${plan.displayLabel}"
+                            } else {
+                                "Confirmar que el monto de ${plan.displayLabel} coincide en caja"
+                            }
+                        }
+                        .testTag("ready_plan_checkbox_${plan.id}")
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 6.dp)
+                ) {
                     Text(
                         text = plan.displayLabel.replace(" & [", " ["),
                         style = MaterialTheme.typography.titleSmall,
@@ -1091,16 +1223,39 @@ private fun ReadyPlanForLoanCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (isChecked) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = accentEmerald,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Confirmado en caja",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
+                            )
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
-                Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
                     Text(
                         text = "$${formatAmount(item.availableToLoan)}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF10B981)
+                        color = accentEmerald
                     )
                     if (item.loanedAmount > 0.009) {
                         Spacer(modifier = Modifier.height(2.dp))
@@ -1122,24 +1277,32 @@ private fun ReadyPlanForLoanCard(
 
             val progressPercent = Math.round(item.progressFraction * 100f).coerceIn(0, 100)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                WalletFolderSlotBadgeButton(
+                    folderSlot = folderSlot,
+                    planId = plan.id,
+                    onClick = onFolderSlotClick
+                )
+
                 LinearProgressIndicator(
                     progress = { item.progressFraction },
                     modifier = Modifier
                         .weight(1f)
                         .height(6.dp)
                         .clip(RoundedCornerShape(999.dp)),
-                    color = Color(0xFF10B981),
-                    trackColor = if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                    color = accentEmerald,
+                    trackColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
                 )
                 Text(
                     text = "$progressPercent%",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = if (progressPercent >= 100) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (progressPercent >= 100) accentEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

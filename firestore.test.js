@@ -1520,7 +1520,7 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
   );
   await assertSucceeds(posLunchRef.delete());
 
-  // Admin can create a 7-day consolidated dailySummaryEntry; employee is rejected
+  // Admin and active POS employee can create/update their own dailySummaryEntry; wrong POS & employee delete are rejected
   const consolidatedSummary = {
     userId: ALICE_UID,
     posKey: "COLONIA",
@@ -1530,6 +1530,11 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
     unitPrice: 20.0,
     totalAmount: 1478.0,
     manualDiscount: 2.0,
+    summaryLunchPieces: 2,
+    summaryDayClosed: false,
+    summaryLeftoverPieces: 4,
+    summarySalesCount: 18,
+    summaryDiscountedCount: 1,
     latitude: 0.0,
     longitude: 0.0,
     accuracyMeters: 0.0,
@@ -1550,17 +1555,50 @@ test("PosEmployeeAccess and Employee POS scoped sales enforce zero-trust email i
       .doc("summary_colonia_2026-12-10")
       .set(consolidatedSummary)
   );
+  // Employee can create & update their own POS daily summary when unlocked
+  const empSummaryRef = empDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("pos_route_sales")
+    .doc("summary_colonia_emp_live");
+  await assertSucceeds(
+    empSummaryRef.set({
+      ...consolidatedSummary,
+      recordedByUid: empUid,
+      recordedByEmail: empEmail,
+    })
+  );
+  await assertSucceeds(
+    empSummaryRef.update({
+      quantity: 80,
+      totalAmount: 1598.0,
+      summarySalesCount: 20,
+      soldAtMillis: Date.now() - 500,
+      updatedAt: new Date(Date.now() - 101),
+    })
+  );
+  // Employee CANNOT delete a daily summary or write one for another POS
+  await assertFails(empSummaryRef.delete());
   await assertFails(
     empDb
       .collection("users")
       .doc(ALICE_UID)
       .collection("pos_route_sales")
-      .doc("summary_emp_forbidden")
+      .doc("summary_other_pos_forbidden")
       .set({
         ...consolidatedSummary,
+        posKey: "MERCADO",
         recordedByUid: empUid,
         recordedByEmail: empEmail,
       })
+  );
+  await assertSucceeds(
+    adminDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("pos_route_sales")
+      .doc("summary_colonia_emp_live")
+      .delete()
   );
   await assertSucceeds(
     adminDb
@@ -1736,6 +1774,96 @@ test("PaymentNonWorkingDay rules enforce yyyy-MM-dd doc ID, schema, and owner is
   // Owner can delete
   await assertSucceeds(aliceCol.doc(dateKey).delete());
 });
+
+test("PaymentPlan walletFolderSlot accepts A1-A14 or empty string and rejects invalid slots", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const planRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("payment_plans")
+    .doc("plan_folder_test");
+
+  // Create with valid slot A1
+  await assertSucceeds(
+    planRef.set({
+      userId: ALICE_UID,
+      name: "Préstamo Karla",
+      displayLabel: "Préstamo Karla [ 1 / 4 ]",
+      groupId: "grp_karla",
+      startDateMillis: 1761480000000,
+      dueDateMillis: 1762084800000,
+      isRecurring: true,
+      frequency: "WEEKLY",
+      installmentNumber: 1,
+      totalInstallments: 4,
+      totalAmount: 1500.0,
+      paidAmount: 1500.0,
+      status: "COMPLETED",
+      walletFolderSlot: "A1",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Update to A14 succeeds
+  await assertSucceeds(
+    planRef.update({
+      walletFolderSlot: "A14",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Clear slot to empty string succeeds
+  await assertSucceeds(
+    planRef.update({
+      walletFolderSlot: "",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Out-of-range or malformed slots rejected
+  await assertFails(
+    planRef.update({
+      walletFolderSlot: "A0",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    planRef.update({
+      walletFolderSlot: "A15",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    planRef.update({
+      walletFolderSlot: "B1",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    planRef.update({
+      walletFolderSlot: 1,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Cross-user update rejected
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payment_plans")
+      .doc("plan_folder_test")
+      .update({
+        walletFolderSlot: "A2",
+        updatedAt: new Date(Date.now() - 200),
+      })
+  );
+});
+
 
 
 

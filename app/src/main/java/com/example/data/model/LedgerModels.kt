@@ -511,6 +511,7 @@ data class PaymentPlan(
     val paidFromAccountName: String = "",
     val paidAtMillis: Long = 0L,
     val hasReceipt: Boolean = false,
+    val walletFolderSlot: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -544,8 +545,18 @@ data class PaymentPlan(
         if (hasReceipt) {
             base["hasReceipt"] = true
         }
+        val normalizedFolderSlot = normalizeWalletFolderSlot(walletFolderSlot)
+        if (normalizedFolderSlot.isNotEmpty()) {
+            base["walletFolderSlot"] = normalizedFolderSlot
+        }
         return base
     }
+
+    val normalizedWalletFolderSlot: String
+        get() = normalizeWalletFolderSlot(walletFolderSlot)
+
+    val walletFolderSortIndex: Int
+        get() = walletFolderSlotSortIndex(walletFolderSlot)
 
     val isFlexibleMinimumPlan: Boolean
         get() = groupId.startsWith(FLEX_MIN_GROUP_PREFIX, ignoreCase = true)
@@ -572,6 +583,20 @@ data class PaymentPlan(
         }
 
     companion object {
+        val WALLET_FOLDER_SLOTS: List<String> = (1..14).map { "A$it" }
+        private val WALLET_FOLDER_SLOT_REGEX = Regex("""^A([1-9]|1[0-4])$""")
+
+        fun normalizeWalletFolderSlot(raw: String?): String {
+            val cleaned = raw?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            return if (WALLET_FOLDER_SLOT_REGEX.matches(cleaned)) cleaned else ""
+        }
+
+        fun walletFolderSlotSortIndex(raw: String?): Int {
+            val normalized = normalizeWalletFolderSlot(raw)
+            if (normalized.isEmpty()) return Int.MAX_VALUE
+            return normalized.removePrefix("A").toIntOrNull() ?: Int.MAX_VALUE
+        }
+
         const val FLEX_MIN_GROUP_PREFIX = "flexmin_"
         private val FLEX_MIN_REGEX = Regex("""^flexmin_([0-9]+(?:\.[0-9]+)?)_""", RegexOption.IGNORE_CASE)
         private val FLEX_MIN_FULL_PREFIX_REGEX = Regex(

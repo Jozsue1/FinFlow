@@ -320,6 +320,16 @@ class LedgerViewModel(
         }
     }
 
+    /**
+     * Called automatically when device connectivity returns. Runs purely in background on
+     * Dispatchers.IO without blocking UI or discarding local cached/pending state.
+     */
+    fun onNetworkRestored() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.ensureNetworkEnabled()
+        }
+    }
+
     private val commandProcessor = WhatsAppCommandProcessor(
         repository = repository,
         currentUserId = currentUserId
@@ -5114,6 +5124,46 @@ class LedgerViewModel(
                     refreshDashboardStateImmediate()
                 }
                 postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al actualizar el plan de pago")
+            }
+        }
+    }
+
+    fun updatePaymentPlanWalletFolderSlot(
+        planUi: PaymentPlanUiModel,
+        folderSlot: String
+    ) {
+        val plan = planUi.plan
+        if (plan.id.isBlank()) return
+        val normalizedSlot = PaymentPlan.normalizeWalletFolderSlot(folderSlot)
+        if (plan.normalizedWalletFolderSlot == normalizedSlot) return
+
+        val updatedPlan = plan.copy(walletFolderSlot = normalizedSlot)
+        _optimisticallyUpsertedPlans.update { it + (updatedPlan.id to updatedPlan) }
+        refreshDashboardStateImmediate()
+
+        val shortName = plan.displayLabel.replace(" & [", " [")
+        postBanner(
+            if (normalizedSlot.isNotEmpty()) {
+                "Etiqueta $normalizedSlot asignada a $shortName"
+            } else {
+                "Etiqueta de carpeta quitada de $shortName"
+            }
+        )
+
+        launchSyncTask {
+            val result = repository.updatePaymentPlanWalletFolderSlot(
+                planId = plan.id,
+                folderSlot = normalizedSlot
+            )
+            if (result.isSuccess) {
+                commitAndReleaseTempPlans(upserted = mapOf(updatedPlan.id to updatedPlan))
+            } else {
+                _optimisticallyUpsertedPlans.update { it - updatedPlan.id }
+                refreshDashboardStateImmediate()
+                postBanner(
+                    result.exceptionOrNull()?.localizedMessage
+                        ?: "Error al guardar la etiqueta de carpeta"
+                )
             }
         }
     }

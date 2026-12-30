@@ -159,6 +159,7 @@ service cloud.firestore {
              (!('paidFromAccountName' in data) || (data.paidFromAccountName is string && data.paidFromAccountName.size() <= 100)) &&
              (!('paidAtMillis' in data) || (isNumber(data.paidAtMillis) && data.paidAtMillis >= 0)) &&
              (!('hasReceipt' in data) || data.hasReceipt is bool) &&
+             (!('walletFolderSlot' in data) || (data.walletFolderSlot is string && (data.walletFolderSlot == '' || data.walletFolderSlot.matches('^A([1-9]|1[0-4])$')))) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -351,6 +352,11 @@ service cloud.firestore {
              (!('dayClosedEntry' in data) || data.dayClosedEntry is bool) &&
              (!('dailySummaryEntry' in data) || data.dailySummaryEntry is bool) &&
              (!('manualDiscount' in data) || (isNumber(data.manualDiscount) && data.manualDiscount >= 0 && data.manualDiscount <= 10000)) &&
+             (!('summaryLunchPieces' in data) || (isNumber(data.summaryLunchPieces) && data.summaryLunchPieces >= 0 && data.summaryLunchPieces <= 50)) &&
+             (!('summaryDayClosed' in data) || data.summaryDayClosed is bool) &&
+             (!('summaryLeftoverPieces' in data) || (isNumber(data.summaryLeftoverPieces) && data.summaryLeftoverPieces >= 0 && data.summaryLeftoverPieces <= 10000)) &&
+             (!('summarySalesCount' in data) || (isNumber(data.summarySalesCount) && data.summarySalesCount >= 0 && data.summarySalesCount <= 2000)) &&
+             (!('summaryDiscountedCount' in data) || (isNumber(data.summaryDiscountedCount) && data.summaryDiscountedCount >= 0 && data.summaryDiscountedCount <= 2000)) &&
              (
                (('lunchEntry' in data) && data.lunchEntry == true &&
                 (!('dayClosedEntry' in data) || data.dayClosedEntry == false) &&
@@ -589,6 +595,7 @@ service cloud.firestore {
                            'frequency', 'installmentNumber', 'totalInstallments',
                            'totalAmount', 'paidAmount', 'status',
                            'paidFromAccountId', 'paidFromAccountName', 'paidAtMillis', 'hasReceipt',
+                           'walletFolderSlot',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidPaymentPlan(incoming(), userId);
@@ -603,6 +610,7 @@ service cloud.firestore {
                            'name', 'displayLabel', 'groupId', 'startDateMillis', 'dueDateMillis',
                            'totalAmount', 'paidAmount', 'status',
                            'paidFromAccountId', 'paidFromAccountName', 'paidAtMillis', 'hasReceipt',
+                           'walletFolderSlot',
                            'updatedAt'
                          ]);
 
@@ -1132,12 +1140,13 @@ service cloud.firestore {
                            'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
                            'recordedByUid', 'recordedByEmail', 'recordedByName',
                            'lunchEntry', 'dayClosedEntry', 'dailySummaryEntry', 'manualDiscount',
+                           'summaryLunchPieces', 'summaryDayClosed', 'summaryLeftoverPieces',
+                           'summarySalesCount', 'summaryDiscountedCount',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidPosRouteSale(incoming(), userId) && (
                            request.auth.uid == userId ||
                            (isActiveEmployeeForPos(userId, incoming().posKey) &&
-                            (!('dailySummaryEntry' in incoming()) || incoming().dailySummaryEntry == false) &&
                             !(('confirmedLocked' in get(employeeAccessPath()).data) &&
                               get(employeeAccessPath()).data.confirmedLocked == true &&
                               get(employeeAccessPath()).data.assignedDateKey == incoming().dateKey) &&
@@ -1151,16 +1160,35 @@ service cloud.firestore {
                          );
 
         allow update: if isSignedIn() && isValidId(userId) && isValidId(saleId) &&
-                         request.auth.uid == userId &&
-                         existing().userId == request.auth.uid &&
                          isValidPosRouteSale(incoming(), userId) &&
                          incoming().userId == existing().userId &&
+                         incoming().posKey == existing().posKey &&
+                         incoming().dateKey == existing().dateKey &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'quantity', 'unitPrice', 'totalAmount', 'latitude', 'longitude',
-                           'accuracyMeters', 'hasGpsFix', 'lunchEntry', 'dayClosedEntry',
-                           'dailySummaryEntry', 'manualDiscount', 'updatedAt'
-                         ]);
+                           'accuracyMeters', 'hasGpsFix', 'soldAtMillis',
+                           'recordedByUid', 'recordedByEmail', 'recordedByName',
+                           'lunchEntry', 'dayClosedEntry', 'dailySummaryEntry', 'manualDiscount',
+                           'summaryLunchPieces', 'summaryDayClosed', 'summaryLeftoverPieces',
+                           'summarySalesCount', 'summaryDiscountedCount',
+                           'updatedAt'
+                         ]) && (
+                           (request.auth.uid == userId && existing().userId == request.auth.uid) ||
+                           (isActiveEmployeeForPos(userId, existing().posKey) &&
+                            ('dailySummaryEntry' in existing()) && existing().dailySummaryEntry == true &&
+                            ('dailySummaryEntry' in incoming()) && incoming().dailySummaryEntry == true &&
+                            !(('confirmedLocked' in get(employeeAccessPath()).data) &&
+                              get(employeeAccessPath()).data.confirmedLocked == true &&
+                              get(employeeAccessPath()).data.assignedDateKey == existing().dateKey) &&
+                            incoming().hasGpsFix == false &&
+                            incoming().latitude == 0 &&
+                            incoming().longitude == 0 &&
+                            'recordedByUid' in incoming() &&
+                            incoming().recordedByUid == request.auth.uid &&
+                            'recordedByEmail' in incoming() &&
+                            incoming().recordedByEmail == request.auth.token.email.lower())
+                         );
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(saleId) && (
                          (request.auth.uid == userId && (resource == null || existing().userId == request.auth.uid)) ||

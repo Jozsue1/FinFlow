@@ -55,6 +55,15 @@ data class PosRouteSale(
      * Manual rounding/discount deducted at checkout (e.g. $66 subtotal - $1 = $65 collected).
      */
     val manualDiscount: Double = 0.0,
+    /**
+     * Optional metadata stored ONLY on dailySummaryEntry == true documents so Admin Monitor &
+     * Ingresos get complete live daily state from 1 single Firestore document per POS per day.
+     */
+    val summaryLunchPieces: Long = 0L,
+    val summaryDayClosed: Boolean = false,
+    val summaryLeftoverPieces: Long = 0L,
+    val summarySalesCount: Long = 0L,
+    val summaryDiscountedCount: Long = 0L,
     @ServerTimestamp
     val createdAt: Timestamp? = null,
     @ServerTimestamp
@@ -103,12 +112,56 @@ data class PosRouteSale(
         }
         if (dailySummaryEntry) {
             map["dailySummaryEntry"] = true
+            map["summaryLunchPieces"] = summaryLunchPieces.coerceIn(0L, 50L)
+            map["summaryDayClosed"] = summaryDayClosed
+            map["summaryLeftoverPieces"] = summaryLeftoverPieces.coerceIn(0L, 10_000L)
+            map["summarySalesCount"] = summarySalesCount.coerceIn(0L, 2_000L)
+            map["summaryDiscountedCount"] = summaryDiscountedCount.coerceIn(0L, 2_000L)
         }
         if (!lunchEntry && !dayClosedEntry && manualDiscount > 0.0001) {
             val roundedDiscount = kotlin.math.round(manualDiscount.coerceIn(0.0, 10_000.0) * 100.0) / 100.0
             if (roundedDiscount > 0.0) {
                 map["manualDiscount"] = roundedDiscount
             }
+        }
+        return map
+    }
+
+    /**
+     * Strict update map for updating an existing dailySummaryEntry document in Firestore
+     * without touching immutable userId/posKey/dateKey/createdAt fields.
+     */
+    fun toDailySummaryUpdateMap(): Map<String, Any> {
+        val roundedTotal = kotlin.math.round(totalAmount.coerceIn(0.0, 500_000.0) * 100.0) / 100.0
+        val roundedDiscount = kotlin.math.round(manualDiscount.coerceIn(0.0, 10_000.0) * 100.0) / 100.0
+        val map = mutableMapOf<String, Any>(
+            "quantity" to quantity.coerceIn(0L, 10_000L),
+            "unitPrice" to unitPrice.coerceIn(0.0, 10_000.0),
+            "totalAmount" to roundedTotal,
+            "latitude" to 0.0,
+            "longitude" to 0.0,
+            "accuracyMeters" to 0.0,
+            "hasGpsFix" to false,
+            "soldAtMillis" to (soldAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()),
+            "lunchEntry" to false,
+            "dayClosedEntry" to false,
+            "dailySummaryEntry" to true,
+            "manualDiscount" to roundedDiscount,
+            "summaryLunchPieces" to summaryLunchPieces.coerceIn(0L, 50L),
+            "summaryDayClosed" to summaryDayClosed,
+            "summaryLeftoverPieces" to summaryLeftoverPieces.coerceIn(0L, 10_000L),
+            "summarySalesCount" to summarySalesCount.coerceIn(0L, 2_000L),
+            "summaryDiscountedCount" to summaryDiscountedCount.coerceIn(0L, 2_000L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (recordedByUid.isNotBlank()) {
+            map["recordedByUid"] = recordedByUid.take(128)
+        }
+        if (recordedByEmail.isNotBlank()) {
+            map["recordedByEmail"] = recordedByEmail.trim().lowercase(Locale.ROOT).take(128)
+        }
+        if (recordedByName.isNotBlank()) {
+            map["recordedByName"] = recordedByName.trim().take(120)
         }
         return map
     }
@@ -143,6 +196,68 @@ data class PosRouteSale(
             val cleanPos = posKey.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_").ifBlank { "pos" }
             val cleanDate = dateKey.trim().replace(Regex("[^0-9-]+"), "").ifBlank { todayDateKey() }
             return "summary_${cleanPos}_${cleanDate}".take(64)
+        }
+
+        /**
+         * Aggregates a single day's local individual records into the single daily summary document
+         * that gets persisted to Firestore (/users/{ownerUid}/pos_route_sales/summary_{posKey}_{dateKey}).
+         */
+        fun buildDailySummaryFromLocalRecords(
+            ownerUid: String,
+            posKey: String,
+            posName: String,
+            dateKey: String,
+            unitPrice: Double,
+            recordedByUid: String,
+            recordedByEmail: String,
+            recordedByName: String,
+            dayLocalRecords: List<PosRouteSale>
+        ): PosRouteSale {
+            val paidSales = dayLocalRecords.filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
+            val lunchPieces = dayLocalRecords
+                .filter { it.lunchEntry && !it.dayClosedEntry }
+                .sumOf { it.quantity }
+                .coerceIn(0L, 50L)
+            val closeEntry = dayLocalRecords.firstOrNull { it.dayClosedEntry }
+            val totalPieces = paidSales.sumOf { it.quantity }.coerceIn(0L, 10_000L)
+            val totalRevenue = (kotlin.math.round(paidSales.sumOf { it.totalAmount.coerceAtLeast(0.0) } * 100.0) / 100.0)
+                .coerceIn(0.0, 500_000.0)
+            val totalDiscount = (kotlin.math.round(paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) } * 100.0) / 100.0)
+                .coerceIn(0.0, 10_000.0)
+            val discountedCount = paidSales.count { it.manualDiscount > 0.005 }.toLong().coerceIn(0L, 2_000L)
+            val latestMillis = dayLocalRecords.maxOfOrNull { it.soldAtMillis }
+                ?.takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+            val resolvedUnitPrice = paidSales.firstOrNull { it.unitPrice > 0.0 }?.unitPrice
+                ?: unitPrice.coerceIn(0.0, 10_000.0)
+
+            return PosRouteSale(
+                id = dailySummaryDocumentId(posKey, dateKey),
+                userId = ownerUid,
+                posKey = posKey.ifBlank { "JOSUE" }.take(32),
+                posName = posName.ifBlank { posKey }.take(80),
+                dateKey = dateKey,
+                quantity = totalPieces,
+                unitPrice = resolvedUnitPrice,
+                totalAmount = totalRevenue,
+                latitude = 0.0,
+                longitude = 0.0,
+                accuracyMeters = 0.0,
+                hasGpsFix = false,
+                soldAtMillis = latestMillis,
+                recordedByUid = recordedByUid,
+                recordedByEmail = PosEmployeeAccess.normalizeEmail(recordedByEmail),
+                recordedByName = recordedByName.trim().ifBlank { posName }.take(120),
+                lunchEntry = false,
+                dayClosedEntry = false,
+                dailySummaryEntry = true,
+                manualDiscount = totalDiscount,
+                summaryLunchPieces = lunchPieces,
+                summaryDayClosed = closeEntry != null,
+                summaryLeftoverPieces = closeEntry?.quantity?.coerceIn(0L, 10_000L) ?: 0L,
+                summarySalesCount = paidSales.size.toLong().coerceIn(0L, 2_000L),
+                summaryDiscountedCount = discountedCount
+            )
         }
     }
 }
@@ -296,16 +411,43 @@ object PosSalesHistoryBuilder {
             .sortedByDescending { it.key }
             .map { (dateKey, daySales) ->
                 val sortedDay = daySales.sortedByDescending { it.soldAtMillis }
-                val isConsolidated = sortedDay.size == 1 && sortedDay.first().dailySummaryEntry
-                val paidSales = sortedDay.filter { !it.lunchEntry && !it.dayClosedEntry }
-                val lunchPieces = sortedDay.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }
-                val closedEntry = sortedDay.firstOrNull { it.dayClosedEntry }
-                val isDayClosed = closedEntry != null
-                val leftoverPieces = closedEntry?.quantity?.coerceAtLeast(0L) ?: 0L
+                val summaryDoc = sortedDay.firstOrNull { it.dailySummaryEntry }
+                val nonSummaryDocs = sortedDay.filter { !it.dailySummaryEntry }
+                val isConsolidated = nonSummaryDocs.isEmpty() && summaryDoc != null
+                val paidSales = if (isConsolidated) {
+                    listOf(summaryDoc!!)
+                } else {
+                    nonSummaryDocs.filter { !it.lunchEntry && !it.dayClosedEntry }
+                }
+                val lunchPieces = if (isConsolidated) {
+                    summaryDoc!!.summaryLunchPieces.coerceAtLeast(0L)
+                } else {
+                    nonSummaryDocs.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }
+                }
+                val closedEntry = nonSummaryDocs.firstOrNull { it.dayClosedEntry }
+                val isDayClosed = if (isConsolidated) {
+                    summaryDoc!!.summaryDayClosed
+                } else {
+                    closedEntry != null
+                }
+                val leftoverPieces = if (isConsolidated) {
+                    summaryDoc!!.summaryLeftoverPieces.coerceAtLeast(0L)
+                } else {
+                    closedEntry?.quantity?.coerceAtLeast(0L) ?: 0L
+                }
                 val totalPieces = paidSales.sumOf { it.quantity }
                 val totalRevenue = paidSales.sumOf { it.totalAmount }
                 val totalManualDiscount = paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
-                val discountedSalesCount = paidSales.count { it.manualDiscount > 0.005 }
+                val discountedSalesCount = if (isConsolidated) {
+                    summaryDoc!!.summaryDiscountedCount.toInt().coerceAtLeast(if (totalManualDiscount > 0.005) 1 else 0)
+                } else {
+                    paidSales.count { it.manualDiscount > 0.005 }
+                }
+                val effectiveSalesCount = if (isConsolidated) {
+                    summaryDoc!!.summarySalesCount.toInt().coerceAtLeast(if (totalPieces > 0L) 1 else 0)
+                } else {
+                    paidSales.size
+                }
 
                 val formattedDate = runCatching {
                     val parsed = parseFmt.parse(dateKey)
@@ -325,7 +467,7 @@ object PosSalesHistoryBuilder {
                     paidSales.mapNotNull { it.soldAtMillis.takeIf { ms -> ms > 0L } }.sorted()
                 }
                 val timeWindow = when {
-                    isConsolidated -> "Resumen diario consolidado"
+                    isConsolidated -> "Resumen diario guardado"
                     validTimes.isEmpty() -> ""
                     validTimes.size == 1 -> timeFmt.format(Date(validTimes.first()))
                     else -> "${timeFmt.format(Date(validTimes.first()))} – ${timeFmt.format(Date(validTimes.last()))}"
@@ -343,9 +485,9 @@ object PosSalesHistoryBuilder {
                     totalRevenue = totalRevenue,
                     totalManualDiscount = totalManualDiscount,
                     discountedSalesCount = discountedSalesCount,
-                    salesCount = if (isConsolidated) 1 else paidSales.size,
+                    salesCount = effectiveSalesCount,
                     timeWindowLabel = timeWindow,
-                    allDaySales = sortedDay
+                    allDaySales = if (isConsolidated) listOf(summaryDoc!!) else nonSummaryDocs
                 )
             }
     }

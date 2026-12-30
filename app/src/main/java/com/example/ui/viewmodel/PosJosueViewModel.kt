@@ -6,6 +6,8 @@ import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.FirestoreOfflineConfig
+import com.example.data.local.LocalPosSalesStore
 import com.example.data.model.ContributionStatus
 import com.example.data.model.DailyRouteHistoryEntry
 import com.example.data.model.EmployeeRecord
@@ -26,6 +28,7 @@ import com.example.data.repository.PosRouteSaleRepository
 import com.example.util.AdminSaleBellPlayer
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +39,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.text.Normalizer
 import java.util.Locale
+import java.util.UUID
 
 @Immutable
 data class PosJosueUiState(
@@ -72,6 +76,8 @@ data class PosJosueUiState(
     val pendingPayrollLabel: String = "",
     val lastSaleFeedback: String? = null,
     val liveRemoteSaleBanner: String? = null,
+    val isOfflineMode: Boolean = false,
+    val hasPendingSummarySync: Boolean = false,
     val errorMessage: String? = null
 ) {
     val isLunchActiveToday: Boolean
@@ -122,6 +128,75 @@ private data class TodayPosIncomeGroup(
         get() = transactions.firstOrNull()
 }
 
+private data class DayPosMetrics(
+    val soldPieces: Long = 0L,
+    val soldRevenue: Double = 0.0,
+    val lunchPieces: Long = 0L,
+    val isDayClosed: Boolean = false,
+    val leftoverPieces: Long = 0L,
+    val manualDiscountTotal: Double = 0.0,
+    val discountedSalesCount: Int = 0,
+    val salesCount: Int = 0,
+    val latestSaleMillis: Long = 0L,
+    val hasAnyActivity: Boolean = false
+)
+
+private fun extractDayPosMetrics(daySales: List<PosRouteSale>): DayPosMetrics {
+    if (daySales.isEmpty()) return DayPosMetrics()
+    val nonSummary = daySales.filter { !it.dailySummaryEntry }
+    val summaryFallback = if (nonSummary.isEmpty()) {
+        daySales.firstOrNull { it.dailySummaryEntry }
+    } else {
+        null
+    }
+    if (summaryFallback != null) {
+        val sold = summaryFallback.quantity.coerceAtLeast(0L)
+        val rev = kotlin.math.round(summaryFallback.totalAmount.coerceAtLeast(0.0) * 100.0) / 100.0
+        val lunch = summaryFallback.summaryLunchPieces.coerceIn(0L, 50L)
+        val closed = summaryFallback.summaryDayClosed
+        val leftover = summaryFallback.summaryLeftoverPieces.coerceAtLeast(0L)
+        val discount = kotlin.math.round(summaryFallback.manualDiscount.coerceAtLeast(0.0) * 100.0) / 100.0
+        val discountCount = summaryFallback.summaryDiscountedCount.toInt().coerceAtLeast(0)
+        val count = summaryFallback.summarySalesCount.toInt().coerceAtLeast(if (sold > 0L) 1 else 0)
+        val active = sold > 0L || rev > 0.005 || lunch > 0L || closed
+        return DayPosMetrics(
+            soldPieces = sold,
+            soldRevenue = rev,
+            lunchPieces = lunch,
+            isDayClosed = closed,
+            leftoverPieces = leftover,
+            manualDiscountTotal = discount,
+            discountedSalesCount = discountCount,
+            salesCount = count,
+            latestSaleMillis = summaryFallback.soldAtMillis,
+            hasAnyActivity = active
+        )
+    }
+
+    val paidSales = nonSummary.filter { !it.lunchEntry && !it.dayClosedEntry }
+    val lunch = nonSummary.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }.coerceIn(0L, 50L)
+    val closeDoc = nonSummary.firstOrNull { it.dayClosedEntry }
+    val sold = paidSales.sumOf { it.quantity }.coerceAtLeast(0L)
+    val rev = kotlin.math.round(paidSales.sumOf { it.totalAmount.coerceAtLeast(0.0) } * 100.0) / 100.0
+    val discount = kotlin.math.round(paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) } * 100.0) / 100.0
+    val discountCount = paidSales.count { it.manualDiscount > 0.005 }
+    val latestMs = paidSales.maxOfOrNull { it.soldAtMillis }
+        ?: nonSummary.maxOfOrNull { it.soldAtMillis }
+        ?: 0L
+    return DayPosMetrics(
+        soldPieces = sold,
+        soldRevenue = rev,
+        lunchPieces = lunch,
+        isDayClosed = closeDoc != null,
+        leftoverPieces = closeDoc?.quantity?.coerceAtLeast(0L) ?: 0L,
+        manualDiscountTotal = discount,
+        discountedSalesCount = discountCount,
+        salesCount = paidSales.size,
+        latestSaleMillis = latestMs,
+        hasAnyActivity = paidSales.isNotEmpty() || lunch > 0L || closeDoc != null
+    )
+}
+
 class PosJosueViewModel(
     appContext: Context,
     private val userId: String,
@@ -131,17 +206,20 @@ class PosJosueViewModel(
 
     private val tag = "PosJosueViewModel"
     private val context = appContext.applicationContext
+    private val localStore = LocalPosSalesStore(context)
     private val prefs = context.getSharedPreferences("pos_josue_daily_prefs", Context.MODE_PRIVATE)
     private val boardPrefs = context.getSharedPreferences("production_board_selections_prefs", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
         PosJosueUiState(
-            todayDateKey = PosRouteSale.todayDateKey()
+            todayDateKey = PosRouteSale.todayDateKey(),
+            isOfflineMode = !FirestoreOfflineConfig.isCurrentlyOnline(context)
         )
     )
     val uiState: StateFlow<PosJosueUiState> = _uiState.asStateFlow()
 
     // Cached snapshots for live Monitor, POS income link & employee directory sync
+    private var latestLocalJosueSales: List<PosRouteSale> = emptyList()
     private var latestAllSales: List<PosRouteSale> = emptyList()
     private var latestProductionPresets: List<ProductionPreset> = emptyList()
     private var latestPointsOfSale: List<PointOfSale> = emptyList()
@@ -159,10 +237,14 @@ class PosJosueViewModel(
     // Remote bell alert deduplication (never chimes on initial Firestore snapshot load)
     private var hasReceivedInitialSalesSnapshot = false
     private val seenSaleIds = mutableSetOf<String>()
+    private val seenSummaryQtyById = mutableMapOf<String, Long>()
 
-    // 7-day automatic consolidation job guard
+    // 7-day automatic consolidation job guard (cleans up legacy non-summary Firestore docs)
     private var consolidationJob: Job? = null
     private var lastConsolidatedDateKey: String = ""
+
+    // Background sync job for Josué's single daily summary document
+    private var josueSummarySyncJob: Job? = null
 
     // Serialized Firestore access directory sync job (prevents out-of-order race overwrites)
     private var syncAccessJob: Job? = null
@@ -187,8 +269,11 @@ class PosJosueViewModel(
     }
 
     init {
+        FirestoreOfflineConfig.ensureInitialized(context)
         loadTodayManualAdjustment()
+        restoreCachedJosueOfflineState()
         observeAllPosSales()
+        observeConnectivityForBackgroundSync()
         startDayRolloverWatcher()
         boardPrefs.registerOnSharedPreferenceChangeListener(boardPrefsListener)
     }
@@ -197,7 +282,122 @@ class PosJosueViewModel(
         boardPrefs.unregisterOnSharedPreferenceChangeListener(boardPrefsListener)
         syncAccessJob?.cancel()
         consolidationJob?.cancel()
+        josueSummarySyncJob?.cancel()
         super.onCleared()
+    }
+
+    private fun restoreCachedJosueOfflineState() {
+        if (userId.isBlank()) return
+        val todayKey = PosRouteSale.todayDateKey()
+        latestLocalJosueSales = localStore.loadLocalSales(userId, "JOSUE")
+        val cachedQuota = localStore.loadCachedJosueDailyQuota(userId)
+        if (cachedQuota != null && cachedQuota.dateKey == todayKey) {
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = false,
+                    posDisplayName = cachedQuota.posDisplayName.ifBlank { state.posDisplayName },
+                    unitPrice = cachedQuota.unitPrice.takeIf { it > 0.0 } ?: state.unitPrice,
+                    configuredLunchPieces = cachedQuota.configuredLunchPieces.coerceIn(0L, 50L),
+                    productionAssignedPieces = cachedQuota.productionAssignedPieces.coerceAtLeast(0L),
+                    productionBreakdownLabel = cachedQuota.productionBreakdownLabel,
+                    linkedIncomeTxId = cachedQuota.linkedIncomeTxId,
+                    confirmedLockedToday = cachedQuota.confirmedLockedToday
+                )
+            }
+        }
+        if (latestLocalJosueSales.isNotEmpty()) {
+            recomputeDerivedUiState(remoteAlertBanner = null)
+        }
+        flushPendingJosueDailySummaries()
+    }
+
+    private fun observeConnectivityForBackgroundSync() {
+        viewModelScope.launch {
+            FirestoreOfflineConfig.isOnline.collect { online ->
+                _uiState.update { it.copy(isOfflineMode = !online) }
+                if (online) {
+                    onNetworkRestored()
+                }
+            }
+        }
+    }
+
+    fun onNetworkRestored() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.ensureNetworkEnabled()
+            flushPendingJosueDailySummariesInternal()
+        }
+    }
+
+    private fun mergeLocalJosueWithRemoteSales(remoteSales: List<PosRouteSale>): List<PosRouteSale> {
+        if (latestLocalJosueSales.isEmpty()) return remoteSales
+        val localJosueDates = latestLocalJosueSales
+            .map { it.dateKey.ifBlank { PosRouteSale.todayDateKey(it.soldAtMillis) } }
+            .toSet()
+        val merged = mutableListOf<PosRouteSale>()
+        merged.addAll(latestLocalJosueSales)
+        remoteSales.forEach { remote ->
+            val isJosue = ProductionPreset.canonicalPosKey(remote.posKey) == "JOSUE" ||
+                ProductionPreset.canonicalPosKey(remote.posName) == "JOSUE"
+            val key = remote.dateKey.ifBlank { PosRouteSale.todayDateKey(remote.soldAtMillis) }
+            if (isJosue && key in localJosueDates) {
+                return@forEach
+            }
+            merged.add(remote)
+        }
+        return merged.sortedByDescending { it.soldAtMillis }
+    }
+
+    private fun scheduleJosueDailySummarySync(dateKey: String) {
+        if (userId.isBlank() || dateKey.isBlank()) return
+        localStore.markSummaryPendingSync(userId, "JOSUE", dateKey)
+        _uiState.update { it.copy(hasPendingSummarySync = true) }
+        flushPendingJosueDailySummaries()
+    }
+
+    private fun flushPendingJosueDailySummaries() {
+        josueSummarySyncJob?.cancel()
+        josueSummarySyncJob = viewModelScope.launch(Dispatchers.IO) {
+            flushPendingJosueDailySummariesInternal()
+        }
+    }
+
+    private suspend fun flushPendingJosueDailySummariesInternal() {
+        if (userId.isBlank()) return
+        val pendingDates = localStore.getPendingSummaryDateKeys(userId, "JOSUE")
+        if (pendingDates.isEmpty()) {
+            _uiState.update { it.copy(hasPendingSummarySync = false) }
+            return
+        }
+        val allLocal = localStore.loadLocalSales(userId, "JOSUE")
+        val state = _uiState.value
+        val displayName = state.posDisplayName.ifBlank { "Josué" }
+        val price = state.unitPrice.coerceAtLeast(0.0)
+        val isOnlineNow = FirestoreOfflineConfig.isCurrentlyOnline(context)
+
+        pendingDates.sorted().forEach { dateKey ->
+            val dayRecords = allLocal.filter { it.dateKey == dateKey }
+            val summaryDoc = PosRouteSale.buildDailySummaryFromLocalRecords(
+                ownerUid = userId,
+                posKey = "JOSUE",
+                posName = displayName,
+                dateKey = dateKey,
+                unitPrice = price,
+                recordedByUid = userId,
+                recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
+                recordedByName = displayName,
+                dayLocalRecords = dayRecords
+            )
+            val result = repository.upsertDailySummaryForOwner(userId, summaryDoc)
+            if (result.isSuccess && isOnlineNow) {
+                localStore.clearSummaryPendingSync(userId, "JOSUE", dateKey)
+            } else if (result.isFailure) {
+                Log.w(tag, "Background Josué summary sync deferred for $dateKey: ${result.exceptionOrNull()?.message}")
+            }
+        }
+
+        val stillPending = localStore.getPendingSummaryDateKeys(userId, "JOSUE").isNotEmpty()
+        _uiState.update { it.copy(hasPendingSummarySync = stillPending) }
     }
 
     private fun adjustmentPrefKey(dateKey: String): String = "adj_${userId}_$dateKey"
@@ -307,22 +507,21 @@ class PosJosueViewModel(
 
         // Lock in current POS progress signature so syncLinkedPosIncomesFromProgress will not overwrite Admin's edit
         if (updatedTx.id.isNotBlank()) {
-            val todayPointSales = latestAllSales.filter { sale ->
+            val mergedSales = mergeLocalJosueWithRemoteSales(latestAllSales)
+            val todayPointSales = mergedSales.filter { sale ->
                 sale.dateKey == todayKey && ProductionPreset.canonicalPosKey(sale.posKey.ifBlank { sale.posName }) == posKey
             }
-            val paidSales = todayPointSales.filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
-            val lunchPieces = todayPointSales.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }.coerceAtLeast(0L)
-            val closedEntry = todayPointSales.firstOrNull { it.dayClosedEntry }
-            val isDayClosed = closedEntry != null
+            val metrics = extractDayPosMetrics(todayPointSales)
             val unitPrice = updatedTx.resolvePosUnitPrice(latestPointsOfSale).takeIf { it > 0.0 } ?: 20.0
             val breakdown = updatedTx.parsePosPieceBreakdown(unitPrice)
-            val soldPieces = paidSales.sumOf { it.quantity }.coerceAtLeast(0L)
-            val soldRevenue = kotlin.math.round(paidSales.sumOf { it.totalAmount.coerceAtLeast(0.0) } * 100.0) / 100.0
-            val manualDiscountTotal = kotlin.math.round(paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) } * 100.0) / 100.0
+            val soldPieces = metrics.soldPieces
+            val soldRevenue = metrics.soldRevenue
+            val lunchPieces = metrics.lunchPieces
+            val manualDiscountTotal = metrics.manualDiscountTotal
+            val isDayClosed = metrics.isDayClosed
             val effectiveDelivered = breakdown.deliveredPieces.coerceAtLeast(soldPieces + lunchPieces)
             val leftoverPieces = if (isDayClosed) {
-                closedEntry?.quantity?.coerceIn(0L, (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L))
-                    ?: (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L)
+                metrics.leftoverPieces.coerceIn(0L, (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L))
             } else {
                 (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L)
             }
@@ -480,37 +679,60 @@ class PosJosueViewModel(
                     }
                 }
                 .collect { allSales ->
-                    val newlyArrivedRemoteSales = if (hasReceivedInitialSalesSnapshot) {
-                        allSales.filter { sale ->
+                    val todayKey = PosRouteSale.todayDateKey()
+                    var remoteAlertText: String? = null
+                    if (hasReceivedInitialSalesSnapshot) {
+                        val newlyArrivedIndividual = allSales.filter { sale ->
                             sale.id.isNotBlank() &&
+                                !sale.dailySummaryEntry &&
                                 sale.id !in seenSaleIds &&
                                 !sale.lunchEntry &&
                                 !sale.dayClosedEntry &&
                                 ProductionPreset.canonicalPosKey(sale.posKey) != "JOSUE" &&
                                 sale.recordedByUid != userId
                         }
-                    } else {
-                        emptyList()
+                        val increasedSummaries = allSales.mapNotNull { sale ->
+                            if (
+                                sale.id.isBlank() ||
+                                !sale.dailySummaryEntry ||
+                                sale.dateKey != todayKey ||
+                                ProductionPreset.canonicalPosKey(sale.posKey) == "JOSUE" ||
+                                sale.recordedByUid == userId
+                            ) {
+                                return@mapNotNull null
+                            }
+                            val prevQty = seenSummaryQtyById[sale.id] ?: 0L
+                            val delta = sale.quantity - prevQty
+                            if (delta > 0L) sale to delta else null
+                        }
+
+                        if (newlyArrivedIndividual.isNotEmpty()) {
+                            AdminSaleBellPlayer.playSubtleChime()
+                            val newest = newlyArrivedIndividual.maxByOrNull { it.soldAtMillis }
+                            if (newest != null) {
+                                val unitWord = if (newest.quantity == 1L) "gordita" else "gorditas"
+                                remoteAlertText = "Nueva venta en ${newest.posName}: ${newest.quantity} $unitWord ($${LedgerViewModel.formatAmount(newest.totalAmount)})"
+                            }
+                        } else if (increasedSummaries.isNotEmpty()) {
+                            AdminSaleBellPlayer.playSubtleChime()
+                            val (newestSummary, deltaQty) = increasedSummaries.maxByOrNull { it.first.soldAtMillis }!!
+                            val unitWord = if (deltaQty == 1L) "gordita" else "gorditas"
+                            val approxAmount = deltaQty.toDouble() * newestSummary.unitPrice.coerceAtLeast(0.0)
+                            remoteAlertText = "Nueva venta en ${newestSummary.posName}: +$deltaQty $unitWord ($${LedgerViewModel.formatAmount(approxAmount)})"
+                        }
                     }
 
                     seenSaleIds.addAll(allSales.mapNotNull { it.id.takeIf(String::isNotBlank) })
+                    allSales.filter { it.dailySummaryEntry && it.id.isNotBlank() }.forEach { summary ->
+                        seenSummaryQtyById[summary.id] = summary.quantity
+                    }
                     hasReceivedInitialSalesSnapshot = true
                     latestAllSales = allSales
-
-                    var remoteAlertText: String? = null
-                    if (newlyArrivedRemoteSales.isNotEmpty()) {
-                        AdminSaleBellPlayer.playSubtleChime()
-                        val newest = newlyArrivedRemoteSales.maxByOrNull { it.soldAtMillis }
-                        if (newest != null) {
-                            val unitWord = if (newest.quantity == 1L) "gordita" else "gorditas"
-                            remoteAlertText = "Nueva venta en ${newest.posName}: ${newest.quantity} $unitWord ($${LedgerViewModel.formatAmount(newest.totalAmount)})"
-                        }
-                    }
 
                     recomputeDerivedUiState(remoteAlertBanner = remoteAlertText)
                     scheduleWeeklySalesConsolidation(
                         allSales = allSales,
-                        todayKey = PosRouteSale.todayDateKey()
+                        todayKey = todayKey
                     )
                 }
         }
@@ -679,18 +901,38 @@ class PosJosueViewModel(
             completedPaymentPlans = completedPaymentPlans
         )
 
+        val cachedQuota = localStore.loadCachedJosueDailyQuota(userId)
+            ?.takeIf { it.dateKey == todayKey }
+        val keepCachedQuotaWhileLoading = !isDashboardReady && finalAssigned == 0L && cachedQuota != null
+
         _uiState.update { state ->
             state.copy(
-                posDisplayName = resolvedName,
-                unitPrice = resolvedPrice,
-                configuredLunchPieces = resolvedLunchPieces,
-                productionAssignedPieces = finalAssigned,
-                productionBreakdownLabel = breakdownLabel,
-                linkedIncomeTxId = josueIncomeGroup?.primaryTx?.id.orEmpty(),
+                posDisplayName = if (keepCachedQuotaWhileLoading) cachedQuota!!.posDisplayName else resolvedName,
+                unitPrice = if (keepCachedQuotaWhileLoading) cachedQuota!!.unitPrice else resolvedPrice,
+                configuredLunchPieces = if (keepCachedQuotaWhileLoading) cachedQuota!!.configuredLunchPieces else resolvedLunchPieces,
+                productionAssignedPieces = if (keepCachedQuotaWhileLoading) cachedQuota!!.productionAssignedPieces else finalAssigned,
+                productionBreakdownLabel = if (keepCachedQuotaWhileLoading) cachedQuota!!.productionBreakdownLabel else breakdownLabel,
+                linkedIncomeTxId = if (keepCachedQuotaWhileLoading) cachedQuota!!.linkedIncomeTxId else josueIncomeGroup?.primaryTx?.id.orEmpty(),
                 hasPendingPayroll = josuePayroll.hasPending,
                 pendingPayrollAmount = josuePayroll.totalAmount,
                 pendingPayrollCount = josuePayroll.count,
                 pendingPayrollLabel = josuePayroll.label
+            )
+        }
+
+        if (isDashboardReady && userId.isNotBlank()) {
+            localStore.saveCachedJosueDailyQuota(
+                ownerUid = userId,
+                quota = LocalPosSalesStore.CachedJosueDailyQuota(
+                    dateKey = todayKey,
+                    posDisplayName = resolvedName,
+                    unitPrice = resolvedPrice,
+                    configuredLunchPieces = resolvedLunchPieces,
+                    productionAssignedPieces = finalAssigned,
+                    productionBreakdownLabel = breakdownLabel,
+                    linkedIncomeTxId = josueIncomeGroup?.primaryTx?.id.orEmpty(),
+                    confirmedLockedToday = josueIncomeGroup?.isConfirmedLocked == true
+                )
             )
         }
 
@@ -712,53 +954,44 @@ class PosJosueViewModel(
 
     private fun recomputeDerivedUiState(remoteAlertBanner: String?) {
         val todayKey = PosRouteSale.todayDateKey()
-        val allSales = latestAllSales
+        val allSales = mergeLocalJosueWithRemoteSales(latestAllSales)
 
         val josueSales = allSales.filter {
             ProductionPreset.canonicalPosKey(it.posKey) == "JOSUE" ||
                 ProductionPreset.canonicalPosKey(it.posName) == "JOSUE"
         }
         val todayList = josueSales.filter { it.dateKey == todayKey }
-        val todayPaidSales = todayList.filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
-        val rawLunchPieces = todayList.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }
-        val closedEntry = todayList.firstOrNull { it.dayClosedEntry }
-        val rawIsDayClosed = closedEntry != null
-        val rawClosedLeftovers = closedEntry?.quantity?.coerceAtLeast(0L) ?: 0L
-        val rawSoldPieces = todayPaidSales.sumOf { it.quantity }
-        val rawSoldRev = todayPaidSales.sumOf { it.totalAmount }
-        val todayDiscountTotal = todayPaidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
-        val todayDiscountCount = todayPaidSales.count { it.manualDiscount > 0.005 }
+        val josueMetrics = extractDayPosMetrics(todayList)
 
         val josueIncomeGroup = latestTodayPosIncomeByPoint["JOSUE"]
         val josueAdminEditAt = getAdminEditTimestampMillis(todayKey, "JOSUE")
-        val latestJosueSaleMs = todayList.maxOfOrNull { it.soldAtMillis } ?: 0L
         val useAdminJosueOverride = shouldApplyAdminOverride(
             incomeGroup = josueIncomeGroup,
             adminEditMs = josueAdminEditAt,
-            latestSaleMs = latestJosueSaleMs,
-            rawSoldPieces = rawSoldPieces,
-            hasAnyLiveSales = todayList.isNotEmpty()
+            latestSaleMs = josueMetrics.latestSaleMillis,
+            rawSoldPieces = josueMetrics.soldPieces,
+            hasAnyLiveSales = josueMetrics.hasAnyActivity
         )
         val soldPieces = if (useAdminJosueOverride && josueIncomeGroup != null) {
             josueIncomeGroup.totalSoldPieces
         } else {
-            rawSoldPieces
+            josueMetrics.soldPieces
         }
         val soldRev = if (useAdminJosueOverride && josueIncomeGroup != null) {
             josueIncomeGroup.totalSalesRevenue
         } else {
-            rawSoldRev
+            josueMetrics.soldRevenue
         }
         val todayLunchPieces = if (useAdminJosueOverride && josueIncomeGroup != null) {
             josueIncomeGroup.totalLunchPieces
         } else {
-            rawLunchPieces
+            josueMetrics.lunchPieces
         }
-        val isDayClosed = rawIsDayClosed || (josueIncomeGroup?.isConfirmedLocked == true)
+        val isDayClosed = josueMetrics.isDayClosed || (josueIncomeGroup?.isConfirmedLocked == true)
         val closedLeftovers = if (useAdminJosueOverride && josueIncomeGroup != null) {
             josueIncomeGroup.totalLeftoverPieces
         } else {
-            rawClosedLeftovers
+            josueMetrics.leftoverPieces
         }
 
         val dailyHistory = PosSalesHistoryBuilder.buildDailyHistory(
@@ -778,6 +1011,8 @@ class PosJosueViewModel(
         } else {
             _uiState.value.manualAdjustmentPieces
         }
+        val pendingSync = userId.isNotBlank() &&
+            localStore.getPendingSummaryDateKeys(userId, "JOSUE").isNotEmpty()
 
         _uiState.update { state ->
             state.copy(
@@ -792,13 +1027,14 @@ class PosJosueViewModel(
                 todaySales = todayList,
                 soldTodayPieces = soldPieces,
                 soldTodayRevenue = soldRev,
-                todayManualDiscountTotal = todayDiscountTotal,
-                todayDiscountedSalesCount = todayDiscountCount,
-                todaySalesCount = todayPaidSales.size,
+                todayManualDiscountTotal = josueMetrics.manualDiscountTotal,
+                todayDiscountedSalesCount = josueMetrics.discountedSalesCount,
+                todaySalesCount = josueMetrics.salesCount,
                 dailyHistory = dailyHistory,
                 monitorPoints = monitorList,
                 monitorTotalSoldPiecesToday = monitorSoldPieces,
                 monitorTotalRevenueToday = monitorRevenue,
+                hasPendingSummarySync = pendingSync,
                 liveRemoteSaleBanner = remoteAlertBanner ?: state.liveRemoteSaleBanner
             )
         }
@@ -838,12 +1074,11 @@ class PosJosueViewModel(
                 val saleKey = ProductionPreset.canonicalPosKey(sale.posKey.ifBlank { sale.posName })
                 saleKey == posKey
             }
-            val paidSales = pointSales.filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
-            val lunchPieces = pointSales.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }.coerceAtLeast(0L)
-            val closedEntry = pointSales.firstOrNull { it.dayClosedEntry }
-            val isDayClosed = closedEntry != null
+            val metrics = extractDayPosMetrics(pointSales)
+            val lunchPieces = metrics.lunchPieces
+            val isDayClosed = metrics.isDayClosed
 
-            val hasPosActivity = paidSales.isNotEmpty() || lunchPieces > 0L || isDayClosed
+            val hasPosActivity = metrics.hasAnyActivity
             val sigPrefKey = "synced_inc_sig_${userId}_${tx.id}"
             val lastSyncedSig = prefs.getString(sigPrefKey, null)
 
@@ -858,13 +1093,12 @@ class PosJosueViewModel(
             val existingBreakdown = tx.parsePosPieceBreakdown(unitPrice)
             val baseDelivered = existingBreakdown.deliveredPieces.coerceAtLeast(incomeGroup.totalDeliveredPieces)
 
-            val soldPieces = paidSales.sumOf { it.quantity }.coerceAtLeast(0L)
-            val soldRevenue = kotlin.math.round(paidSales.sumOf { it.totalAmount.coerceAtLeast(0.0) } * 100.0) / 100.0
-            val manualDiscountTotal = kotlin.math.round(paidSales.sumOf { it.manualDiscount.coerceAtLeast(0.0) } * 100.0) / 100.0
+            val soldPieces = metrics.soldPieces
+            val soldRevenue = metrics.soldRevenue
+            val manualDiscountTotal = metrics.manualDiscountTotal
             val effectiveDelivered = baseDelivered.coerceAtLeast(soldPieces + lunchPieces)
             val leftoverPieces = if (isDayClosed) {
-                closedEntry?.quantity?.coerceIn(0L, (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L))
-                    ?: (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L)
+                metrics.leftoverPieces.coerceIn(0L, (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L))
             } else {
                 (effectiveDelivered - soldPieces - lunchPieces).coerceAtLeast(0L)
             }
@@ -978,44 +1212,37 @@ class PosJosueViewModel(
             val hasEmail = PosEmployeeAccess.isValidEmail(empEmail) &&
                 !empEmail.equals(PosEmployeeAccess.normalizeEmail(adminEmail), ignoreCase = true)
 
-            val paidSalesForPoint = salesForPoint.filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
-            val rawLunchPieces = salesForPoint.filter { it.lunchEntry && !it.dayClosedEntry }.sumOf { it.quantity }
-            val closedDocForPoint = salesForPoint.firstOrNull { it.dayClosedEntry }
-            val manualDiscountForPoint = paidSalesForPoint.sumOf { it.manualDiscount.coerceAtLeast(0.0) }
-            val discountedCountForPoint = paidSalesForPoint.count { it.manualDiscount > 0.005 }
-            val rawSoldPieces = paidSalesForPoint.sumOf { it.quantity }
-            val rawSoldRevenue = paidSalesForPoint.sumOf { it.totalAmount }
-            val latestSaleMs = salesForPoint.maxOfOrNull { it.soldAtMillis } ?: 0L
+            val metrics = extractDayPosMetrics(salesForPoint)
 
             val adminEditMs = getAdminEditTimestampMillis(todayKey, posKey)
             val isConfirmedLocked = incomeGroup?.isConfirmedLocked == true
             val useAdminOverride = shouldApplyAdminOverride(
                 incomeGroup = incomeGroup,
                 adminEditMs = adminEditMs,
-                latestSaleMs = latestSaleMs,
-                rawSoldPieces = rawSoldPieces,
-                hasAnyLiveSales = salesForPoint.isNotEmpty()
+                latestSaleMs = metrics.latestSaleMillis,
+                rawSoldPieces = metrics.soldPieces,
+                hasAnyLiveSales = metrics.hasAnyActivity
             )
 
             val effectiveSoldPieces = if (useAdminOverride && incomeGroup != null) {
                 incomeGroup.totalSoldPieces
             } else {
-                rawSoldPieces
+                metrics.soldPieces
             }
             val effectiveSoldRevenue = if (useAdminOverride && incomeGroup != null) {
                 incomeGroup.totalSalesRevenue
             } else {
-                rawSoldRevenue
+                metrics.soldRevenue
             }
             val effectiveLunchPieces = if (useAdminOverride && incomeGroup != null) {
                 incomeGroup.totalLunchPieces
             } else {
-                rawLunchPieces
+                metrics.lunchPieces
             }
-            val effectiveIsDayClosed = (closedDocForPoint != null) || isConfirmedLocked
+            val effectiveIsDayClosed = metrics.isDayClosed || isConfirmedLocked
             val effectiveClosedLeftover = when {
                 useAdminOverride && incomeGroup != null -> incomeGroup.totalLeftoverPieces
-                closedDocForPoint != null -> closedDocForPoint.quantity.coerceAtLeast(0L)
+                metrics.isDayClosed -> metrics.leftoverPieces
                 else -> 0L
             }
 
@@ -1032,15 +1259,13 @@ class PosJosueViewModel(
                 productionBreakdownLabel = incomeGroup?.breakdownLabel.orEmpty(),
                 soldTodayPieces = effectiveSoldPieces,
                 soldTodayRevenue = effectiveSoldRevenue,
-                salesCountToday = paidSalesForPoint.size,
-                lastSaleMillis = paidSalesForPoint.maxOfOrNull { it.soldAtMillis }
-                    ?: salesForPoint.maxOfOrNull { it.soldAtMillis }
-                    ?: 0L,
+                salesCountToday = metrics.salesCount,
+                lastSaleMillis = metrics.latestSaleMillis,
                 todaySales = salesForPoint,
                 lunchPiecesToday = effectiveLunchPieces,
                 configuredLunchPieces = posMatch?.lunchPieces?.coerceIn(0L, 50L) ?: 0L,
-                manualDiscountToday = manualDiscountForPoint,
-                discountedSalesCountToday = discountedCountForPoint,
+                manualDiscountToday = metrics.manualDiscountTotal,
+                discountedSalesCountToday = metrics.discountedSalesCount,
                 isDayClosedToday = effectiveIsDayClosed,
                 closedLeftoverPiecesToday = effectiveClosedLeftover,
                 linkedIncomeTxId = incomeGroup?.primaryTx?.id.orEmpty(),
@@ -1140,17 +1365,14 @@ class PosJosueViewModel(
             val todaySalesForEmp = latestAllSales.filter { sale ->
                 sale.dateKey == todayKey && ProductionPreset.canonicalPosKey(sale.posKey.ifBlank { sale.posName }) == canonicalKey
             }
-            val empRawSoldPieces = todaySalesForEmp
-                .filter { !it.lunchEntry && !it.dayClosedEntry && !it.dailySummaryEntry }
-                .sumOf { it.quantity }
-            val latestSaleMs = todaySalesForEmp.maxOfOrNull { it.soldAtMillis } ?: 0L
+            val empMetrics = extractDayPosMetrics(todaySalesForEmp)
             val adminEditMs = getAdminEditTimestampMillis(todayKey, canonicalKey)
             val adminOverrideActive = shouldApplyAdminOverride(
                 incomeGroup = matchedIncomeGroup,
                 adminEditMs = adminEditMs,
-                latestSaleMs = latestSaleMs,
-                rawSoldPieces = empRawSoldPieces,
-                hasAnyLiveSales = todaySalesForEmp.isNotEmpty()
+                latestSaleMs = empMetrics.latestSaleMillis,
+                rawSoldPieces = empMetrics.soldPieces,
+                hasAnyLiveSales = empMetrics.hasAnyActivity
             )
             val overrideAtMs = if (adminOverrideActive) {
                 adminEditMs.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -1519,164 +1741,98 @@ class PosJosueViewModel(
         val cleanQty = quantity.coerceIn(1, 500)
         if (_uiState.value.isRecordingSale) return
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRecordingSale = true, errorMessage = null, lastSaleFeedback = null) }
+        val nowMillis = System.currentTimeMillis()
+        val todayKey = PosRouteSale.todayDateKey(nowMillis)
+        val price = _uiState.value.unitPrice.coerceAtLeast(0.01)
+        val grossTotal = cleanQty.toDouble() * price
+        val maxAllowedDiscount = (grossTotal - 0.01).coerceAtLeast(0.0).coerceAtMost(10000.0)
+        val safeDiscount = kotlin.math.round(manualDiscount.coerceIn(0.0, maxAllowedDiscount) * 100.0) / 100.0
+        val netTotal = (kotlin.math.round((grossTotal - safeDiscount) * 100.0) / 100.0).coerceAtLeast(0.01)
 
-            val nowMillis = System.currentTimeMillis()
-            val todayKey = PosRouteSale.todayDateKey(nowMillis)
-            val price = _uiState.value.unitPrice.coerceAtLeast(0.01)
-            val grossTotal = cleanQty.toDouble() * price
-            val maxAllowedDiscount = (grossTotal - 0.01).coerceAtLeast(0.0).coerceAtMost(10000.0)
-            val safeDiscount = kotlin.math.round(manualDiscount.coerceIn(0.0, maxAllowedDiscount) * 100.0) / 100.0
-            val netTotal = (kotlin.math.round((grossTotal - safeDiscount) * 100.0) / 100.0).coerceAtLeast(0.01)
+        // Individual sale is saved ONLY locally on-device (0 Firestore doc writes per sale)
+        val localSaleId = "local_${nowMillis}_${UUID.randomUUID().toString().take(8)}"
+        val newSale = PosRouteSale(
+            id = localSaleId,
+            userId = userId,
+            posKey = "JOSUE",
+            posName = _uiState.value.posDisplayName.ifBlank { "Josué" },
+            dateKey = todayKey,
+            quantity = cleanQty.toLong(),
+            unitPrice = price,
+            totalAmount = netTotal,
+            latitude = 0.0,
+            longitude = 0.0,
+            accuracyMeters = 0.0,
+            hasGpsFix = false,
+            soldAtMillis = nowMillis,
+            recordedByUid = userId,
+            recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
+            recordedByName = _uiState.value.posDisplayName.ifBlank { "Josué" },
+            manualDiscount = safeDiscount
+        )
 
-            val newSale = PosRouteSale(
-                userId = userId,
-                posKey = "JOSUE",
-                posName = _uiState.value.posDisplayName.ifBlank { "Josué" },
-                dateKey = todayKey,
-                quantity = cleanQty.toLong(),
-                unitPrice = price,
-                totalAmount = netTotal,
-                latitude = 0.0,
-                longitude = 0.0,
-                accuracyMeters = 0.0,
-                hasGpsFix = false,
-                soldAtMillis = nowMillis,
-                recordedByUid = userId,
-                recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
-                recordedByName = _uiState.value.posDisplayName.ifBlank { "Josué" },
-                manualDiscount = safeDiscount
-            )
+        latestLocalJosueSales = localStore.upsertLocalSale(userId, "JOSUE", newSale)
+        recomputeDerivedUiState(remoteAlertBanner = null)
 
-            val result = repository.recordSale(newSale)
-            result.fold(
-                onSuccess = {
-                    val discountSuffix = if (safeDiscount > 0.005) {
-                        " • Desc. -$${LedgerViewModel.formatAmount(safeDiscount)}"
-                    } else {
-                        ""
-                    }
-                    _uiState.update { state ->
-                        state.copy(
-                            isRecordingSale = false,
-                            lastSaleFeedback = "Venta de $cleanQty ${if (cleanQty == 1) "gordita" else "gorditas"} ($${LedgerViewModel.formatAmount(netTotal)})$discountSuffix"
-                        )
-                    }
-                    onCompleted()
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isRecordingSale = false,
-                            errorMessage = err.message ?: "No se pudo guardar la venta."
-                        )
-                    }
-                }
+        val discountSuffix = if (safeDiscount > 0.005) {
+            " • Desc. -$${LedgerViewModel.formatAmount(safeDiscount)}"
+        } else {
+            ""
+        }
+        val offlineSuffix = if (!FirestoreOfflineConfig.isCurrentlyOnline(context)) {
+            " (guardado local)"
+        } else {
+            ""
+        }
+        _uiState.update { state ->
+            state.copy(
+                isRecordingSale = false,
+                errorMessage = null,
+                lastSaleFeedback = "Venta de $cleanQty ${if (cleanQty == 1) "gordita" else "gorditas"} ($${LedgerViewModel.formatAmount(netTotal)})$discountSuffix$offlineSuffix"
             )
         }
+        onCompleted()
+        scheduleJosueDailySummarySync(todayKey)
     }
 
     fun toggleTodayLunch() {
         val state = _uiState.value
         if (state.isTogglingLunch) return
         val todayKey = PosRouteSale.todayDateKey()
-        val existingLunchDocs = state.todaySales.filter { it.lunchEntry }
+        val hasLocalLunch = latestLocalJosueSales.any { it.dateKey == todayKey && it.lunchEntry }
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isTogglingLunch = true, errorMessage = null, lastSaleFeedback = null) }
-            if (existingLunchDocs.isNotEmpty()) {
-                var firstErr: Throwable? = null
-                existingLunchDocs.forEach { doc ->
-                    repository.deleteSale(doc.id).onFailure { err ->
-                        if (firstErr == null) firstErr = err
-                    }
-                }
-                if (firstErr != null) {
-                    _uiState.update {
-                        it.copy(
-                            isTogglingLunch = false,
-                            errorMessage = firstErr?.message ?: "No se pudo desactivar el almuerzo."
-                        )
-                    }
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            isTogglingLunch = false,
-                            lastSaleFeedback = "Almuerzo desactivado • Piezas devueltas a la cuenta"
-                        )
-                    }
-                }
-            } else {
-                val qty = state.configuredLunchPieces.coerceIn(0L, 50L)
-                if (qty <= 0L) {
-                    _uiState.update {
-                        it.copy(
-                            isTogglingLunch = false,
-                            errorMessage = "Configura primero cuántas gorditas de almuerzo tiene ${state.posDisplayName} en Puntos de Venta."
-                        )
-                    }
-                    return@launch
-                }
-                val lunchId = PosRouteSale.lunchDocumentId("JOSUE", todayKey)
-                val lunchSale = PosRouteSale(
-                    id = lunchId,
-                    userId = userId,
-                    posKey = "JOSUE",
-                    posName = state.posDisplayName.ifBlank { "Josué" },
-                    dateKey = todayKey,
-                    quantity = qty,
-                    unitPrice = state.unitPrice.coerceAtLeast(0.0),
-                    totalAmount = 0.0,
-                    latitude = 0.0,
-                    longitude = 0.0,
-                    accuracyMeters = 0.0,
-                    hasGpsFix = false,
-                    soldAtMillis = System.currentTimeMillis(),
-                    recordedByUid = userId,
-                    recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
-                    recordedByName = state.posDisplayName.ifBlank { "Josué" },
-                    lunchEntry = true
-                )
-                repository.recordSale(lunchSale).fold(
-                    onSuccess = {
-                        val unitWord = if (qty == 1L) "gordita" else "gorditas"
-                        _uiState.update {
-                            it.copy(
-                                isTogglingLunch = false,
-                                lastSaleFeedback = "Almuerzo activado • -$qty $unitWord descontadas de la cuenta"
-                            )
-                        }
-                    },
-                    onFailure = { err ->
-                        _uiState.update {
-                            it.copy(
-                                isTogglingLunch = false,
-                                errorMessage = err.message ?: "No se pudo activar el almuerzo."
-                            )
-                        }
-                    }
+        if (hasLocalLunch) {
+            latestLocalJosueSales = localStore.deleteLocalSalesWhere(userId, "JOSUE") {
+                it.dateKey == todayKey && it.lunchEntry
+            }
+            recomputeDerivedUiState(remoteAlertBanner = null)
+            _uiState.update {
+                it.copy(
+                    isTogglingLunch = false,
+                    errorMessage = null,
+                    lastSaleFeedback = "Almuerzo desactivado • Piezas devueltas a la cuenta"
                 )
             }
-        }
-    }
-
-    fun closeDayWithLeftovers(onCompleted: () -> Unit = {}) {
-        val state = _uiState.value
-        if (state.isClosingDay) return
-        val todayKey = PosRouteSale.todayDateKey()
-        val leftover = state.remainingInventory.coerceIn(0L, 10_000L)
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isClosingDay = true, errorMessage = null, lastSaleFeedback = null) }
-            val closeId = PosRouteSale.dayClosedDocumentId("JOSUE", todayKey)
-            val closeDoc = PosRouteSale(
-                id = closeId,
+            scheduleJosueDailySummarySync(todayKey)
+        } else {
+            val qty = state.configuredLunchPieces.coerceIn(0L, 50L)
+            if (qty <= 0L) {
+                _uiState.update {
+                    it.copy(
+                        isTogglingLunch = false,
+                        errorMessage = "Configura primero cuántas gorditas de almuerzo tiene ${state.posDisplayName} en Puntos de Venta."
+                    )
+                }
+                return
+            }
+            val lunchId = PosRouteSale.lunchDocumentId("JOSUE", todayKey)
+            val lunchSale = PosRouteSale(
+                id = lunchId,
                 userId = userId,
                 posKey = "JOSUE",
                 posName = state.posDisplayName.ifBlank { "Josué" },
                 dateKey = todayKey,
-                quantity = leftover,
+                quantity = qty,
                 unitPrice = state.unitPrice.coerceAtLeast(0.0),
                 totalAmount = 0.0,
                 latitude = 0.0,
@@ -1687,78 +1843,104 @@ class PosJosueViewModel(
                 recordedByUid = userId,
                 recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
                 recordedByName = state.posDisplayName.ifBlank { "Josué" },
-                lunchEntry = false,
-                dayClosedEntry = true
+                lunchEntry = true
             )
-            repository.recordSale(closeDoc).fold(
-                onSuccess = {
-                    val unitWord = if (leftover == 1L) "gordita" else "gorditas"
-                    val summaryMsg = if (leftover > 0L) {
-                        "Día cerrado • Sobraron $leftover $unitWord"
-                    } else {
-                        "Día cerrado • Todas las gorditas vendidas"
-                    }
-                    _uiState.update {
-                        it.copy(
-                            isClosingDay = false,
-                            lastSaleFeedback = summaryMsg
-                        )
-                    }
-                    onCompleted()
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isClosingDay = false,
-                            errorMessage = err.message ?: "No se pudo cerrar el día."
-                        )
-                    }
-                }
+            latestLocalJosueSales = localStore.upsertLocalSale(userId, "JOSUE", lunchSale)
+            recomputeDerivedUiState(remoteAlertBanner = null)
+            val unitWord = if (qty == 1L) "gordita" else "gorditas"
+            _uiState.update {
+                it.copy(
+                    isTogglingLunch = false,
+                    errorMessage = null,
+                    lastSaleFeedback = "Almuerzo activado • -$qty $unitWord descontadas de la cuenta"
+                )
+            }
+            scheduleJosueDailySummarySync(todayKey)
+        }
+    }
+
+    fun closeDayWithLeftovers(onCompleted: () -> Unit = {}) {
+        val state = _uiState.value
+        if (state.isClosingDay) return
+        val todayKey = PosRouteSale.todayDateKey()
+        val leftover = state.remainingInventory.coerceIn(0L, 10_000L)
+
+        val closeId = PosRouteSale.dayClosedDocumentId("JOSUE", todayKey)
+        val closeDoc = PosRouteSale(
+            id = closeId,
+            userId = userId,
+            posKey = "JOSUE",
+            posName = state.posDisplayName.ifBlank { "Josué" },
+            dateKey = todayKey,
+            quantity = leftover,
+            unitPrice = state.unitPrice.coerceAtLeast(0.0),
+            totalAmount = 0.0,
+            latitude = 0.0,
+            longitude = 0.0,
+            accuracyMeters = 0.0,
+            hasGpsFix = false,
+            soldAtMillis = System.currentTimeMillis(),
+            recordedByUid = userId,
+            recordedByEmail = PosEmployeeAccess.normalizeEmail(adminEmail),
+            recordedByName = state.posDisplayName.ifBlank { "Josué" },
+            lunchEntry = false,
+            dayClosedEntry = true
+        )
+        latestLocalJosueSales = localStore.upsertLocalSale(userId, "JOSUE", closeDoc)
+        recomputeDerivedUiState(remoteAlertBanner = null)
+        val unitWord = if (leftover == 1L) "gordita" else "gorditas"
+        val summaryMsg = if (leftover > 0L) {
+            "Día cerrado • Sobraron $leftover $unitWord"
+        } else {
+            "Día cerrado • Todas las gorditas vendidas"
+        }
+        _uiState.update {
+            it.copy(
+                isClosingDay = false,
+                errorMessage = null,
+                lastSaleFeedback = summaryMsg
             )
         }
+        onCompleted()
+        scheduleJosueDailySummarySync(todayKey)
     }
 
     fun reopenDay(onCompleted: () -> Unit = {}) {
         val state = _uiState.value
         if (state.isClosingDay) return
         val todayKey = PosRouteSale.todayDateKey()
-        val closeDocs = state.todaySales.filter { it.dayClosedEntry }
-        val idsToDelete = closeDocs.mapNotNull { it.id.takeIf(String::isNotBlank) }
-            .ifEmpty { listOf(PosRouteSale.dayClosedDocumentId("JOSUE", todayKey)) }
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isClosingDay = true, errorMessage = null, lastSaleFeedback = null) }
-            var firstErr: Throwable? = null
-            idsToDelete.forEach { docId ->
-                repository.deleteSale(docId).onFailure { err ->
-                    if (firstErr == null) firstErr = err
-                }
-            }
-            if (firstErr != null) {
-                _uiState.update {
-                    it.copy(
-                        isClosingDay = false,
-                        errorMessage = firstErr?.message ?: "No se pudo reabrir el día."
-                    )
-                }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isClosingDay = false,
-                        lastSaleFeedback = "Día reabierto • Puedes continuar vendiendo"
-                    )
-                }
-                onCompleted()
-            }
+        latestLocalJosueSales = localStore.deleteLocalSalesWhere(userId, "JOSUE") {
+            it.dateKey == todayKey && it.dayClosedEntry
         }
+        recomputeDerivedUiState(remoteAlertBanner = null)
+        _uiState.update {
+            it.copy(
+                isClosingDay = false,
+                errorMessage = null,
+                lastSaleFeedback = "Día reabierto • Puedes continuar vendiendo"
+            )
+        }
+        onCompleted()
+        scheduleJosueDailySummarySync(todayKey)
     }
 
     fun deleteSale(saleId: String) {
-        viewModelScope.launch {
-            val result = repository.deleteSale(saleId)
-            result.onFailure { err ->
-                _uiState.update {
-                    it.copy(errorMessage = err.message ?: "No se pudo eliminar la venta.")
+        if (saleId.isBlank()) return
+        val localMatch = latestLocalJosueSales.firstOrNull { it.id == saleId }
+        if (localMatch != null) {
+            latestLocalJosueSales = localStore.deleteLocalSale(userId, "JOSUE", saleId)
+            recomputeDerivedUiState(remoteAlertBanner = null)
+            val targetDate = localMatch.dateKey.ifBlank { PosRouteSale.todayDateKey() }
+            scheduleJosueDailySummarySync(targetDate)
+        } else {
+            // Fallback for any legacy remote individual Firestore document
+            viewModelScope.launch(Dispatchers.IO) {
+                val result = repository.deleteSale(saleId)
+                result.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.message ?: "No se pudo eliminar la venta.")
+                    }
                 }
             }
         }

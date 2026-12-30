@@ -23,11 +23,13 @@ import com.example.data.model.AguinaldoContribution
 import com.example.data.model.EmployeeRecord
 import com.example.data.model.TransactionType
 import com.example.data.model.VehicleRecord
+import com.example.data.local.FirestoreOfflineConfig
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -40,6 +42,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -51,26 +55,12 @@ import java.util.UUID
 class LedgerRepository(private val db: FirebaseFirestore) {
 
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ).also { firestore ->
-            enableOfflinePersistenceSafely(firestore)
-        }
+        FirestoreOfflineConfig.getConfiguredFirestore(context)
     )
 
     companion object {
         fun enableOfflinePersistenceSafely(firestore: FirebaseFirestore) {
-            try {
-                val settings = FirebaseFirestoreSettings.Builder(firestore.firestoreSettings)
-                    .setLocalCacheSettings(
-                        PersistentCacheSettings.newBuilder()
-                            .build()
-                    )
-                    .build()
-                firestore.firestoreSettings = settings
-            } catch (_: Exception) {
-                // Firestore instance already started or configured; default Android persistence remains active
-            }
+            FirestoreOfflineConfig.applyUnlimitedPersistentCache(firestore)
         }
     }
 
@@ -82,13 +72,49 @@ class LedgerRepository(private val db: FirebaseFirestore) {
     }
 
     /**
-     * Awaits a Firestore write task when online, or resolves once queued in Firestore's local
-     * offline persistence cache if the device has no internet connection. Firestore automatically
-     * synchronizes queued writes with the cloud database as soon as connectivity returns.
+     * Awaits a Firestore write task when online, or resolves almost immediately once queued in
+     * Firestore's persistent local SQLite cache when offline. Firestore automatically synchronizes
+     * all queued writes in the background as soon as connectivity returns without blocking the UI.
      */
     private suspend fun <T> Task<T>.awaitWithOfflineSupport(timeoutMs: Long = 1500L): T? {
-        return withTimeoutOrNull(timeoutMs) {
+        val effectiveTimeout = if (FirestoreOfflineConfig.isCurrentlyOnline()) timeoutMs else 60L
+        return withTimeoutOrNull(effectiveTimeout) {
             this@awaitWithOfflineSupport.await()
+        }
+    }
+
+    /**
+     * Cache-first existence check that NEVER stalls or falsely returns false when offline.
+     * Prevents offline upserts on existing documents from falling through to set(toCreateMap)
+     * and failing immutable createdAt rules on reconnect.
+     */
+    private suspend fun documentExistsOfflineFirst(
+        docRef: DocumentReference,
+        knownExists: Boolean = false
+    ): Boolean {
+        if (knownExists) return true
+        val cachedExists = try {
+            docRef.get(Source.CACHE).await().exists()
+        } catch (_: Exception) {
+            false
+        }
+        if (cachedExists) return true
+        if (!FirestoreOfflineConfig.isCurrentlyOnline()) return false
+        return try {
+            withTimeoutOrNull(1500L) { docRef.get(Source.SERVER).await() }?.exists() == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Non-blocking trigger called when connectivity is restored so Firestore immediately
+     * flushes any queued offline writes in the background.
+     */
+    suspend fun ensureNetworkEnabled() {
+        try {
+            withTimeoutOrNull(2000L) { db.enableNetwork().await() }
+        } catch (_: Exception) {
         }
     }
 
@@ -355,11 +381,22 @@ class LedgerRepository(private val db: FirebaseFirestore) {
 
     fun observeHasPendingWrites(userId: String = auth.currentUser?.uid.orEmpty()): Flow<Boolean> = flow {
         val targetUid = userId.ifBlank { "unauthenticated" }
+        val userDoc = db.collection("users").document(targetUid)
+        fun pendingFlow(col: String): Flow<Boolean> = userDoc.collection(col)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snap -> snap.metadata.hasPendingWrites() }
+            .catch { emit(false) }
+
         emitAll(
-            db.collection("users").document(targetUid).collection("transactions")
-                .snapshots(MetadataChanges.INCLUDE)
-                .map { snapshot -> snapshot.metadata.hasPendingWrites() }
-                .catch { emit(false) }
+            combine(
+                pendingFlow("transactions"),
+                pendingFlow("payment_plans"),
+                pendingFlow("payment_contributions"),
+                pendingFlow("accounts"),
+                pendingFlow("account_transfers")
+            ) { txPending, plansPending, contribsPending, accPending, trfPending ->
+                txPending || plansPending || contribsPending || accPending || trfPending
+            }.distinctUntilChanged()
         )
     }.flowOn(Dispatchers.IO)
 
@@ -1272,10 +1309,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         require(pos.id.isNotBlank()) { "POS ID must not be blank" }
         val docRef = db.collection("users").document(uid).collection("points_of_sale").document(pos.id)
         return try {
-            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-            val existsAlready = cachedSnap?.exists() == true ||
-                pos.createdAt != null ||
-                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            val existsAlready = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = pos.createdAt != null
+            )
             if (existsAlready) {
                 docRef.update(
                     mapOf(
@@ -1500,6 +1537,32 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                 planUpdates["paidFromAccountName"] = ""
             }
             planRef.update(planUpdates).awaitWithOfflineSupport()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, planRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePaymentPlanWalletFolderSlot(
+        planId: String,
+        folderSlot: String
+    ): Result<Unit> {
+        val uid = requireUserId()
+        require(planId.isNotBlank()) { "Plan ID must not be blank" }
+        val normalizedSlot = PaymentPlan.normalizeWalletFolderSlot(folderSlot)
+        val planRef = db.collection("users").document(uid)
+            .collection("payment_plans").document(planId)
+
+        return try {
+            planRef.update(
+                mapOf(
+                    "walletFolderSlot" to normalizedSlot,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).awaitWithOfflineSupport()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1741,9 +1804,7 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         )
 
         return try {
-            val exists = runCatching {
-                receiptRef.get().awaitWithOfflineSupport()?.exists() == true
-            }.getOrDefault(false)
+            val exists = documentExistsOfflineFirst(receiptRef)
 
             val batch = db.batch()
             if (exists) {
@@ -1941,8 +2002,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             name = account.name.trim().take(80)
         )
         return try {
-            val existingSnap = docRef.get().awaitWithOfflineSupport()
-            val docExists = isExistingInFirestore || existingSnap?.exists() == true
+            val docExists = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = isExistingInFirestore || account.createdAt != null
+            )
             if (docExists) {
                 docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
             } else {
@@ -2088,10 +2151,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             .collection("production_presets").document(id)
         val normalized = preset.copy(id = id, userId = uid).normalized()
         return try {
-            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-            val existsAlready = cachedSnap?.exists() == true ||
-                preset.createdAt != null ||
-                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            val existsAlready = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = preset.createdAt != null
+            )
             if (existsAlready) {
                 docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
             } else {
@@ -2160,10 +2223,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             .collection("employees").document(id)
         val normalized = employee.copy(id = id, userId = uid).normalized()
         return try {
-            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-            val existsAlready = cachedSnap?.exists() == true ||
-                employee.createdAt != null ||
-                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            val existsAlready = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = employee.createdAt != null
+            )
             if (existsAlready) {
                 try {
                     docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
@@ -2209,7 +2272,7 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         val path = "users/$userId/payroll_records"
         emitAll(
             db.collection("users").document(userId).collection("payroll_records")
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap -> snap.toObjects(PayrollRecord::class.java).map { it.normalized() } }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -2220,7 +2283,13 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                     if (exceptionToLog != null) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                     }
-                    throw error
+                    try {
+                        val cached = db.collection("users").document(userId).collection("payroll_records")
+                            .get(Source.CACHE).await()
+                        emit(cached.toObjects(PayrollRecord::class.java).map { it.normalized() })
+                    } catch (_: Exception) {
+                        throw error
+                    }
                 }
         )
     }.flowOn(Dispatchers.IO)
@@ -2232,10 +2301,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             .collection("payroll_records").document(id)
         val normalized = record.copy(id = id, userId = uid).normalized()
         return try {
-            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-            val existsAlready = cachedSnap?.exists() == true ||
-                record.createdAt != null ||
-                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            val existsAlready = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = record.createdAt != null
+            )
             if (existsAlready) {
                 docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
             } else {
@@ -2337,10 +2406,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             .collection("vehicles").document(id)
         val normalized = vehicle.copy(id = id, userId = uid).normalized()
         return try {
-            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-            val existsAlready = cachedSnap?.exists() == true ||
-                vehicle.createdAt != null ||
-                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            val existsAlready = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = vehicle.createdAt != null
+            )
             if (existsAlready) {
                 try {
                     docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
@@ -2446,10 +2515,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             .collection("aguinaldo_contributions").document(id)
         val normalized = contribution.copy(id = id, userId = uid).normalized()
         return try {
-            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-            val existsAlready = cachedSnap?.exists() == true ||
-                contribution.createdAt != null ||
-                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            val existsAlready = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = contribution.createdAt != null
+            )
             if (existsAlready) {
                 docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
             } else {
@@ -2575,10 +2644,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             note = day.note.trim().take(120)
         )
         return try {
-            val cachedSnap = try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-            val existsAlready = cachedSnap?.exists() == true ||
-                day.createdAt != null ||
-                (docRef.get().awaitWithOfflineSupport()?.exists() == true)
+            val existsAlready = documentExistsOfflineFirst(
+                docRef = docRef,
+                knownExists = day.createdAt != null
+            )
             if (existsAlready) {
                 docRef.update(normalized.toUpdateMap()).awaitWithOfflineSupport()
             } else {

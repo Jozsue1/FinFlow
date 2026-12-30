@@ -154,6 +154,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.local.FirestoreOfflineConfig
 import com.example.data.model.InvestmentProduct
 import com.example.data.model.LedgerCategory
 import com.example.data.model.LedgerTransaction
@@ -294,6 +295,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FirestoreOfflineConfig.ensureInitialized(this)
         configureAppCheck(this, intent)
         AppOperationalPreferences.ensureLoaded(this)
         if (intent?.getBooleanExtra(VoiceExpenseLauncherHelper.EXTRA_BYPASS_CAR_MODE, false) == true) {
@@ -599,10 +601,7 @@ fun AuthenticatedLedgerShell(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
-                LedgerRepository.enableOfflinePersistenceSafely(db)
-                LedgerViewModel(LedgerRepository(db), currentUserId)
+                LedgerViewModel(LedgerRepository(app.applicationContext), currentUserId)
             }
         }
     )
@@ -752,6 +751,16 @@ fun AuthenticatedLedgerShell(
         }
     )
 
+    // Automatically flush queued offline changes in background whenever connectivity returns
+    var wasPreviouslyOffline by remember { mutableStateOf(!isOnline) }
+    LaunchedEffect(isOnline) {
+        if (isOnline && wasPreviouslyOffline) {
+            viewModel.onNetworkRestored()
+            posJosueViewModel.onNetworkRestored()
+        }
+        wasPreviouslyOffline = !isOnline
+    }
+
     // Handle Back button on non-home tabs (closes keyboard first if open; navigates on second tap)
     BackHandler(
         enabled = currentTab != LedgerTab.HOME &&
@@ -870,6 +879,7 @@ fun AuthenticatedLedgerShell(
             investmentProducts = activeData.investmentProducts,
             customCategories = activeData.categories,
             expenseHistory = activeData.expenseTransactions,
+            recurringPatterns = activeData.recurringExpensePatterns,
             vehicles = vehicles,
             initialFuelVehicle = fuelExpenseInitialVehicle,
             onDismiss = {
@@ -2578,6 +2588,12 @@ fun AuthenticatedLedgerShell(
                                                 amount = amount,
                                                 isIncome = isIncome,
                                                 concept = concept
+                                            )
+                                        },
+                                        onUpdatePlanWalletFolderSlot = { planUi, folderSlot ->
+                                            viewModel.updatePaymentPlanWalletFolderSlot(
+                                                planUi = planUi,
+                                                folderSlot = folderSlot
                                             )
                                         }
                                     )
