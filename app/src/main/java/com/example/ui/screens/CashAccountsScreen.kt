@@ -217,6 +217,35 @@ fun CashAccountsScreen(
     val assignedFolderCount = remember(orderedReadyEntries) {
         orderedReadyEntries.count { it.sortFolderIndex != Int.MAX_VALUE }
     }
+    val occupiedFolderSlots = remember(orderedReadyEntries) {
+        orderedReadyEntries.flatMap { entry ->
+            when (entry) {
+                is ReadyAccountListEntry.SinglePlan -> listOfNotNull(
+                    entry.item.planUi.plan.normalizedWalletFolderSlot.takeIf { it.isNotEmpty() }
+                )
+                is ReadyAccountListEntry.GroupedAccounts -> listOfNotNull(
+                    entry.primaryFolderSlot.takeIf { it.isNotEmpty() }
+                )
+            }
+        }.toSet()
+    }
+    var selectedFolderSlotFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    val effectiveFolderSlotFilter = selectedFolderSlotFilter?.takeIf { it in occupiedFolderSlots }
+    val visibleReadyEntries = remember(orderedReadyEntries, effectiveFolderSlotFilter) {
+        if (effectiveFolderSlotFilter == null) {
+            orderedReadyEntries
+        } else {
+            orderedReadyEntries.filter { entry ->
+                when (entry) {
+                    is ReadyAccountListEntry.SinglePlan ->
+                        entry.item.planUi.plan.normalizedWalletFolderSlot == effectiveFolderSlotFilter
+                    is ReadyAccountListEntry.GroupedAccounts ->
+                        entry.primaryFolderSlot == effectiveFolderSlotFilter ||
+                            entry.items.any { it.planUi.plan.normalizedWalletFolderSlot == effectiveFolderSlotFilter }
+                }
+            }
+        }
+    }
 
     val selectedAccountUi = remember(selectedAccountIdForDetail, accounts) {
         selectedAccountIdForDetail?.let { id -> accounts.find { it.account.id == id } }
@@ -401,58 +430,56 @@ fun CashAccountsScreen(
         accounts.sumOf { it.availableBalance }
     }
 
+    val notebookColors = rememberNotebookLedgerColors()
+
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(notebookColors.deskBackdrop)
             .testTag("cash_accounts_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
-        LazyColumn(
+        NotebookPageFrame(
+            colors = notebookColors,
             modifier = Modifier
                 .widthIn(max = 760.dp)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = 104.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxSize()
         ) {
-            // 1. Top Green Hero Card ("DINERO FÍSICO/VIRTUAL TOTAL") + 2 Sub-Cards ("De Aportaciones" | "Ingresos Manuales")
-            item(key = "cash_accounts_summary_card") {
-                IncomingFundsSummaryCard(
-                    summary = summary
-                )
-            }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 14.dp,
+                    top = 10.dp,
+                    bottom = 104.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 1. Minimalist Notebook Masthead ("LIBRETA DE CUENTAS" + Double-Underlined Total + Ruled Breakdown)
+                item(key = "cash_accounts_summary_card") {
+                    NotebookLedgerMasthead(
+                        summary = summary,
+                        colors = notebookColors
+                    )
+                }
 
-            // 2. Collapsible "¿Dónde está el dinero?" Dropdown Card (collapsed by default to keep screen compact)
-            item(key = "where_is_the_money_collapsible") {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("where_is_the_money_card"),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isWhereIsMoneyExpanded) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
-                        }
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = if (isWhereIsMoneyExpanded) 3.dp else 1.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                // 2. Integrated Ruled Collapsible Section: "¿Dónde está el dinero?"
+                item(key = "where_is_the_money_collapsible") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("where_is_the_money_card")
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 56.dp)
+                                .defaultMinSize(minHeight = 52.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isWhereIsMoneyExpanded) notebookColors.paperSurfaceAlt else Color.Transparent
+                                )
                                 .clickable { isWhereIsMoneyExpanded = !isWhereIsMoneyExpanded }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .padding(horizontal = 6.dp, vertical = 8.dp)
                                 .testTag("where_is_the_money_toggle"),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -463,31 +490,33 @@ fun CashAccountsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(38.dp)
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = notebookColors.paperSurfaceAlt,
+                                    border = BorderStroke(0.9.dp, notebookColors.pageBorder),
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Default.AccountBalanceWallet,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
+                                            tint = notebookColors.inkPrimary,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
                                         text = "¿Dónde está el dinero?",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = notebookColors.inkPrimary,
                                         modifier = Modifier.testTag("where_is_the_money_title")
                                     )
                                     Text(
                                         text = "${accounts.size} ${if (accounts.size == 1) "cuenta" else "cuentas"} • $${formatAmount(totalInListedAccounts)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = notebookColors.inkSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -495,20 +524,14 @@ fun CashAccountsScreen(
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                                ) {
-                                    Text(
-                                        text = if (isWhereIsMoneyExpanded) "Ocultar" else "Ver",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
+                                Text(
+                                    text = if (isWhereIsMoneyExpanded) "Ocultar" else "Ver",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = notebookColors.indigoInk
+                                )
                                 Icon(
                                     imageVector = Icons.Default.ExpandMore,
                                     contentDescription = if (isWhereIsMoneyExpanded) {
@@ -516,9 +539,9 @@ fun CashAccountsScreen(
                                     } else {
                                         "Mostrar dónde está el dinero"
                                     },
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = notebookColors.inkSecondary,
                                     modifier = Modifier
-                                        .size(22.dp)
+                                        .size(20.dp)
                                         .rotate(whereIsMoneyChevronRotation)
                                 )
                             }
@@ -532,23 +555,21 @@ fun CashAccountsScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .padding(top = 8.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    FilledTonalButton(
+                                    OutlinedButton(
                                         onClick = {
                                             transferPreselectedFromId = null
                                             showTransferDialog = true
                                         },
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, notebookColors.pageBorder),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = 48.dp)
@@ -557,19 +578,22 @@ fun CashAccountsScreen(
                                         Icon(
                                             imageVector = Icons.Default.SwapHoriz,
                                             contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
+                                            tint = notebookColors.inkPrimary,
+                                            modifier = Modifier.size(17.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = "Transferir",
                                             style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            color = notebookColors.inkPrimary
                                         )
                                     }
                                     OutlinedButton(
                                         onClick = { showAddAccountDialog = true },
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, notebookColors.indigoInk.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .defaultMinSize(minHeight = 48.dp)
@@ -578,13 +602,15 @@ fun CashAccountsScreen(
                                         Icon(
                                             imageVector = Icons.Default.Add,
                                             contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
+                                            tint = notebookColors.indigoInk,
+                                            modifier = Modifier.size(17.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = "Nueva Cuenta",
                                             style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            color = notebookColors.indigoInk
                                         )
                                     }
                                 }
@@ -592,17 +618,19 @@ fun CashAccountsScreen(
                                 accountPairs.forEach { rowAccounts ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         rowAccounts.forEach { accountUi ->
                                             AccountMiniCard(
                                                 accountUi = accountUi,
+                                                colors = notebookColors,
                                                 onClick = { selectedAccountIdForDetail = accountUi.account.id },
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
                                         if (rowAccounts.size == 1) {
                                             AddAccountMiniCard(
+                                                colors = notebookColors,
                                                 onClick = { showAddAccountDialog = true },
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -611,367 +639,369 @@ fun CashAccountsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(thickness = 0.9.dp, color = notebookColors.ruledLine)
                     }
                 }
-            }
 
-            // 4. Two-Tab Selector: "Planes Completados" | "Ingresos Manuales"
-            item(key = "accounts_two_tabs_selector") {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isDarkThemeActive) Color(0xFF1E293B) else Color(0xFFE2E8F0).copy(alpha = 0.7f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val tabs = listOf("Planes Completados", "Ingresos Manuales")
-                        tabs.forEachIndexed { idx, label ->
-                            val selected = selectedSectionTab == idx
-                            Surface(
+                // 3. Notebook Divider Index Tabs: "Planes Completados" | "Ingresos Manuales"
+                item(key = "accounts_two_tabs_selector") {
+                    NotebookDividerTabs(
+                        selectedTab = selectedSectionTab,
+                        onSelectTab = { selectedSectionTab = it },
+                        colors = notebookColors,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
+                if (selectedSectionTab == 0) {
+                    // TAB 0: "Planes Completados"
+                    // Compact Ruled 2-Column Accounting Strip: "Dinero Prestado" | "Pagos Entregados (Mes)"
+                    item(key = "loaned_and_delivered_summary_row") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { selectedSectionTab = idx }
-                                    .testTag(if (idx == 0) "tab_planes_completados" else "tab_ingresos_manuales"),
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                                shadowElevation = if (selected) 2.dp else 0.dp
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp, horizontal = 8.dp),
-                                    contentAlignment = Alignment.Center
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = if (selected) {
-                                            Color(0xFF4F46E5)
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        text = "DINERO PRESTADO",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.6.sp,
+                                        color = notebookColors.inkSecondary
+                                    )
+                                    Text(
+                                        text = "$${formatAmount(summary.totalLoanedMoney)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = notebookColors.crimsonInk,
+                                        modifier = Modifier.testTag("total_loaned_money_text")
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 12.dp)
+                                        .width(1.dp)
+                                        .height(32.dp)
+                                        .background(notebookColors.ruledLine)
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "ENTREGADOS (MES)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.6.sp,
+                                        color = notebookColors.inkSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$${formatAmount(summary.deliveredPaymentsThisMonth)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = notebookColors.inkPrimary
+                                    )
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.9.dp, color = notebookColors.ruledLine)
+                        }
+                    }
+
+                    // Section Header: "CUENTAS LISTAS (TOCA PARA PRESTAR)"
+                    item(key = "cuentas_listas_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "CUENTAS LISTAS",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = JetBrainsMonoFamily,
+                                letterSpacing = 0.9.sp,
+                                color = notebookColors.inkPrimary
+                            )
+                            Text(
+                                text = "Toca una línea para prestar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = notebookColors.inkMuted
+                            )
+                        }
+                    }
+
+                    if (summary.readyPlansForLoan.isEmpty()) {
+                        item(key = "empty_ready_plans_for_loan") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp, horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Sin cuentas registradas en libreta",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = notebookColors.inkPrimary
+                                )
+                                Text(
+                                    text = "Cuando abones a tus planes de pago, aparecerán aquí ordenadas por hoja (A1–A14) listas para conteo de caja.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = notebookColors.inkSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        item(key = "cash_count_summary_banner") {
+                            NotebookCashCountBar(
+                                checkedCount = verifiedReadyPlans.size,
+                                totalCount = summary.readyPlansForLoan.size,
+                                verifiedAmount = verifiedCashCountAmount,
+                                unverifiedAmount = (totalReadyPlansCashAmount - verifiedCashCountAmount).coerceAtLeast(0.0),
+                                assignedFolderCount = assignedFolderCount,
+                                onResetChecklist = {
+                                    checkedReadyPlanIds = emptySet()
+                                    CashCountChecklistStore.saveCheckedPlanIds(context, emptySet())
+                                },
+                                colors = notebookColors
+                            )
+                        }
+
+                        item(key = "notebook_folder_index_strip_item") {
+                            NotebookFolderIndexStrip(
+                                occupiedSlots = occupiedFolderSlots,
+                                selectedSlotFilter = effectiveFolderSlotFilter,
+                                onSelectSlotFilter = { selectedFolderSlotFilter = it },
+                                colors = notebookColors
+                            )
+                        }
+
+                        item(key = "notebook_ledger_column_header") {
+                            NotebookLedgerColumnHeader(colors = notebookColors)
+                        }
+
+                        items(
+                            items = visibleReadyEntries,
+                            key = { entry ->
+                                when (entry) {
+                                    is ReadyAccountListEntry.SinglePlan -> "ready_loan_${entry.item.planUi.plan.id}"
+                                    is ReadyAccountListEntry.GroupedAccounts -> "ready_grouped_${entry.groupKey}"
+                                }
+                            }
+                        ) { entry ->
+                            when (entry) {
+                                is ReadyAccountListEntry.SinglePlan -> {
+                                    val readyItem = entry.item
+                                    val planId = readyItem.planUi.plan.id
+                                    val isVerified = planId in checkedReadyPlanIds
+                                    NotebookLedgerSingleRow(
+                                        item = readyItem,
+                                        isChecked = isVerified,
+                                        onCheckedChange = { checked ->
+                                            val nextSet = if (checked) {
+                                                checkedReadyPlanIds + planId
+                                            } else {
+                                                checkedReadyPlanIds - planId
+                                            }
+                                            checkedReadyPlanIds = nextSet
+                                            CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
+                                        },
+                                        onFolderSlotClick = {
+                                            folderSlotPickerTarget = FolderSlotPickerTarget.SinglePlan(readyItem)
+                                        },
+                                        onClick = { selectedPlanForQuickLoan = readyItem },
+                                        colors = notebookColors
+                                    )
+                                }
+
+                                is ReadyAccountListEntry.GroupedAccounts -> {
+                                    NotebookLedgerGroupedRow(
+                                        group = entry,
+                                        checkedPlanIds = checkedReadyPlanIds,
+                                        onToggleAllChecked = { checked ->
+                                            val groupIds = entry.items.map { it.planUi.plan.id }.toSet()
+                                            val nextSet = if (checked) {
+                                                checkedReadyPlanIds + groupIds
+                                            } else {
+                                                checkedReadyPlanIds - groupIds
+                                            }
+                                            checkedReadyPlanIds = nextSet
+                                            CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
+                                        },
+                                        onToggleItemChecked = { planId, checked ->
+                                            val nextSet = if (checked) {
+                                                checkedReadyPlanIds + planId
+                                            } else {
+                                                checkedReadyPlanIds - planId
+                                            }
+                                            checkedReadyPlanIds = nextSet
+                                            CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
+                                        },
+                                        onFolderSlotClick = {
+                                            folderSlotPickerTarget = FolderSlotPickerTarget.GroupedAccounts(entry)
+                                        },
+                                        onSelectItemForQuickLoan = { subItem ->
+                                            selectedPlanForQuickLoan = subItem
+                                        },
+                                        onUngroupCustomGroup = if (entry.isCustomGroup) {
+                                            { ReadyAccountGroupStore.removeCustomGroup(context, entry.groupLabel) }
+                                        } else {
+                                            null
+                                        },
+                                        colors = notebookColors
                                     )
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            if (selectedSectionTab == 0) {
-                // TAB 0: "Planes Completados"
-                // 2 Metric Cards side-by-side: "Dinero Prestado" | "Pagos Entregados (Mes)"
-                item(key = "loaned_and_delivered_summary_row") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Card(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = "Dinero Prestado",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "$${formatAmount(summary.totalLoanedMoney)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFFEF4444),
-                                    modifier = Modifier.testTag("total_loaned_money_text")
-                                )
-                            }
-                        }
-
-                        Card(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = "Pagos Entregados (Mes)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "$${formatAmount(summary.deliveredPaymentsThisMonth)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Section Header: "CUENTAS LISTAS (TOCA PARA PRESTAR)"
-                item(key = "cuentas_listas_header") {
-                    Text(
-                        text = "CUENTAS LISTAS (TOCA PARA PRESTAR)",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp,
-                        color = if (isDarkThemeActive) Color(0xFF94A3B8) else Color(0xFF64748B),
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-
-                if (summary.readyPlansForLoan.isEmpty()) {
-                    item(key = "empty_ready_plans_for_loan") {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = "Aún no hay cuentas con aportaciones resguardadas",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Cuando abones a tus planes de pago, aparecerán aquí con su barra de progreso para tomar préstamos rápidos si lo necesitas.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    item(key = "cash_count_summary_banner") {
-                        CashCountProgressSummaryCard(
-                            checkedCount = verifiedReadyPlans.size,
-                            totalCount = summary.readyPlansForLoan.size,
-                            verifiedAmount = verifiedCashCountAmount,
-                            unverifiedAmount = (totalReadyPlansCashAmount - verifiedCashCountAmount).coerceAtLeast(0.0),
-                            assignedFolderCount = assignedFolderCount,
-                            onResetChecklist = {
-                                checkedReadyPlanIds = emptySet()
-                                CashCountChecklistStore.saveCheckedPlanIds(context, emptySet())
-                            }
-                        )
-                    }
-
-                    items(
-                        items = orderedReadyEntries,
-                        key = { entry ->
-                            when (entry) {
-                                is ReadyAccountListEntry.SinglePlan -> "ready_loan_${entry.item.planUi.plan.id}"
-                                is ReadyAccountListEntry.GroupedAccounts -> "ready_grouped_${entry.groupKey}"
-                            }
-                        }
-                    ) { entry ->
-                        when (entry) {
-                            is ReadyAccountListEntry.SinglePlan -> {
-                                val readyItem = entry.item
-                                val planId = readyItem.planUi.plan.id
-                                val isVerified = planId in checkedReadyPlanIds
-                                ReadyPlanForLoanCard(
-                                    item = readyItem,
-                                    isChecked = isVerified,
-                                    onCheckedChange = { checked ->
-                                        val nextSet = if (checked) {
-                                            checkedReadyPlanIds + planId
-                                        } else {
-                                            checkedReadyPlanIds - planId
-                                        }
-                                        checkedReadyPlanIds = nextSet
-                                        CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
-                                    },
-                                    onFolderSlotClick = {
-                                        folderSlotPickerTarget = FolderSlotPickerTarget.SinglePlan(readyItem)
-                                    },
-                                    onClick = { selectedPlanForQuickLoan = readyItem }
-                                )
-                            }
-
-                            is ReadyAccountListEntry.GroupedAccounts -> {
-                                GroupedReadyAccountsCard(
-                                    group = entry,
-                                    checkedPlanIds = checkedReadyPlanIds,
-                                    onToggleAllChecked = { checked ->
-                                        val groupIds = entry.items.map { it.planUi.plan.id }.toSet()
-                                        val nextSet = if (checked) {
-                                            checkedReadyPlanIds + groupIds
-                                        } else {
-                                            checkedReadyPlanIds - groupIds
-                                        }
-                                        checkedReadyPlanIds = nextSet
-                                        CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
-                                    },
-                                    onToggleItemChecked = { planId, checked ->
-                                        val nextSet = if (checked) {
-                                            checkedReadyPlanIds + planId
-                                        } else {
-                                            checkedReadyPlanIds - planId
-                                        }
-                                        checkedReadyPlanIds = nextSet
-                                        CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
-                                    },
-                                    onFolderSlotClick = {
-                                        folderSlotPickerTarget = FolderSlotPickerTarget.GroupedAccounts(entry)
-                                    },
-                                    onSelectItemForQuickLoan = { subItem ->
-                                        selectedPlanForQuickLoan = subItem
-                                    },
-                                    onUngroupCustomGroup = if (entry.isCustomGroup) {
-                                        { ReadyAccountGroupStore.removeCustomGroup(context, entry.groupLabel) }
-                                    } else {
-                                        null
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Section Header: "PRÉSTAMOS ACTIVOS"
-                item(key = "prestamos_activos_header") {
-                    Text(
-                        text = "PRÉSTAMOS ACTIVOS",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp,
-                        color = Color(0xFFEF4444),
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-
-                if (summary.activeQuickLoans.isEmpty()) {
-                    item(key = "empty_active_quick_loans") {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    // Section Header: "PRÉSTAMOS ACTIVOS"
+                    item(key = "prestamos_activos_header") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "No tienes préstamos activos en este momento.",
+                                text = "PRÉSTAMOS ACTIVOS",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = JetBrainsMonoFamily,
+                                letterSpacing = 0.9.sp,
+                                color = notebookColors.crimsonInk
+                            )
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = notebookColors.crimsonInk.copy(alpha = 0.32f)
+                            )
+                        }
+                    }
+
+                    if (summary.activeQuickLoans.isEmpty()) {
+                        item(key = "empty_active_quick_loans") {
+                            Text(
+                                text = "Sin préstamos activos registrados.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp)
+                                color = notebookColors.inkSecondary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                            )
+                        }
+                    } else {
+                        items(
+                            items = summary.activeQuickLoans,
+                            key = { "active_loan_${it.transferId}" }
+                        ) { loan ->
+                            NotebookActiveLoanRow(
+                                loan = loan,
+                                onReturnClick = { loanPendingReturnConfirmation = loan },
+                                colors = notebookColors
                             )
                         }
                     }
                 } else {
-                    items(
-                        items = summary.activeQuickLoans,
-                        key = { "active_loan_${it.transferId}" }
-                    ) { loan ->
-                        ActiveQuickLoanCard(
-                            loan = loan,
-                            onReturnClick = { loanPendingReturnConfirmation = loan }
-                        )
-                    }
-                }
-            } else {
-                // TAB 1: "Ingresos Manuales"
-                item(key = "manual_movements_header_action") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "HISTORIAL DE INGRESOS Y SALIDAS MANUALES",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDarkThemeActive) Color(0xFF94A3B8) else Color(0xFF64748B)
-                        )
-                        FilledTonalButton(
-                            onClick = { showManualMovementDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("add_manual_movement_button")
+                    // TAB 1: "Ingresos Manuales"
+                    item(key = "manual_movements_header_action") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "MOVIMIENTOS MANUALES",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    letterSpacing = 0.8.sp,
+                                    color = notebookColors.inkPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = { showManualMovementDialog = true },
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, notebookColors.indigoInk.copy(alpha = 0.5f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("add_manual_movement_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        tint = notebookColors.indigoInk,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Registrar",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = notebookColors.indigoInk
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                thickness = 1.1.dp,
+                                color = notebookColors.inkPrimary.copy(alpha = 0.25f)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Registrar", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         }
                     }
-                }
 
-                if (summary.manualAccountMovements.isEmpty()) {
-                    item(key = "empty_manual_movements") {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        ) {
+                    if (summary.manualAccountMovements.isEmpty()) {
+                        item(key = "empty_manual_movements") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .padding(vertical = 20.dp, horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "Sin movimientos manuales registrados",
+                                    text = "Sin movimientos manuales anotados",
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = notebookColors.inkPrimary
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Usa el botón 'Registrar' para agregar un ingreso o retiro manual directamente a cualquiera de tus cuentas.",
+                                    text = "Usa 'Registrar' para anotar un ingreso o retiro manual en cualquiera de tus cuentas.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = notebookColors.inkSecondary,
                                     textAlign = TextAlign.Center
                                 )
                             }
                         }
-                    }
-                } else {
-                    items(
-                        items = summary.manualAccountMovements,
-                        key = { "manual_mov_${it.transferId}" }
-                    ) { mov ->
-                        ManualMovementRowCard(
-                            movement = mov,
-                            onDelete = { onDeleteTransfer(mov.transferId) }
-                        )
+                    } else {
+                        items(
+                            items = summary.manualAccountMovements,
+                            key = { "manual_mov_${it.transferId}" }
+                        ) { mov ->
+                            NotebookManualMovementRow(
+                                movement = mov,
+                                onDelete = { onDeleteTransfer(mov.transferId) },
+                                colors = notebookColors
+                            )
+                        }
                     }
                 }
             }
@@ -1094,29 +1124,28 @@ private fun IncomingFundsSummaryCard(
 @Composable
 private fun AccountMiniCard(
     accountUi: FinancialAccountUiModel,
+    colors: NotebookLedgerColors,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val acc = accountUi.account
     val (icon, accentColor, _) = rememberAccountVisualStyle(acc)
 
-    Card(
+    Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .defaultMinSize(minHeight = 60.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable { onClick() }
             .testTag("account_mini_card_${acc.id}"),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        shape = RoundedCornerShape(8.dp),
+        color = colors.paperSurfaceAlt,
+        border = BorderStroke(0.9.dp, colors.pageBorder)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1126,13 +1155,13 @@ private fun AccountMiniCard(
                     imageVector = icon,
                     contentDescription = acc.name,
                     tint = accentColor,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = acc.name,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.inkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1140,12 +1169,13 @@ private fun AccountMiniCard(
 
             Text(
                 text = "$${formatAmount(accountUi.availableBalance)}",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.ExtraBold,
+                fontFamily = JetBrainsMonoFamily,
                 color = if (accountUi.availableBalance >= 0.0) {
-                    MaterialTheme.colorScheme.onSurface
+                    colors.inkPrimary
                 } else {
-                    Color(0xFFEF4444)
+                    colors.crimsonInk
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1157,39 +1187,39 @@ private fun AccountMiniCard(
 
 @Composable
 private fun AddAccountMiniCard(
+    colors: NotebookLedgerColors,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .defaultMinSize(minHeight = 60.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable { onClick() }
             .testTag("mini_card_add_account"),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Transparent,
+        border = BorderStroke(0.9.dp, colors.indigoInk.copy(alpha = 0.45f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 18.dp),
+                .padding(horizontal = 12.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             Icon(
                 imageVector = Icons.Default.Add,
                 contentDescription = "Agregar cuenta",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
+                tint = colors.indigoInk,
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = "Agregar cuenta",
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
+                color = colors.indigoInk
             )
         }
     }
