@@ -7806,15 +7806,42 @@ class LedgerViewModel(
                     )
                 }
 
-            // Delivered payments this month
+            // Delivered payments this month:
+            // 1) All plans explicitly marked as PAID whose delivery date (paidAtMillis, fallback to latest contribution or dueDateMillis) is in the current month
+            // 2) Any direct PAGADO contributions on still-active plans made in the current month
             val nowCal = Calendar.getInstance()
             val currentYear = nowCal.get(Calendar.YEAR)
             val currentMonth = nowCal.get(Calendar.MONTH)
-            val deliveredPaymentsThisMonth = paidPlans.filter { planUi ->
-                val ts = if (planUi.plan.dueDateMillis > 0L) planUi.plan.dueDateMillis else planUi.plan.paidAtMillis
-                val cal = Calendar.getInstance().apply { timeInMillis = ts }
-                cal.get(Calendar.YEAR) == currentYear && cal.get(Calendar.MONTH) == currentMonth
-            }.sumOf { maxOf(it.paidAmount, it.plan.totalAmount) }
+            val isInCurrentMonth: (Long) -> Boolean = { millis ->
+                if (millis <= 0L) {
+                    false
+                } else {
+                    val cal = Calendar.getInstance().apply { timeInMillis = millis }
+                    cal.get(Calendar.YEAR) == currentYear && cal.get(Calendar.MONTH) == currentMonth
+                }
+            }
+            val settledPlansDeliveredThisMonth = plans
+                .filter { planUi ->
+                    if (!planUi.isMarkedAsPaid) return@filter false
+                    val deliveredTs = when {
+                        planUi.plan.paidAtMillis > 0L -> planUi.plan.paidAtMillis
+                        planUi.contributions.isNotEmpty() -> planUi.contributions.maxOf { it.dateMillis }
+                        else -> planUi.plan.dueDateMillis
+                    }
+                    isInCurrentMonth(deliveredTs)
+                }
+                .sumOf { maxOf(it.paidAmount, it.plan.totalAmount) }
+            val activePlansPagadoThisMonth = plans
+                .filter { !it.isMarkedAsPaid }
+                .sumOf { planUi ->
+                    planUi.contributions
+                        .filter { contrib ->
+                            contrib.resolveStatusForPlan(planUi.plan) == ContributionStatus.PAGADO &&
+                                isInCurrentMonth(contrib.dateMillis)
+                        }
+                        .sumOf { it.amount }
+                }
+            val deliveredPaymentsThisMonth = settledPlansDeliveredThisMonth + activePlansPagadoThisMonth
 
             val totalInitial = accountUiList.sumOf { it.initialBalance }
             val manualNet = manualAccountMovements.sumOf { if (it.isIncome) it.amount else -it.amount }

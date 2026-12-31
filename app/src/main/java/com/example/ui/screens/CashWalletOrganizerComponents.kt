@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -58,6 +59,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -205,9 +207,13 @@ internal sealed class ReadyAccountListEntry {
             get() = items.sumOf { it.loanedAmount }
         val totalPagadoAmount: Double
             get() = items.sumOf { it.planUi.pagadoAmount }
+        val totalSavedAmount: Double
+            get() = items.sumOf { it.savedAmount }
+        val totalMissingAmount: Double
+            get() = items.sumOf { (it.targetAmount - it.savedAmount).coerceAtLeast(0.0) }
         val progressFraction: Float
             get() = if (totalTargetAmount > 0.0) {
-                ((totalAvailableToLoan + totalLoanedAmount + totalPagadoAmount) / totalTargetAmount)
+                (totalSavedAmount / totalTargetAmount)
                     .toFloat()
                     .coerceIn(0f, 1f)
             } else {
@@ -543,24 +549,24 @@ internal fun GroupedReadyAccountsCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("ready_grouped_card_${group.groupKey}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = cardContainerColor),
         border = BorderStroke(if (allChecked) 1.5.dp else 1.25.dp, cardBorderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(start = 6.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // 1. Top Row: Checkbox + Enlarged Group Name + Highlighted Folder Sheet Badge
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .clickable { isExpanded = !isExpanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Checkbox(
                     checked = allChecked,
@@ -584,7 +590,8 @@ internal fun GroupedReadyAccountsCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(top = 6.dp)
+                        .padding(end = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -594,19 +601,27 @@ internal fun GroupedReadyAccountsCard(
                             imageVector = groupIcon,
                             contentDescription = null,
                             tint = groupAccent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = group.groupLabel,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 17.sp
+                            ),
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(6.dp),
                             color = groupAccent.copy(alpha = if (isDark) 0.22f else 0.12f)
                         ) {
                             Text(
@@ -617,126 +632,205 @@ internal fun GroupedReadyAccountsCard(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Text(
-                        text = "Meta total: $${formatAmount(group.totalTargetAmount)}" +
-                            if (group.totalPagadoAmount > 0.009) {
-                                " • Pagado: $${formatAmount(group.totalPagadoAmount)}"
-                            } else {
-                                ""
-                            },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    if (checkedInGroup > 0) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = accentEmerald,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (allChecked) {
-                                    "Todos confirmados en caja"
-                                } else {
-                                    "$checkedInGroup de $totalCount confirmados en caja"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
-                            )
+                        if (checkedInGroup > 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = accentEmerald,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (allChecked) "Confirmado" else "$checkedInGroup/$totalCount ✓",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    modifier = Modifier.padding(top = 6.dp)
-                ) {
-                    Text(
-                        text = "$${formatAmount(group.totalAvailableToLoan)}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = accentEmerald
-                    )
-                    if (group.totalLoanedAmount > 0.009) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFFFEE2E2)
-                        ) {
-                            Text(
-                                text = "-$${formatAmount(group.totalLoanedAmount)} prestado",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFEF4444),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = if (isExpanded) "Ocultar" else "Ver detalle",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Icon(
-                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (isExpanded) "Ocultar cuentas de ${group.groupLabel}" else "Mostrar cuentas de ${group.groupLabel}",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-
-            val progressPercent = Math.round(group.progressFraction * 100f).coerceIn(0, 100)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
                 WalletFolderSlotBadgeButton(
                     folderSlot = group.primaryFolderSlot,
                     planId = "group_${group.groupKey}",
                     onClick = onFolderSlotClick
                 )
+            }
 
-                LinearProgressIndicator(
-                    progress = { group.progressFraction },
+            // 2. Reordered Metrics Strip: Current Cash Amount vs Missing Amount
+            val missingAmount = group.totalMissingAmount
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { isExpanded = !isExpanded },
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.32f else 0.48f),
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+            ) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                    color = accentEmerald,
-                    trackColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
-                )
-                Text(
-                    text = "$progressPercent%",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (progressPercent >= 100) accentEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "En caja actualmente",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "$${formatAmount(group.totalAvailableToLoan)}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = accentEmerald
+                            )
+                            if (group.totalLoanedAmount > 0.009) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isDark) Color(0xFF7F1D1D).copy(alpha = 0.55f) else Color(0xFFFEE2E2)
+                                ) {
+                                    Text(
+                                        text = "-$${formatAmount(group.totalLoanedAmount)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626),
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = if (missingAmount > 0.009) "Faltante" else "Estado",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (missingAmount > 0.009) {
+                            Text(
+                                text = "$${formatAmount(missingAmount)}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = accentEmerald,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Completa",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = accentEmerald
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Progress Bar + Percentage + Meta + Expand Detail Toggle
+            val progressPercent = Math.round(group.progressFraction * 100f).coerceIn(0, 100)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { group.progressFraction },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = accentEmerald,
+                        trackColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                    )
+                    Text(
+                        text = "$progressPercent%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = if (progressPercent >= 100) accentEmerald else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Meta: $${formatAmount(group.totalTargetAmount)}" +
+                            if (group.totalPagadoAmount > 0.009) {
+                                " • Pagado: $${formatAmount(group.totalPagadoAmount)}"
+                            } else {
+                                ""
+                            },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button) { isExpanded = !isExpanded },
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (isExpanded) "Ocultar" else "Ver detalle",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (isExpanded) "Ocultar cuentas de ${group.groupLabel}" else "Mostrar cuentas de ${group.groupLabel}",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             AnimatedVisibility(
@@ -1629,4 +1723,451 @@ internal fun MultiSelectFolderDestinationsStrip(
         }
     }
 }
+
+private data class WalletNotebookSheetSummary(
+    val slot: String,
+    val accountTitle: String,
+    val subtitle: String,
+    val amountInSheet: Double,
+    val isOccupied: Boolean,
+    val entryForFolderEdit: ReadyAccountListEntry?
+)
+
+/**
+ * Quick-view modal triggered by the Notebook icon in Cuentas:
+ * displays a crisp, scannable index of the 14 organizer sheets (A1-A14),
+ * which account/group lives in each sheet, and the exact cash currently stored in it.
+ */
+@Composable
+internal fun WalletNotebookQuickViewDialog(
+    orderedEntries: List<ReadyAccountListEntry>,
+    onAssignFolderForEntry: (ReadyAccountListEntry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = isDarkThemeActive
+    val accentEmerald = Color(0xFF10B981)
+    val accentIndigo = if (isDark) Color(0xFF6366F1) else Color(0xFF4338CA)
+
+    val entriesBySlot = remember(orderedEntries) {
+        val map = linkedMapOf<String, MutableList<ReadyAccountListEntry>>()
+        orderedEntries.forEach { entry ->
+            val slot = when (entry) {
+                is ReadyAccountListEntry.SinglePlan -> entry.item.planUi.plan.normalizedWalletFolderSlot
+                is ReadyAccountListEntry.GroupedAccounts -> entry.primaryFolderSlot
+            }
+            if (slot.isNotEmpty()) {
+                map.getOrPut(slot) { mutableListOf() }.add(entry)
+            }
+        }
+        map
+    }
+    val unassignedEntries = remember(orderedEntries) {
+        orderedEntries.filter { entry ->
+            when (entry) {
+                is ReadyAccountListEntry.SinglePlan -> entry.item.planUi.plan.normalizedWalletFolderSlot.isEmpty()
+                is ReadyAccountListEntry.GroupedAccounts -> entry.primaryFolderSlot.isEmpty()
+            }
+        }
+    }
+
+    val allSheetRows = remember(entriesBySlot) {
+        PaymentPlan.WALLET_FOLDER_SLOTS.map { slot ->
+            val slotEntries = entriesBySlot[slot].orEmpty()
+            if (slotEntries.isEmpty()) {
+                WalletNotebookSheetSummary(
+                    slot = slot,
+                    accountTitle = "Hoja libre",
+                    subtitle = "Disponible para asignar",
+                    amountInSheet = 0.0,
+                    isOccupied = false,
+                    entryForFolderEdit = null
+                )
+            } else {
+                val totalAmt = slotEntries.sumOf { entry ->
+                    when (entry) {
+                        is ReadyAccountListEntry.SinglePlan -> entry.item.availableToLoan
+                        is ReadyAccountListEntry.GroupedAccounts -> entry.totalAvailableToLoan
+                    }
+                }
+                val title = if (slotEntries.size == 1) {
+                    when (val single = slotEntries.first()) {
+                        is ReadyAccountListEntry.SinglePlan ->
+                            single.item.planUi.plan.displayLabel.replace(" & [", " [")
+                        is ReadyAccountListEntry.GroupedAccounts ->
+                            "${single.groupLabel} (${single.items.size})"
+                    }
+                } else {
+                    slotEntries.joinToString(" + ") { entry ->
+                        when (entry) {
+                            is ReadyAccountListEntry.SinglePlan ->
+                                entry.item.planUi.plan.name.ifBlank { entry.item.planUi.plan.displayLabel }
+                            is ReadyAccountListEntry.GroupedAccounts ->
+                                entry.groupLabel
+                        }
+                    }
+                }
+                val subtitle = if (slotEntries.size == 1) {
+                    when (val single = slotEntries.first()) {
+                        is ReadyAccountListEntry.SinglePlan -> {
+                            val missing = (single.item.targetAmount - single.item.savedAmount).coerceAtLeast(0.0)
+                            val pct = Math.round(single.item.progressFraction * 100f).coerceIn(0, 100)
+                            if (missing > 0.009) "$pct% • Falta $${formatAmount(missing)}" else "100% • Meta completa"
+                        }
+                        is ReadyAccountListEntry.GroupedAccounts -> {
+                            val missing = single.totalMissingAmount
+                            val pct = Math.round(single.progressFraction * 100f).coerceIn(0, 100)
+                            if (missing > 0.009) "$pct% • Falta $${formatAmount(missing)}" else "100% • Meta completa"
+                        }
+                    }
+                } else {
+                    "${slotEntries.size} cuentas en esta hoja"
+                }
+                WalletNotebookSheetSummary(
+                    slot = slot,
+                    accountTitle = title,
+                    subtitle = subtitle,
+                    amountInSheet = totalAmt,
+                    isOccupied = true,
+                    entryForFolderEdit = slotEntries.firstOrNull()
+                )
+            }
+        }
+    }
+
+    val occupiedRows = remember(allSheetRows) { allSheetRows.filter { it.isOccupied } }
+    val totalCashInSheets = remember(occupiedRows) { occupiedRows.sumOf { it.amountInSheet } }
+    var showOnlyOccupied by rememberSaveable { mutableStateOf(occupiedRows.isNotEmpty()) }
+    val visibleRows = if (showOnlyOccupied && occupiedRows.isNotEmpty()) occupiedRows else allSheetRows
+
+    SafeModalDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = 500.dp,
+        horizontalMargin = 16.dp,
+        verticalMargin = 14.dp
+    ) { maxAvailableHeight ->
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxAvailableHeight)
+                .testTag("wallet_notebook_quick_view_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accentIndigo),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Vista rápida de Libreta",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "${occupiedRows.size} de 14 hojas ocupadas • ${14 - occupiedRows.size} libres",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("close_wallet_notebook_quick_view_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Cerrar vista rápida de libreta"
+                        )
+                    }
+                }
+
+                // Total cash in notebook + filter toggle
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Total en hojas asignadas",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "$${formatAmount(totalCashInSheets)}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = accentEmerald,
+                                modifier = Modifier.testTag("notebook_quick_view_total_cash")
+                            )
+                        }
+
+                        if (occupiedRows.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(role = Role.RadioButton) { showOnlyOccupied = true }
+                                        .testTag("notebook_filter_occupied_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (showOnlyOccupied) accentIndigo else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    ) {
+                                        Text(
+                                            text = "En uso (${occupiedRows.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (showOnlyOccupied) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(role = Role.RadioButton) { showOnlyOccupied = false }
+                                        .testTag("notebook_filter_all_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (!showOnlyOccupied) accentIndigo else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    ) {
+                                        Text(
+                                            text = "Todas (14)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (!showOnlyOccupied) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Scrollable Sheet List
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    visibleRows.forEach { sheet ->
+                        val rowContainer = if (sheet.isOccupied) {
+                            MaterialTheme.colorScheme.surface
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                        }
+                        val rowBorder = if (sheet.isOccupied) {
+                            accentIndigo.copy(alpha = if (isDark) 0.45f else 0.3f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .then(
+                                    if (sheet.entryForFolderEdit != null) {
+                                        Modifier.clickable {
+                                            onDismiss()
+                                            onAssignFolderForEntry(sheet.entryForFolderEdit)
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .testTag("notebook_quick_view_row_${sheet.slot}"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = rowContainer,
+                            border = BorderStroke(1.dp, rowBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (sheet.isOccupied) accentIndigo else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.defaultMinSize(minWidth = 46.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = sheet.slot,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = if (sheet.isOccupied) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = sheet.accountTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (sheet.isOccupied) FontWeight.ExtraBold else FontWeight.Medium,
+                                        color = if (sheet.isOccupied) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = sheet.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Text(
+                                    text = if (sheet.isOccupied) "$${formatAmount(sheet.amountInSheet)}" else "—",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = if (sheet.isOccupied) accentEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (unassignedEntries.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "SIN HOJA ASIGNADA (${unassignedEntries.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.6.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        unassignedEntries.forEach { entry ->
+                            val title = when (entry) {
+                                is ReadyAccountListEntry.SinglePlan ->
+                                    entry.item.planUi.plan.displayLabel.replace(" & [", " [")
+                                is ReadyAccountListEntry.GroupedAccounts ->
+                                    "${entry.groupLabel} (${entry.items.size})"
+                            }
+                            val amt = when (entry) {
+                                is ReadyAccountListEntry.SinglePlan -> entry.item.availableToLoan
+                                is ReadyAccountListEntry.GroupedAccounts -> entry.totalAvailableToLoan
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onAssignFolderForEntry(entry)
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isDark) Color(0xFF451A03).copy(alpha = 0.35f) else Color(0xFFFFFBEB),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Toca para asignar hoja (A1–A14)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = "$${formatAmount(amt)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = accentEmerald
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Cerrar", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
 
