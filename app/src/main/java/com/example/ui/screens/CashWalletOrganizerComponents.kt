@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,12 +32,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ConfirmationNumber
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +54,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,15 +75,15 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
 import com.example.ui.viewmodel.ReadyPlanForLoanUiModel
+import java.util.Locale
 
 /**
  * Lightweight local persistence for the physical cash-counting verification checklist
- * and folder-order sorting preference inside the "CUENTAS LISTAS" list.
+ * inside the "CUENTAS LISTAS" list.
  */
 internal object CashCountChecklistStore {
     private const val PREFS_NAME = "cash_count_checklist_prefs"
     private const val KEY_CHECKED_PLAN_IDS = "checked_ready_plan_ids"
-    private const val KEY_SORT_BY_FOLDER = "sort_ready_plans_by_folder"
 
     fun loadCheckedPlanIds(context: Context): Set<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -82,15 +94,112 @@ internal object CashCountChecklistStore {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putStringSet(KEY_CHECKED_PLAN_IDS, ids.toSet()).apply()
     }
+}
 
-    fun loadSortByFolder(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_SORT_BY_FOLDER, false)
+/**
+ * Display model for "CUENTAS LISTAS": groups all "Vale" accounts into one single card
+ * and sorts every entry in A1 -> A14 folder order (followed by unassigned accounts).
+ */
+internal sealed class ReadyAccountListEntry {
+    abstract val sortFolderIndex: Int
+    abstract val sortLabel: String
+
+    data class SinglePlan(
+        val item: ReadyPlanForLoanUiModel
+    ) : ReadyAccountListEntry() {
+        override val sortFolderIndex: Int
+            get() = item.planUi.plan.walletFolderSortIndex
+        override val sortLabel: String
+            get() = item.planUi.plan.displayLabel.replace(" & [", " [")
     }
 
-    fun saveSortByFolder(context: Context, enabled: Boolean) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_SORT_BY_FOLDER, enabled).apply()
+    data class GroupedVales(
+        val items: List<ReadyPlanForLoanUiModel>
+    ) : ReadyAccountListEntry() {
+        val totalAvailableToLoan: Double
+            get() = items.sumOf { it.availableToLoan }
+        val totalTargetAmount: Double
+            get() = items.sumOf { it.targetAmount }
+        val totalLoanedAmount: Double
+            get() = items.sumOf { it.loanedAmount }
+        val totalPagadoAmount: Double
+            get() = items.sumOf { it.planUi.pagadoAmount }
+        val progressFraction: Float
+            get() = if (totalTargetAmount > 0.0) {
+                ((totalAvailableToLoan + totalLoanedAmount + totalPagadoAmount) / totalTargetAmount)
+                    .toFloat()
+                    .coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+        val primaryFolderSlot: String
+            get() = items
+                .map { it.planUi.plan.normalizedWalletFolderSlot }
+                .filter { it.isNotEmpty() }
+                .minByOrNull { PaymentPlan.walletFolderSlotSortIndex(it) }
+                .orEmpty()
+
+        override val sortFolderIndex: Int
+            get() = items.minOfOrNull { it.planUi.plan.walletFolderSortIndex } ?: Int.MAX_VALUE
+        override val sortLabel: String
+            get() = "Vales"
+    }
+}
+
+internal fun buildOrderedReadyAccountEntries(
+    readyPlans: List<ReadyPlanForLoanUiModel>
+): List<ReadyAccountListEntry> {
+    if (readyPlans.isEmpty()) return emptyList()
+    val (valePlans, regularPlans) = readyPlans.partition { it.planUi.plan.isValePlan }
+    val entries = mutableListOf<ReadyAccountListEntry>()
+
+    regularPlans.forEach { item ->
+        entries.add(ReadyAccountListEntry.SinglePlan(item))
+    }
+    if (valePlans.isNotEmpty()) {
+        val orderedVales = valePlans.sortedWith(
+            compareBy<ReadyPlanForLoanUiModel> { it.planUi.plan.walletFolderSortIndex }
+                .thenBy { it.planUi.plan.displayLabel.lowercase(Locale.ROOT) }
+        )
+        entries.add(ReadyAccountListEntry.GroupedVales(orderedVales))
+    }
+
+    return entries.sortedWith(
+        compareBy<ReadyAccountListEntry> { it.sortFolderIndex }
+            .thenBy { it.sortLabel.lowercase(Locale.ROOT) }
+    )
+}
+
+internal sealed class FolderSlotPickerTarget {
+    abstract val title: String
+    abstract val availableAmount: Double
+    abstract val currentSlot: String
+    abstract val excludedPlanIds: Set<String>
+
+    data class SinglePlan(
+        val item: ReadyPlanForLoanUiModel
+    ) : FolderSlotPickerTarget() {
+        override val title: String
+            get() = item.planUi.plan.displayLabel.replace(" & [", " [")
+        override val availableAmount: Double
+            get() = item.availableToLoan
+        override val currentSlot: String
+            get() = item.planUi.plan.normalizedWalletFolderSlot
+        override val excludedPlanIds: Set<String>
+            get() = setOf(item.planUi.plan.id)
+    }
+
+    data class GroupedVales(
+        val group: ReadyAccountListEntry.GroupedVales
+    ) : FolderSlotPickerTarget() {
+        override val title: String
+            get() = "Vales (${group.items.size} ${if (group.items.size == 1) "cuenta" else "cuentas"})"
+        override val availableAmount: Double
+            get() = group.totalAvailableToLoan
+        override val currentSlot: String
+            get() = group.primaryFolderSlot
+        override val excludedPlanIds: Set<String>
+            get() = group.items.map { it.planUi.plan.id }.toSet()
     }
 }
 
@@ -101,8 +210,6 @@ internal fun CashCountProgressSummaryCard(
     verifiedAmount: Double,
     unverifiedAmount: Double,
     assignedFolderCount: Int,
-    sortByFolder: Boolean,
-    onToggleSortByFolder: () -> Unit,
     onResetChecklist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -175,7 +282,7 @@ internal fun CashCountProgressSummaryCard(
                             }
                         )
                         Text(
-                            text = "$checkedCount de $totalCount confirmadas • $assignedFolderCount con hoja",
+                            text = "$checkedCount de $totalCount confirmadas • Orden A1–A14 ($assignedFolderCount con hoja)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -276,58 +383,339 @@ internal fun CashCountProgressSummaryCard(
                 color = accentEmerald,
                 trackColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
             )
+        }
+    }
+}
 
+@Composable
+internal fun GroupedValesReadyCard(
+    group: ReadyAccountListEntry.GroupedVales,
+    checkedPlanIds: Set<String>,
+    onToggleAllChecked: (Boolean) -> Unit,
+    onToggleItemChecked: (planId: String, checked: Boolean) -> Unit,
+    onFolderSlotClick: () -> Unit,
+    onSelectItemForQuickLoan: (ReadyPlanForLoanUiModel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isDarkThemeActive
+    var isExpanded by rememberSaveable { mutableStateOf(false) }
+
+    val totalCount = group.items.size
+    val checkedInGroup = group.items.count { it.planUi.plan.id in checkedPlanIds }
+    val allChecked = totalCount > 0 && checkedInGroup == totalCount
+    val accentEmerald = Color(0xFF10B981)
+    val valeAccent = if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED)
+
+    val cardContainerColor = if (allChecked) {
+        if (isDark) Color(0xFF064E3B).copy(alpha = 0.28f) else Color(0xFFF0FDF4)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val cardBorderColor = when {
+        allChecked -> accentEmerald.copy(alpha = 0.55f)
+        else -> valeAccent.copy(alpha = 0.35f)
+    }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ready_vales_grouped_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
+        border = BorderStroke(if (allChecked) 1.5.dp else 1.25.dp, cardBorderColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { isExpanded = !isExpanded },
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (sortByFolder) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (sortByFolder) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        }
+                Checkbox(
+                    checked = allChecked,
+                    onCheckedChange = onToggleAllChecked,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = accentEmerald,
+                        checkmarkColor = Color.White,
+                        uncheckedColor = MaterialTheme.colorScheme.outline
                     ),
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Switch) { onToggleSortByFolder() }
-                        .testTag("sort_by_folder_toggle")
+                        .semantics {
+                            contentDescription = if (allChecked) {
+                                "Desmarcar todas las cuentas de Vales"
+                            } else {
+                                "Confirmar que el monto total de Vales coincide en caja"
+                            }
+                        }
+                        .testTag("ready_vales_group_checkbox")
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 6.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = if (sortByFolder) Icons.Default.Folder else Icons.Default.SortByAlpha,
-                            contentDescription = "Ordenar por hoja A1 a A14",
-                            tint = if (sortByFolder) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            imageVector = Icons.Default.ConfirmationNumber,
+                            contentDescription = null,
+                            tint = valeAccent,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (sortByFolder) "Orden: Hoja A1–A14" else "Ordenar por hoja (A1–A14)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (sortByFolder) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                            text = "Vales",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = valeAccent.copy(alpha = if (isDark) 0.22f else 0.12f)
+                        ) {
+                            Text(
+                                text = "$totalCount ${if (totalCount == 1) "vale" else "vales"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = valeAccent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Text(
+                        text = "Meta total: $${formatAmount(group.totalTargetAmount)}" +
+                            if (group.totalPagadoAmount > 0.009) {
+                                " • Pagado: $${formatAmount(group.totalPagadoAmount)}"
+                            } else {
+                                ""
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (checkedInGroup > 0) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = accentEmerald,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (allChecked) {
+                                    "Todos confirmados en caja"
+                                } else {
+                                    "$checkedInGroup de $totalCount confirmados en caja"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    Text(
+                        text = "$${formatAmount(group.totalAvailableToLoan)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accentEmerald
+                    )
+                    if (group.totalLoanedAmount > 0.009) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFFEE2E2)
+                        ) {
+                            Text(
+                                text = "-$${formatAmount(group.totalLoanedAmount)} prestado",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFEF4444),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = if (isExpanded) "Ocultar" else "Ver detalle",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (isExpanded) "Ocultar vales" else "Mostrar vales",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            val progressPercent = Math.round(group.progressFraction * 100f).coerceIn(0, 100)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WalletFolderSlotBadgeButton(
+                    folderSlot = group.primaryFolderSlot,
+                    planId = "vales_group",
+                    onClick = onFolderSlotClick
+                )
+
+                LinearProgressIndicator(
+                    progress = { group.progressFraction },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = accentEmerald,
+                    trackColor = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                )
+                Text(
+                    text = "$progressPercent%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (progressPercent >= 100) accentEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
+                    group.items.forEach { valeItem ->
+                        val plan = valeItem.planUi.plan
+                        val itemChecked = plan.id in checkedPlanIds
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectItemForQuickLoan(valeItem) }
+                                .testTag("ready_vale_subitem_${plan.id}"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (itemChecked) {
+                                if (isDark) Color(0xFF064E3B).copy(alpha = 0.28f) else Color(0xFFECFDF5)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (itemChecked) {
+                                    accentEmerald.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                }
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 12.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Checkbox(
+                                    checked = itemChecked,
+                                    onCheckedChange = { checked ->
+                                        onToggleItemChecked(plan.id, checked)
+                                    },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = accentEmerald,
+                                        checkmarkColor = Color.White,
+                                        uncheckedColor = MaterialTheme.colorScheme.outline
+                                    ),
+                                    modifier = Modifier
+                                        .semantics {
+                                            contentDescription = "Confirmar efectivo de ${plan.displayLabel}"
+                                        }
+                                        .testTag("ready_plan_checkbox_${plan.id}")
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = plan.displayLabel.replace(" & [", " ["),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Meta: $${formatAmount(valeItem.targetAmount)} • Toca para prestar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "$${formatAmount(valeItem.availableToLoan)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = accentEmerald
+                                    )
+                                    if (valeItem.loanedAmount > 0.009) {
+                                        Text(
+                                            text = "-$${formatAmount(valeItem.loanedAmount)} prestado",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFEF4444)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -406,16 +794,16 @@ internal fun WalletFolderSlotBadgeButton(
 
 @Composable
 internal fun WalletFolderSlotPickerDialog(
-    targetItem: ReadyPlanForLoanUiModel,
+    target: FolderSlotPickerTarget,
     allReadyPlans: List<ReadyPlanForLoanUiModel>,
     onSelectSlot: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val isDark = isDarkThemeActive
-    val targetPlan = targetItem.planUi.plan
-    val currentSlot = targetPlan.normalizedWalletFolderSlot
+    val currentSlot = target.currentSlot
+    val excludedIds = target.excludedPlanIds
     val slotOccupantsMap = allReadyPlans
-        .filter { it.planUi.plan.id != targetPlan.id && it.planUi.plan.normalizedWalletFolderSlot.isNotEmpty() }
+        .filter { it.planUi.plan.id !in excludedIds && it.planUi.plan.normalizedWalletFolderSlot.isNotEmpty() }
         .groupBy { it.planUi.plan.normalizedWalletFolderSlot }
 
     SafeModalDialog(
@@ -471,7 +859,7 @@ internal fun WalletFolderSlotPickerDialog(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = "${targetPlan.displayLabel.replace(" & [", " [")} • $${formatAmount(targetItem.availableToLoan)}",
+                                text = "${target.title} • $${formatAmount(target.availableAmount)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -518,6 +906,8 @@ internal fun WalletFolderSlotPickerDialog(
                                 val isOccupied = occupants.isNotEmpty()
                                 val subtitle = when {
                                     isSelected -> "Hoja actual"
+                                    occupants.all { it.planUi.plan.isValePlan } && occupants.isNotEmpty() ->
+                                        "Vales (${occupants.size})"
                                     occupants.size == 1 -> occupants.first().planUi.plan.displayLabel
                                         .replace(" & [", " [")
                                     occupants.size > 1 -> "${occupants.size} cuentas aquí"

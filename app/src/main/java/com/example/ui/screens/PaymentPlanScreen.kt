@@ -4401,6 +4401,7 @@ fun PaymentPlanDetailScreen(
     onMarkPlanAsPaid: () -> Unit = {},
     onDeletePlan: () -> Unit,
     onDeleteSeriesPlans: (List<PaymentPlanUiModel>) -> Unit = { onDeletePlan() },
+    onRenameSeriesPlans: (List<PaymentPlanUiModel>, String) -> Unit = { _, _ -> },
     allPlans: List<PaymentPlanUiModel> = emptyList(),
     onSelectInstallmentPlan: (PaymentPlanUiModel) -> Unit = {},
     receipt: PaymentPlanReceipt? = null,
@@ -4430,6 +4431,7 @@ fun PaymentPlanDetailScreen(
     modifier: Modifier = Modifier
 ) {
     var showGlobalRecurringPlanView by rememberSaveable(planUi.plan.id) { mutableStateOf(false) }
+    var showRenameSeriesFromDetailDialog by rememberSaveable(planUi.plan.id) { mutableStateOf(false) }
     var showReceiptViewer by rememberSaveable(planUi.plan.id) { mutableStateOf(false) }
 
     val detailView = LocalView.current
@@ -4517,6 +4519,9 @@ fun PaymentPlanDetailScreen(
                 if (targetPlan.plan.id != plan.id) {
                     onSelectInstallmentPlan(targetPlan)
                 }
+            },
+            onRenameGlobalSeries = { newBaseName ->
+                onRenameSeriesPlans(targetSeries, newBaseName)
             },
             onDeleteGlobalSeries = {
                 showGlobalRecurringPlanView = false
@@ -4674,11 +4679,29 @@ fun PaymentPlanDetailScreen(
         )
     }
 
+    if (showRenameSeriesFromDetailDialog) {
+        val targetSeries = relatedSeriesPlans.ifEmpty { listOf(planUi) }
+        RenameRecurringSeriesDialog(
+            currentBaseName = basePlanName,
+            seriesPlans = targetSeries,
+            onDismiss = { showRenameSeriesFromDetailDialog = false },
+            onConfirmRename = { newBaseName ->
+                showRenameSeriesFromDetailDialog = false
+                onRenameSeriesPlans(targetSeries, newBaseName)
+            }
+        )
+    }
+
     if (!isFullyCompleted) {
         if (showEditPlanDetailsDialog) {
             EditPaymentPlanDialog(
                 plan = plan,
                 nonWorkingDateKeys = nonWorkingDateKeys,
+                seriesCount = relatedSeriesPlans.size.coerceAtLeast(1),
+                onOpenRenameSeries = {
+                    showEditPlanDetailsDialog = false
+                    showRenameSeriesFromDetailDialog = true
+                },
                 onDismiss = { showEditPlanDetailsDialog = false },
                 onSave = { newStartMillis, newDueMillis, newTotalAmount, newMinContributionAmount, newFlexFreq, newWeekStartDay ->
                     onUpdatePlanDetails(
@@ -6521,10 +6544,12 @@ private fun RecurringGlobalPlanCardScreen(
     seriesPlans: List<PaymentPlanUiModel>,
     onBack: () -> Unit,
     onSelectInstallment: (PaymentPlanUiModel) -> Unit,
+    onRenameGlobalSeries: (String) -> Unit = {},
     onDeleteGlobalSeries: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showDeleteGlobalSeriesDialog by remember { mutableStateOf(false) }
+    var showRenameGlobalSeriesDialog by remember { mutableStateOf(false) }
 
     val globalTotalAmount = remember(seriesPlans) {
         seriesPlans.sumOf { it.plan.totalAmount }
@@ -6657,6 +6682,17 @@ private fun RecurringGlobalPlanCardScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { showRenameGlobalSeriesDialog = true },
+                            modifier = Modifier.testTag("edit_global_recurring_plan_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Editar nombre de cuenta matriz",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
 
@@ -6994,6 +7030,29 @@ private fun RecurringGlobalPlanCardScreen(
                 }
             }
 
+            item(key = "global_rename_all_action") {
+                FilledTonalButton(
+                    onClick = { showRenameGlobalSeriesDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("edit_global_recurring_series_action_btn"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Editar nombre de cuenta matriz (${seriesPlans.size} pagos)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
             item(key = "global_delete_all_action") {
                 OutlinedButton(
                     onClick = { showDeleteGlobalSeriesDialog = true },
@@ -7021,6 +7080,18 @@ private fun RecurringGlobalPlanCardScreen(
                 }
             }
         }
+    }
+
+    if (showRenameGlobalSeriesDialog) {
+        RenameRecurringSeriesDialog(
+            currentBaseName = basePlanName,
+            seriesPlans = seriesPlans,
+            onDismiss = { showRenameGlobalSeriesDialog = false },
+            onConfirmRename = { newBaseName ->
+                showRenameGlobalSeriesDialog = false
+                onRenameGlobalSeries(newBaseName)
+            }
+        )
     }
 
     if (showDeleteGlobalSeriesDialog) {
@@ -7071,11 +7142,158 @@ private fun RecurringGlobalPlanCardScreen(
     }
 }
 
+@Composable
+private fun RenameRecurringSeriesDialog(
+    currentBaseName: String,
+    seriesPlans: List<PaymentPlanUiModel>,
+    onDismiss: () -> Unit,
+    onConfirmRename: (String) -> Unit
+) {
+    var nameInput by remember(currentBaseName) { mutableStateOf(currentBaseName) }
+    val trimmedName = nameInput.trim()
+    val isValid = trimmedName.isNotBlank() && !trimmedName.equals(currentBaseName.trim(), ignoreCase = false)
+    val isValeDetected = remember(trimmedName) {
+        PaymentPlan.isValePlanName(trimmedName)
+    }
+    val previewLabels = remember(trimmedName, seriesPlans) {
+        val candidate = trimmedName.ifBlank { currentBaseName }
+        seriesPlans.take(3).map { PaymentPlan.rebuildDisplayLabelForRename(it.plan, candidate) }
+    }
+
+    SafeFormAlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Edit,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = if (seriesPlans.size > 1) "Editar cuenta matriz" else "Editar nombre del plan",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (seriesPlans.size > 1) {
+                        "Al cambiar este nombre se actualizarán automáticamente los ${seriesPlans.size} pagos vinculados conservando su numeración."
+                    } else {
+                        "Cambia el nombre de esta cuenta de pago."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it.take(120) },
+                    label = { Text("Nombre principal") },
+                    placeholder = { Text("Ej. Vale Luxor 1") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_series_name_input")
+                )
+
+                if (previewLabels.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Vista previa de registros:",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            previewLabels.forEach { label ->
+                                Text(
+                                    text = "• $label",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (seriesPlans.size > previewLabels.size) {
+                                Text(
+                                    text = "... y ${seriesPlans.size - previewLabels.size} pagos más",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isValeDetected) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                    ) {
+                        Text(
+                            text = "Al incluir \"Vale\", estas cuentas se agruparán automáticamente en la tarjeta de Vales dentro de Cuentas Listas.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (isValid) {
+                        onConfirmRename(trimmedName)
+                    }
+                },
+                enabled = isValid,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("confirm_rename_series_button")
+            ) {
+                Text(
+                    text = if (seriesPlans.size > 1) "Actualizar todos (${seriesPlans.size})" else "Guardar nombre",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("cancel_rename_series_button")
+            ) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditPaymentPlanDialog(
     plan: PaymentPlan,
     nonWorkingDateKeys: Set<String> = emptySet(),
+    seriesCount: Int = 1,
+    onOpenRenameSeries: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         newStartDateMillis: Long,
@@ -7258,6 +7476,33 @@ private fun EditPaymentPlanDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
+
+                if (onOpenRenameSeries != null) {
+                    OutlinedButton(
+                        onClick = onOpenRenameSeries,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_rename_series_from_edit_btn"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (seriesCount > 1) {
+                                "Renombrar cuenta matriz ($seriesCount pagos)"
+                            } else {
+                                "Cambiar nombre del plan"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
 
                 if (!isFlexMinPlan) {
                     // Start Date selector (full element clickable)

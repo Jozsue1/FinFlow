@@ -159,6 +159,12 @@ fun CashAccountsScreen(
         planUi: PaymentPlanUiModel,
         folderSlot: String
     ) -> Unit = { _, _ -> },
+    onUpdatePlansWalletFolderSlot: (
+        plans: List<PaymentPlanUiModel>,
+        folderSlot: String
+    ) -> Unit = { plans, slot ->
+        plans.forEach { onUpdatePlanWalletFolderSlot(it, slot) }
+    },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -174,7 +180,7 @@ fun CashAccountsScreen(
     // 0 = "Planes Completados", 1 = "Ingresos Manuales"
     var selectedSectionTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedPlanForQuickLoan by remember { mutableStateOf<ReadyPlanForLoanUiModel?>(null) }
-    var planForFolderSlotPicker by remember { mutableStateOf<ReadyPlanForLoanUiModel?>(null) }
+    var folderSlotPickerTarget by remember { mutableStateOf<FolderSlotPickerTarget?>(null) }
     var loanPendingReturnConfirmation by remember { mutableStateOf<QuickLoanUiModel?>(null) }
     var showManualMovementDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -182,19 +188,9 @@ fun CashAccountsScreen(
     var checkedReadyPlanIds by remember {
         mutableStateOf(CashCountChecklistStore.loadCheckedPlanIds(context))
     }
-    var sortReadyPlansByFolder by remember {
-        mutableStateOf(CashCountChecklistStore.loadSortByFolder(context))
-    }
 
-    val displayedReadyPlans = remember(summary.readyPlansForLoan, sortReadyPlansByFolder) {
-        if (sortReadyPlansByFolder) {
-            summary.readyPlansForLoan.sortedWith(
-                compareBy<ReadyPlanForLoanUiModel> { it.planUi.plan.walletFolderSortIndex }
-                    .thenBy { it.planUi.plan.displayLabel }
-            )
-        } else {
-            summary.readyPlansForLoan
-        }
+    val orderedReadyEntries = remember(summary.readyPlansForLoan) {
+        buildOrderedReadyAccountEntries(summary.readyPlansForLoan)
     }
 
     val activeReadyPlanIds = remember(summary.readyPlansForLoan) {
@@ -210,23 +206,33 @@ fun CashAccountsScreen(
     val totalReadyPlansCashAmount = remember(summary.readyPlansForLoan) {
         summary.readyPlansForLoan.sumOf { it.availableToLoan }
     }
-    val assignedFolderCount = remember(summary.readyPlansForLoan) {
-        summary.readyPlansForLoan.count { it.planUi.plan.normalizedWalletFolderSlot.isNotEmpty() }
+    val assignedFolderCount = remember(orderedReadyEntries) {
+        orderedReadyEntries.count { it.sortFolderIndex != Int.MAX_VALUE }
     }
 
     val selectedAccountUi = remember(selectedAccountIdForDetail, accounts) {
         selectedAccountIdForDetail?.let { id -> accounts.find { it.account.id == id } }
     }
 
-    planForFolderSlotPicker?.let { targetItem ->
+    folderSlotPickerTarget?.let { target ->
         WalletFolderSlotPickerDialog(
-            targetItem = targetItem,
+            target = target,
             allReadyPlans = summary.readyPlansForLoan,
             onSelectSlot = { slot ->
-                onUpdatePlanWalletFolderSlot(targetItem.planUi, slot)
-                planForFolderSlotPicker = null
+                when (target) {
+                    is FolderSlotPickerTarget.SinglePlan -> {
+                        onUpdatePlanWalletFolderSlot(target.item.planUi, slot)
+                    }
+                    is FolderSlotPickerTarget.GroupedVales -> {
+                        onUpdatePlansWalletFolderSlot(
+                            target.group.items.map { it.planUi },
+                            slot
+                        )
+                    }
+                }
+                folderSlotPickerTarget = null
             },
-            onDismiss = { planForFolderSlotPicker = null }
+            onDismiss = { folderSlotPickerTarget = null }
         )
     }
 
@@ -767,12 +773,6 @@ fun CashAccountsScreen(
                             verifiedAmount = verifiedCashCountAmount,
                             unverifiedAmount = (totalReadyPlansCashAmount - verifiedCashCountAmount).coerceAtLeast(0.0),
                             assignedFolderCount = assignedFolderCount,
-                            sortByFolder = sortReadyPlansByFolder,
-                            onToggleSortByFolder = {
-                                val next = !sortReadyPlansByFolder
-                                sortReadyPlansByFolder = next
-                                CashCountChecklistStore.saveSortByFolder(context, next)
-                            },
                             onResetChecklist = {
                                 checkedReadyPlanIds = emptySet()
                                 CashCountChecklistStore.saveCheckedPlanIds(context, emptySet())
@@ -781,26 +781,70 @@ fun CashAccountsScreen(
                     }
 
                     items(
-                        items = displayedReadyPlans,
-                        key = { "ready_loan_${it.planUi.plan.id}" }
-                    ) { readyItem ->
-                        val planId = readyItem.planUi.plan.id
-                        val isVerified = planId in checkedReadyPlanIds
-                        ReadyPlanForLoanCard(
-                            item = readyItem,
-                            isChecked = isVerified,
-                            onCheckedChange = { checked ->
-                                val nextSet = if (checked) {
-                                    checkedReadyPlanIds + planId
-                                } else {
-                                    checkedReadyPlanIds - planId
-                                }
-                                checkedReadyPlanIds = nextSet
-                                CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
-                            },
-                            onFolderSlotClick = { planForFolderSlotPicker = readyItem },
-                            onClick = { selectedPlanForQuickLoan = readyItem }
-                        )
+                        items = orderedReadyEntries,
+                        key = { entry ->
+                            when (entry) {
+                                is ReadyAccountListEntry.SinglePlan -> "ready_loan_${entry.item.planUi.plan.id}"
+                                is ReadyAccountListEntry.GroupedVales -> "ready_vales_grouped_card"
+                            }
+                        }
+                    ) { entry ->
+                        when (entry) {
+                            is ReadyAccountListEntry.SinglePlan -> {
+                                val readyItem = entry.item
+                                val planId = readyItem.planUi.plan.id
+                                val isVerified = planId in checkedReadyPlanIds
+                                ReadyPlanForLoanCard(
+                                    item = readyItem,
+                                    isChecked = isVerified,
+                                    onCheckedChange = { checked ->
+                                        val nextSet = if (checked) {
+                                            checkedReadyPlanIds + planId
+                                        } else {
+                                            checkedReadyPlanIds - planId
+                                        }
+                                        checkedReadyPlanIds = nextSet
+                                        CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
+                                    },
+                                    onFolderSlotClick = {
+                                        folderSlotPickerTarget = FolderSlotPickerTarget.SinglePlan(readyItem)
+                                    },
+                                    onClick = { selectedPlanForQuickLoan = readyItem }
+                                )
+                            }
+
+                            is ReadyAccountListEntry.GroupedVales -> {
+                                GroupedValesReadyCard(
+                                    group = entry,
+                                    checkedPlanIds = checkedReadyPlanIds,
+                                    onToggleAllChecked = { checked ->
+                                        val groupIds = entry.items.map { it.planUi.plan.id }.toSet()
+                                        val nextSet = if (checked) {
+                                            checkedReadyPlanIds + groupIds
+                                        } else {
+                                            checkedReadyPlanIds - groupIds
+                                        }
+                                        checkedReadyPlanIds = nextSet
+                                        CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
+                                    },
+                                    onToggleItemChecked = { planId, checked ->
+                                        val nextSet = if (checked) {
+                                            checkedReadyPlanIds + planId
+                                        } else {
+                                            checkedReadyPlanIds - planId
+                                        }
+                                        checkedReadyPlanIds = nextSet
+                                        CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
+                                    },
+                                    onFolderSlotClick = {
+                                        folderSlotPickerTarget = FolderSlotPickerTarget.GroupedVales(entry)
+                                    },
+                                    onSelectItemForQuickLoan = { valeItem ->
+                                        selectedPlanForQuickLoan = valeItem
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 

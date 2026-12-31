@@ -1572,6 +1572,75 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun updatePaymentPlansWalletFolderSlot(
+        planIds: List<String>,
+        folderSlot: String
+    ): Result<Unit> {
+        val uid = requireUserId()
+        val validIds = planIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (validIds.isEmpty()) return Result.success(Unit)
+        val normalizedSlot = PaymentPlan.normalizeWalletFolderSlot(folderSlot)
+        val plansCollection = db.collection("users").document(uid).collection("payment_plans")
+
+        return try {
+            for (chunk in validIds.chunked(200)) {
+                val batch = db.batch()
+                chunk.forEach { planId ->
+                    batch.update(
+                        plansCollection.document(planId),
+                        mapOf(
+                            "walletFolderSlot" to normalizedSlot,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().awaitWithOfflineSupport()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, plansCollection.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renamePaymentPlanSeries(
+        plans: List<PaymentPlan>,
+        newBaseName: String
+    ): Result<Unit> {
+        val uid = requireUserId()
+        val cleanNewName = newBaseName.trim().take(120)
+        require(cleanNewName.isNotBlank()) { "El nombre del plan no puede estar vacío" }
+        val validPlans = plans.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (validPlans.isEmpty()) return Result.success(Unit)
+        val plansCollection = db.collection("users").document(uid).collection("payment_plans")
+
+        return try {
+            for (chunk in validPlans.chunked(200)) {
+                val batch = db.batch()
+                chunk.forEach { plan ->
+                    val updatedLabel = PaymentPlan.rebuildDisplayLabelForRename(plan, cleanNewName)
+                    batch.update(
+                        plansCollection.document(plan.id),
+                        mapOf(
+                            "name" to cleanNewName,
+                            "displayLabel" to updatedLabel,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().awaitWithOfflineSupport()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, plansCollection.path)
+            Result.failure(e)
+        }
+    }
+
     data class DeferredPlanBatchEntry(
         val plan: PaymentPlan,
         val newStartDateMillis: Long,

@@ -5168,6 +5168,90 @@ class LedgerViewModel(
         }
     }
 
+    fun updatePaymentPlansWalletFolderSlot(
+        plans: List<PaymentPlanUiModel>,
+        folderSlot: String
+    ) {
+        val validPlans = plans.map { it.plan }.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (validPlans.isEmpty()) return
+        val normalizedSlot = PaymentPlan.normalizeWalletFolderSlot(folderSlot)
+        val updatedMap = validPlans.associate { plan ->
+            plan.id to plan.copy(walletFolderSlot = normalizedSlot)
+        }
+        _optimisticallyUpsertedPlans.update { it + updatedMap }
+        refreshDashboardStateImmediate()
+
+        postBanner(
+            if (normalizedSlot.isNotEmpty()) {
+                "Etiqueta $normalizedSlot asignada a Vales (${validPlans.size})"
+            } else {
+                "Etiqueta de carpeta quitada de Vales (${validPlans.size})"
+            }
+        )
+
+        launchSyncTask {
+            val result = repository.updatePaymentPlansWalletFolderSlot(
+                planIds = validPlans.map { it.id },
+                folderSlot = normalizedSlot
+            )
+            if (result.isSuccess) {
+                commitAndReleaseTempPlans(upserted = updatedMap)
+            } else {
+                _optimisticallyUpsertedPlans.update { it - updatedMap.keys }
+                refreshDashboardStateImmediate()
+                postBanner(
+                    result.exceptionOrNull()?.localizedMessage
+                        ?: "Error al guardar la etiqueta de carpeta"
+                )
+            }
+        }
+    }
+
+    fun renamePaymentPlanSeries(
+        plans: List<PaymentPlanUiModel>,
+        newBaseName: String
+    ) {
+        val cleanNewName = newBaseName.trim().take(120)
+        if (cleanNewName.isBlank()) return
+        val validPlans = plans.map { it.plan }.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (validPlans.isEmpty()) return
+
+        val updatedMap = validPlans.associate { plan ->
+            val updatedLabel = PaymentPlan.rebuildDisplayLabelForRename(plan, cleanNewName)
+            plan.id to plan.copy(
+                name = cleanNewName,
+                displayLabel = updatedLabel
+            )
+        }
+
+        _optimisticallyUpsertedPlans.update { it + updatedMap }
+        refreshDashboardStateImmediate()
+        postBanner(
+            if (validPlans.size > 1) {
+                "¡Cuenta matriz actualizada a \"$cleanNewName\" (${validPlans.size} pagos)!"
+            } else {
+                "¡Nombre del plan actualizado a \"$cleanNewName\"!"
+            }
+        )
+
+        launchSyncTask {
+            val result = repository.renamePaymentPlanSeries(
+                plans = validPlans,
+                newBaseName = cleanNewName
+            )
+            if (result.isSuccess) {
+                commitAndReleaseTempPlans(upserted = updatedMap)
+            } else {
+                _optimisticallyUpsertedPlans.update { it - updatedMap.keys }
+                refreshDashboardStateImmediate()
+                postBanner(
+                    result.exceptionOrNull()?.localizedMessage
+                        ?: "Error al renombrar la cuenta matriz"
+                )
+            }
+        }
+    }
+
     /**
      * Postpones [targetPlanUi] by [weeksToDefer] week(s), adding [interestPercent]% interest
      * exclusively to [targetPlanUi], and optionally shifts [subsequentPlans] forward by the

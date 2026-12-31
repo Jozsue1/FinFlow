@@ -2482,6 +2482,12 @@ fun AuthenticatedLedgerShell(
                                                         viewModel.deletePaymentPlanSeries(seriesPlansToDelete)
                                                         selectedPaymentPlanId = null
                                                     },
+                                                    onRenameSeriesPlans = { seriesPlansToRename, newBaseName ->
+                                                        viewModel.renamePaymentPlanSeries(
+                                                            plans = seriesPlansToRename,
+                                                            newBaseName = newBaseName
+                                                        )
+                                                    },
                                                     allPlans = currentDashboardData.paymentPlans + currentDashboardData.completedPaymentPlans,
                                                     onSelectInstallmentPlan = { targetPlanUi ->
                                                         selectedPaymentPlanId = targetPlanUi.plan.id
@@ -2593,6 +2599,12 @@ fun AuthenticatedLedgerShell(
                                         onUpdatePlanWalletFolderSlot = { planUi, folderSlot ->
                                             viewModel.updatePaymentPlanWalletFolderSlot(
                                                 planUi = planUi,
+                                                folderSlot = folderSlot
+                                            )
+                                        },
+                                        onUpdatePlansWalletFolderSlot = { plans, folderSlot ->
+                                            viewModel.updatePaymentPlansWalletFolderSlot(
+                                                plans = plans,
                                                 folderSlot = folderSlot
                                             )
                                         }

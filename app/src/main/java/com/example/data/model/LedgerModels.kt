@@ -558,6 +558,9 @@ data class PaymentPlan(
     val walletFolderSortIndex: Int
         get() = walletFolderSlotSortIndex(walletFolderSlot)
 
+    val isValePlan: Boolean
+        get() = isValePlanName(name = name, displayLabel = displayLabel)
+
     val isFlexibleMinimumPlan: Boolean
         get() = groupId.startsWith(FLEX_MIN_GROUP_PREFIX, ignoreCase = true)
 
@@ -585,6 +588,8 @@ data class PaymentPlan(
     companion object {
         val WALLET_FOLDER_SLOTS: List<String> = (1..14).map { "A$it" }
         private val WALLET_FOLDER_SLOT_REGEX = Regex("""^A([1-9]|1[0-4])$""")
+        private val VALE_WORD_REGEX = Regex("""(^|[\s\-_/(\[])vales?($|[\s\-_/)\]])""", RegexOption.IGNORE_CASE)
+        private val INSTALLMENT_SUFFIX_REGEX = Regex("""[\s&]*\[\s*(\d+)\s*/\s*(\d+)\s*\]""")
 
         fun normalizeWalletFolderSlot(raw: String?): String {
             val cleaned = raw?.trim()?.uppercase(Locale.ROOT).orEmpty()
@@ -595,6 +600,40 @@ data class PaymentPlan(
             val normalized = normalizeWalletFolderSlot(raw)
             if (normalized.isEmpty()) return Int.MAX_VALUE
             return normalized.removePrefix("A").toIntOrNull() ?: Int.MAX_VALUE
+        }
+
+        fun isValePlanName(name: String, displayLabel: String = ""): Boolean {
+            fun norm(raw: String): String = raw.trim().lowercase(Locale.ROOT)
+                .replace("á", "a")
+                .replace("é", "e")
+                .replace("í", "i")
+                .replace("ó", "o")
+                .replace("ú", "u")
+                .replace(Regex("\\s+"), " ")
+            val combined = "${norm(name)} ${norm(displayLabel)}".trim()
+            if (combined.isBlank()) return false
+            return VALE_WORD_REGEX.containsMatchIn(combined)
+        }
+
+        fun rebuildDisplayLabelForRename(plan: PaymentPlan, newBaseName: String): String {
+            val cleanBase = newBaseName.trim().take(120).ifBlank { "Plan" }
+            val existingText = plan.displayLabel.ifBlank { plan.name }
+            val bracketMatch = INSTALLMENT_SUFFIX_REGEX.find(existingText)
+            if (bracketMatch != null) {
+                val idx = bracketMatch.groupValues.getOrNull(1)?.toIntOrNull()
+                    ?: plan.installmentNumber.toInt().coerceAtLeast(1)
+                val total = bracketMatch.groupValues.getOrNull(2)?.toIntOrNull()
+                    ?: plan.totalInstallments.toInt().coerceAtLeast(1)
+                return formatInstallmentLabel(cleanBase, idx, total).take(160)
+            }
+            if (plan.isRecurring || plan.totalInstallments > 1L || plan.installmentNumber > 1L) {
+                return formatInstallmentLabel(
+                    planName = cleanBase,
+                    installmentIndex = plan.installmentNumber.toInt().coerceAtLeast(1),
+                    totalInstallments = plan.totalInstallments.toInt().coerceAtLeast(1)
+                ).take(160)
+            }
+            return cleanBase.take(160)
         }
 
         const val FLEX_MIN_GROUP_PREFIX = "flexmin_"
