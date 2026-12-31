@@ -101,6 +101,7 @@ fun VehiclesScreen(
     onRefreshVehiclePhoto: (VehicleRecord) -> Unit,
     onDeleteVehicle: (String) -> Unit,
     onOpenFuelExpenseForVehicle: (VehicleRecord) -> Unit,
+    onOpenVehicleExpenseForVehicle: (VehicleRecord) -> Unit = onOpenFuelExpenseForVehicle,
     onOpenPaymentPlanDetail: (String) -> Unit,
     onSelectTransaction: (LedgerTransaction) -> Unit,
     onSyncSuautoStatement: () -> Unit = {},
@@ -169,6 +170,7 @@ fun VehiclesScreen(
                 onRefreshPhoto = { onRefreshVehiclePhoto(detailVehicle) },
                 onDeleteVehicle = { deletingVehicle = detailVehicle },
                 onAddFuelLoad = { onOpenFuelExpenseForVehicle(detailVehicle) },
+                onAddVehicleExpense = { onOpenVehicleExpenseForVehicle(detailVehicle) },
                 onOpenPaymentPlan = onOpenPaymentPlanDetail,
                 onSelectFuelTransaction = onSelectTransaction,
                 onSyncSuautoStatement = onSyncSuautoStatement
@@ -373,11 +375,15 @@ private fun VehiclesGarageList(
             val matchedFuel = remember(vehicle, allExpenses, vehicles.size) {
                 allExpenses.filter { VehicleRecord.matchesFuelTransaction(vehicle, it, vehicles.size) }
             }
+            val matchedOtherExpenses = remember(vehicle, allExpenses, vehicles.size) {
+                allExpenses.filter { VehicleRecord.matchesVehicleOtherExpense(vehicle, it, vehicles.size) }
+            }
 
             VehicleShowcaseCard(
                 vehicle = vehicle,
                 matchedPlans = matchedPlans,
                 fuelTransactions = matchedFuel,
+                otherVehicleTransactions = matchedOtherExpenses,
                 isDark = isDark,
                 currencyFormatter = currencyFormatter,
                 onClick = { onSelectVehicle(vehicle) }
@@ -391,6 +397,7 @@ private fun VehicleShowcaseCard(
     vehicle: VehicleRecord,
     matchedPlans: List<PaymentPlanUiModel>,
     fuelTransactions: List<LedgerTransaction>,
+    otherVehicleTransactions: List<LedgerTransaction> = emptyList(),
     isDark: Boolean,
     currencyFormatter: NumberFormat,
     onClick: () -> Unit
@@ -422,6 +429,7 @@ private fun VehicleShowcaseCard(
         0f
     }
     val fuelTotal = fuelTransactions.sumOf { it.amount }
+    val otherExpensesTotal = otherVehicleTransactions.sumOf { it.amount }
 
     Card(
         modifier = Modifier
@@ -688,10 +696,17 @@ private fun VehicleShowcaseCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val fuelCountText = if (fuelTransactions.size == 1) "1 carga" else "${fuelTransactions.size} cargas"
                             Text(
-                                text = if (fuelTransactions.size == 1) "1 carga" else "${fuelTransactions.size} cargas",
+                                text = if (otherExpensesTotal > 0.0) {
+                                    "$fuelCountText • ${currencyFormatter.format(otherExpensesTotal)} otros"
+                                } else {
+                                    fuelCountText
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

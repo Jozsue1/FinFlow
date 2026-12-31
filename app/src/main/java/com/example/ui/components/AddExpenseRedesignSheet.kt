@@ -104,6 +104,7 @@ internal fun RedesignedAddExpenseDialog(
     recurringPatterns: List<RecurringExpensePattern>,
     vehicles: List<VehicleRecord>,
     initialFuelVehicle: VehicleRecord?,
+    initialVehicleExpenseIsFuel: Boolean = true,
     onDismiss: () -> Unit,
     onOpenAddCategory: () -> Unit,
     onEditCategory: (LedgerCategory) -> Unit,
@@ -135,7 +136,12 @@ internal fun RedesignedAddExpenseDialog(
     var showDatePicker by remember { mutableStateOf(false) }
 
     val expenseCategories = remember(customCategories, investmentProducts) {
-        val coreCategories = listOf(INVESTMENT_CATEGORY_NAME, FOOD_CATEGORY_NAME, TRANSPORT_CATEGORY_NAME)
+        val coreCategories = listOf(
+            INVESTMENT_CATEGORY_NAME,
+            FOOD_CATEGORY_NAME,
+            TRANSPORT_CATEGORY_NAME,
+            VEHICLE_CATEGORY_NAME
+        )
         val userCats = customCategories
             .filter { it.type == TransactionType.EXPENSE.name }
             .map { it.name.trim() }
@@ -177,7 +183,13 @@ internal fun RedesignedAddExpenseDialog(
     }
 
     var selectedCategory by remember {
-        mutableStateOf(if (initialFuelVehicle != null) TRANSPORT_CATEGORY_NAME else INVESTMENT_CATEGORY_NAME)
+        mutableStateOf(
+            when {
+                initialFuelVehicle != null && initialVehicleExpenseIsFuel -> TRANSPORT_CATEGORY_NAME
+                initialFuelVehicle != null -> VEHICLE_CATEGORY_NAME
+                else -> INVESTMENT_CATEGORY_NAME
+            }
+        )
     }
     var selectedProductId by remember { mutableStateOf<String?>(null) }
     var activeRecurringKey by remember { mutableStateOf<String?>(null) }
@@ -198,7 +210,9 @@ internal fun RedesignedAddExpenseDialog(
     var quantityText by remember { mutableStateOf("") }
     var investmentDetails by remember { mutableStateOf("") }
 
-    var customReason by remember { mutableStateOf(if (initialFuelVehicle != null) "Gasolina" else "") }
+    var customReason by remember {
+        mutableStateOf(if (initialFuelVehicle != null && initialVehicleExpenseIsFuel) "Gasolina" else "")
+    }
     var customAmountText by remember { mutableStateOf("") }
     var customDetails by remember { mutableStateOf("") }
     var selectedPaymentStatus by remember { mutableStateOf(PaymentStatus.PAID) }
@@ -1634,16 +1648,17 @@ internal fun RedesignedAddExpenseDialog(
                     }
                 }
 
-                // 7. Auto-Detected Fuel Vehicle Selector
-                val isFuelExpenseDetected = remember(
+                // 7. Auto-Detected Vehicle Selector (Fuel + Car Care / Maintenance)
+                val isFuelOnlyExpense = remember(
                     selectedCategory,
                     customReason,
                     selectedProduct?.name,
                     customDetails,
                     investmentDetails,
-                    initialFuelVehicle
+                    initialFuelVehicle,
+                    initialVehicleExpenseIsFuel
                 ) {
-                    initialFuelVehicle != null || VehicleRecord.isFuelExpense(
+                    (initialFuelVehicle != null && initialVehicleExpenseIsFuel) || VehicleRecord.isFuelExpense(
                         category = selectedCategory,
                         reason = customReason,
                         productName = selectedProduct?.name.orEmpty(),
@@ -1651,8 +1666,24 @@ internal fun RedesignedAddExpenseDialog(
                     )
                 }
 
-                val selectedVehicle = remember(vehicles, selectedVehicleId, isFuelExpenseDetected) {
-                    if (!isFuelExpenseDetected || vehicles.isEmpty()) {
+                val isVehicleExpenseDetected = remember(
+                    selectedCategory,
+                    customReason,
+                    selectedProduct?.name,
+                    customDetails,
+                    investmentDetails,
+                    initialFuelVehicle
+                ) {
+                    initialFuelVehicle != null || VehicleRecord.isAnyVehicleExpense(
+                        category = selectedCategory,
+                        reason = customReason,
+                        productName = selectedProduct?.name.orEmpty(),
+                        details = "$customDetails $investmentDetails"
+                    )
+                }
+
+                val selectedVehicle = remember(vehicles, selectedVehicleId, isVehicleExpenseDetected) {
+                    if (!isVehicleExpenseDetected || vehicles.isEmpty()) {
                         null
                     } else if (vehicles.size == 1) {
                         vehicles.first()
@@ -1661,7 +1692,7 @@ internal fun RedesignedAddExpenseDialog(
                     }
                 }
 
-                if (isFuelExpenseDetected && vehicles.isNotEmpty()) {
+                if (isVehicleExpenseDetected && vehicles.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
@@ -1688,7 +1719,11 @@ internal fun RedesignedAddExpenseDialog(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.LocalGasStation,
+                                    imageVector = if (isFuelOnlyExpense) {
+                                        Icons.Default.LocalGasStation
+                                    } else {
+                                        Icons.Default.DirectionsCar
+                                    },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(18.dp)
@@ -1696,8 +1731,10 @@ internal fun RedesignedAddExpenseDialog(
                                 Text(
                                     text = if (vehicles.size == 1) {
                                         "Auto vinculado: ${vehicles.first().displayTitle}"
-                                    } else {
+                                    } else if (isFuelOnlyExpense) {
                                         "¿A qué auto se carga la gasolina?"
+                                    } else {
+                                        "¿A qué auto corresponde este gasto?"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
@@ -1748,7 +1785,7 @@ internal fun RedesignedAddExpenseDialog(
                 }
 
                 // 8. Prominent Save CTA
-                val needsMultiVehicleChoice = isFuelExpenseDetected && vehicles.size > 1 && selectedVehicle == null
+                val needsMultiVehicleChoice = isVehicleExpenseDetected && vehicles.size > 1 && selectedVehicle == null
                 val canSaveExpense = !needsMultiVehicleChoice && if (selectedProduct != null) {
                     parsedQty > 0.0
                 } else {

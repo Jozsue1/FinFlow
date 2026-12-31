@@ -517,7 +517,7 @@ fun CategoriesProductsManagementScreen(
     var editingProduct by remember { mutableStateOf<InvestmentProduct?>(null) }
     var deletingProduct by remember { mutableStateOf<InvestmentProduct?>(null) }
 
-    val defaultCategoryNames = remember { listOf("Inversión", "Alimentos", "Transporte") }
+    val defaultCategoryNames = remember { listOf("Inversión", "Alimentos", "Transporte", "Vehículo") }
     val expenseUserCategories = remember(customCategories) {
         customCategories.filter { it.type == TransactionType.EXPENSE.name }
     }

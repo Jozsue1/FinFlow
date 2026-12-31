@@ -109,6 +109,7 @@ const val SALE_CATEGORY_NAME = "Venta en Punto de Venta"
 const val INVESTMENT_CATEGORY_NAME = "Inversión"
 const val FOOD_CATEGORY_NAME = "Alimentos"
 const val TRANSPORT_CATEGORY_NAME = "Transporte"
+const val VEHICLE_CATEGORY_NAME = VehicleRecord.VEHICLE_CATEGORY_NAME
 
 fun formatPlainInputAmount(value: Double): String {
     return if (value % 1.0 == 0.0) {
@@ -1120,6 +1121,7 @@ fun AddExpenseBottomSheet(
     recurringPatterns: List<RecurringExpensePattern> = emptyList(),
     vehicles: List<VehicleRecord> = emptyList(),
     initialFuelVehicle: VehicleRecord? = null,
+    initialVehicleExpenseIsFuel: Boolean = true,
     onDismiss: () -> Unit,
     onOpenAddCategory: () -> Unit,
     onEditCategory: (LedgerCategory) -> Unit,
@@ -1153,6 +1155,7 @@ fun AddExpenseBottomSheet(
         recurringPatterns = recurringPatterns,
         vehicles = vehicles,
         initialFuelVehicle = initialFuelVehicle,
+        initialVehicleExpenseIsFuel = initialVehicleExpenseIsFuel,
         onDismiss = onDismiss,
         onOpenAddCategory = onOpenAddCategory,
         onEditCategory = onEditCategory,

@@ -715,6 +715,7 @@ fun AuthenticatedLedgerShell(
     var showAddIncomeSheet by rememberSaveable { mutableStateOf(false) }
     var showAddExpenseSheet by rememberSaveable { mutableStateOf(false) }
     var fuelExpenseInitialVehicle by remember { mutableStateOf<VehicleRecord?>(null) }
+    var initialVehicleExpenseIsFuel by remember { mutableStateOf(true) }
     var isVehicleDetailOpen by rememberSaveable { mutableStateOf(false) }
     var showCreatePaymentPlanSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -820,7 +821,7 @@ fun AuthenticatedLedgerShell(
     }
 
     val availableExpenseCategories = remember(activeData.categories, activeData.investmentProducts) {
-        val defaults = listOf("Inversión", "Alimentos", "Transporte")
+        val defaults = listOf("Inversión", "Alimentos", "Transporte", "Vehículo")
         val custom = activeData.categories
             .filter { it.type == TransactionType.EXPENSE.name }
             .map { it.name.trim() }
@@ -882,9 +883,11 @@ fun AuthenticatedLedgerShell(
             recurringPatterns = activeData.recurringExpensePatterns,
             vehicles = vehicles,
             initialFuelVehicle = fuelExpenseInitialVehicle,
+            initialVehicleExpenseIsFuel = initialVehicleExpenseIsFuel,
             onDismiss = {
                 showAddExpenseSheet = false
                 fuelExpenseInitialVehicle = null
+                initialVehicleExpenseIsFuel = true
             },
             onOpenAddCategory = { addCategoryTypeDialog = TransactionType.EXPENSE },
             onEditCategory = { editingCategory = it },
@@ -2666,6 +2669,12 @@ fun AuthenticatedLedgerShell(
                                         },
                                         onOpenFuelExpenseForVehicle = { vehicle ->
                                             fuelExpenseInitialVehicle = vehicle
+                                            initialVehicleExpenseIsFuel = true
+                                            showAddExpenseSheet = true
+                                        },
+                                        onOpenVehicleExpenseForVehicle = { vehicle ->
+                                            fuelExpenseInitialVehicle = vehicle
+                                            initialVehicleExpenseIsFuel = false
                                             showAddExpenseSheet = true
                                         },
                                         onOpenPaymentPlanDetail = { planId ->

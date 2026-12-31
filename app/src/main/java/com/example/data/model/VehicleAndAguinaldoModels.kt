@@ -103,6 +103,7 @@ data class VehicleRecord(
 
     companion object {
         const val DEFAULT_AVEO_ID = "veh_aveo_sedan_2025"
+        const val VEHICLE_CATEGORY_NAME = "Vehículo"
 
         private val FUEL_KEYWORDS = listOf(
             "gasolina",
@@ -117,6 +118,56 @@ data class VehicleRecord(
             "carga de gas"
         )
 
+        private val VEHICLE_CARE_KEYWORDS = listOf(
+            "autolavado",
+            "auto lavado",
+            "lavado de auto",
+            "lavado auto",
+            "lavado carro",
+            "lavado coche",
+            "lavado aveo",
+            "carwash",
+            "car wash",
+            "encerado",
+            "pulido",
+            "aspirado",
+            "cambio de aceite",
+            "aceite de motor",
+            "aceite auto",
+            "afinacion",
+            "frenos",
+            "balatas",
+            "llanta",
+            "llantas",
+            "vulcanizadora",
+            "talacheria",
+            "ponchadura",
+            "alineacion",
+            "balanceo",
+            "bateria auto",
+            "acumulador",
+            "verificacion",
+            "tenencia",
+            "refrendo",
+            "placas",
+            "estacionamiento",
+            "parquimetro",
+            "caseta",
+            "casetas",
+            "peaje",
+            "taller mecanico",
+            "mecanico",
+            "refaccion",
+            "refacciones",
+            "limpiaparabrisas",
+            "anticongelante",
+            "hojalateria",
+            "pintura auto",
+            "polarizado",
+            "tapetes auto",
+            "aveo"
+        )
+
         fun defaultAveo2025(userId: String): VehicleRecord = VehicleRecord(
             id = DEFAULT_AVEO_ID,
             userId = userId,
@@ -129,6 +180,19 @@ data class VehicleRecord(
             imageUrl = "",
             isPrimary = true
         )
+
+        fun isVehicleCategory(category: String): Boolean {
+            val normCat = normalizeVehicleLookupText(category)
+            if (normCat.isBlank()) return false
+            return normCat == "vehiculo" ||
+                normCat == "vehiculos" ||
+                normCat == "auto" ||
+                normCat == "autos" ||
+                normCat == "carro" ||
+                normCat == "coche" ||
+                normCat == "mantenimiento vehicular" ||
+                normCat == "cuidado del auto"
+        }
 
         fun isFuelExpense(
             category: String,
@@ -151,14 +215,62 @@ data class VehicleRecord(
                     combined.contains("carro") ||
                     combined.contains("coche") ||
                     combined.contains("transporte") ||
+                    combined.contains("vehiculo") ||
                     combined.contains("aveo")
                 )
         }
 
+        fun isVehicleMaintenanceExpense(
+            category: String,
+            reason: String,
+            productName: String = "",
+            details: String = ""
+        ): Boolean {
+            if (isFuelExpense(category, reason, productName, details)) return false
+            if (isVehicleCategory(category)) return true
+            val combined = normalizeVehicleLookupText("$category $reason $productName $details")
+            if (combined.isBlank()) return false
+            if (VEHICLE_CARE_KEYWORDS.any { combined.contains(it) }) return true
+            // Match standalone "lavado" or "taller" or "aceite" only when not cooking oil / kitchen
+            val isKitchenContext = combined.contains("cocina") ||
+                combined.contains("tortill") ||
+                combined.contains("manteca") ||
+                combined.contains("comestible") ||
+                combined.contains("alimento") ||
+                combined.contains("inversion") ||
+                combined.contains("despensa")
+            if (!isKitchenContext) {
+                if (Regex("\\blavado\\b").containsMatchIn(combined)) return true
+                if (Regex("\\btaller\\b").containsMatchIn(combined)) return true
+            }
+            return false
+        }
+
+        fun isAnyVehicleExpense(
+            category: String,
+            reason: String,
+            productName: String = "",
+            details: String = ""
+        ): Boolean {
+            return isFuelExpense(category, reason, productName, details) ||
+                isVehicleMaintenanceExpense(category, reason, productName, details)
+        }
+
         fun isFuelTransaction(tx: LedgerTransaction): Boolean {
             if (!tx.type.equals(TransactionType.EXPENSE.name, ignoreCase = true)) return false
-            if (tx.vehicleId.isNotBlank()) return true
             return isFuelExpense(
+                category = tx.category,
+                reason = tx.reason,
+                productName = tx.productName,
+                details = tx.details
+            )
+        }
+
+        fun isVehicleOtherExpenseTransaction(tx: LedgerTransaction): Boolean {
+            if (!tx.type.equals(TransactionType.EXPENSE.name, ignoreCase = true)) return false
+            if (isFuelExpense(tx.category, tx.reason, tx.productName, tx.details)) return false
+            if (tx.vehicleId.isNotBlank()) return true
+            return isVehicleMaintenanceExpense(
                 category = tx.category,
                 reason = tx.reason,
                 productName = tx.productName,
@@ -193,22 +305,39 @@ data class VehicleRecord(
             return modelTokens.any { token -> planText.contains(token) }
         }
 
-        fun matchesFuelTransaction(
+        private fun matchesVehicleOwner(
             vehicle: VehicleRecord,
             tx: LedgerTransaction,
             totalVehicleCount: Int
         ): Boolean {
-            if (!isFuelTransaction(tx)) return false
             if (tx.vehicleId.isNotBlank()) {
                 return tx.vehicleId == vehicle.id
             }
-            // When only 1 vehicle exists, attribute all fuel loads (including legacy ones) to it
+            // When only 1 vehicle exists, attribute matching vehicle expenses (including legacy ones) to it
             if (totalVehicleCount <= 1) return true
             // When multiple vehicles exist, fall back to vehicleName or primary vehicle only if explicitly named
             val normTxText = normalizeVehicleLookupText("${tx.vehicleName} ${tx.reason} ${tx.details}")
             val normModel = normalizeVehicleLookupText(vehicle.model)
             if (normModel.length >= 3 && normTxText.contains(normModel)) return true
             return vehicle.isPrimary && tx.vehicleName.isBlank()
+        }
+
+        fun matchesFuelTransaction(
+            vehicle: VehicleRecord,
+            tx: LedgerTransaction,
+            totalVehicleCount: Int
+        ): Boolean {
+            if (!isFuelTransaction(tx)) return false
+            return matchesVehicleOwner(vehicle, tx, totalVehicleCount)
+        }
+
+        fun matchesVehicleOtherExpense(
+            vehicle: VehicleRecord,
+            tx: LedgerTransaction,
+            totalVehicleCount: Int
+        ): Boolean {
+            if (!isVehicleOtherExpenseTransaction(tx)) return false
+            return matchesVehicleOwner(vehicle, tx, totalVehicleCount)
         }
     }
 }

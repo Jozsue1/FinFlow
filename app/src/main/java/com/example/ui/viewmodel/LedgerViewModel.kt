@@ -3771,7 +3771,7 @@ class LedgerViewModel(
             val matched = _vehicles.value.firstOrNull { it.id == explicitVehicleId }
             return explicitVehicleId.trim() to (explicitVehicleName.ifBlank { matched?.displayTitle.orEmpty() }).trim()
         }
-        if (VehicleRecord.isFuelExpense(category, reason, productName, details)) {
+        if (VehicleRecord.isAnyVehicleExpense(category, reason, productName, details)) {
             val allVehicles = _vehicles.value
             if (allVehicles.size == 1) {
                 val onlyVehicle = allVehicles.first()

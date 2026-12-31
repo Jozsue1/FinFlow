@@ -188,10 +188,15 @@ object VoiceExpenseParser {
 
     private val TRANSPORT_KEYWORDS = listOf(
         "gasolina", "gasolinera", "gasilna", "diesel", "uber", "didi", "taxi", "camion",
-        "autobus", "pasaje", "caseta", "casetas", "peaje", "estacionamiento", "parquimetro",
-        "flete", "envio", "transporte", "moto", "carro", "auto", "llanta", "llantas",
-        "aceite", "mecanico", "taller", "lavado", "autolavado", "vulcanizadora", "ponchadura",
-        "refaccion", "refacciones", "verificacion", "tenencia"
+        "autobus", "pasaje", "flete", "envio", "transporte", "moto"
+    )
+
+    private val VEHICLE_KEYWORDS = listOf(
+        "autolavado", "auto lavado", "lavado", "carwash", "car wash", "encerado", "pulido",
+        "aspirado", "llanta", "llantas", "aceite", "mecanico", "taller", "vulcanizadora",
+        "talacheria", "ponchadura", "alineacion", "balanceo", "frenos", "balatas", "afinacion",
+        "refaccion", "refacciones", "verificacion", "tenencia", "refrendo", "placas",
+        "caseta", "casetas", "peaje", "estacionamiento", "parquimetro", "aveo", "carro", "auto", "vehiculo"
     )
 
     private val INVESTMENT_KEYWORDS = listOf(
@@ -521,12 +526,13 @@ object VoiceExpenseParser {
         var matchedKeyword = ""
         val matchedProductObj = findBestMatchingProduct(normalizedSearchSpace, investmentProducts)
 
+        val vehicleHit = VEHICLE_KEYWORDS.firstOrNull { kw -> hasWholeWordOrPhrase(normalizedSearchSpace, kw) }
         val transportHit = TRANSPORT_KEYWORDS.firstOrNull { kw -> hasWholeWordOrPhrase(normalizedSearchSpace, kw) }
         val foodHit = FOOD_KEYWORDS.firstOrNull { kw -> hasWholeWordOrPhrase(normalizedSearchSpace, kw) }
         val investmentHit = INVESTMENT_KEYWORDS.firstOrNull { kw -> hasWholeWordOrPhrase(normalizedSearchSpace, kw) }
         val payrollHit = PAYROLL_KEYWORDS.firstOrNull { kw -> hasWholeWordOrPhrase(normalizedSearchSpace, kw) }
         val serviceHit = SERVICES_KEYWORDS.firstOrNull { kw -> hasWholeWordOrPhrase(normalizedSearchSpace, kw) }
-        val isOperationalExpense = transportHit != null || payrollHit != null || serviceHit != null
+        val isOperationalExpense = vehicleHit != null || transportHit != null || payrollHit != null || serviceHit != null
 
         if (matchedProductObj != null) {
             detectedCategory = matchedProductObj.category.ifBlank { "Inversión" }
@@ -565,6 +571,10 @@ object VoiceExpenseParser {
         // 4d. Built-in keyword dictionaries
         if (matchedKeyword.isBlank()) {
             when {
+                vehicleHit != null -> {
+                    detectedCategory = "Vehículo"
+                    matchedKeyword = vehicleHit
+                }
                 transportHit != null -> {
                     detectedCategory = "Transporte"
                     matchedKeyword = if (transportHit == "gasilna") "gasolina" else transportHit
@@ -951,7 +961,7 @@ fun VoiceNoteExpenseDialog(
     val context = LocalContext.current
 
     val availableCategories = remember(customCategories) {
-        val core = listOf("Inversión", "Alimentos", "Transporte", "Nómina", "Servicios")
+        val core = listOf("Inversión", "Alimentos", "Transporte", "Vehículo", "Nómina", "Servicios")
         val userCats = customCategories
             .filter { it.type == TransactionType.EXPENSE.name }
             .map { it.name.trim() }

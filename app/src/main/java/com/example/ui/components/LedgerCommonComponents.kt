@@ -1877,7 +1877,7 @@ fun AddPointOfSaleDialog(
 fun AddInvestmentProductDialog(
     initialProduct: InvestmentProduct? = null,
     initialCategory: String = "Inversión",
-    availableCategories: List<String> = listOf("Inversión", "Alimentos", "Transporte"),
+    availableCategories: List<String> = listOf("Inversión", "Alimentos", "Transporte", "Vehículo"),
     onOpenAddCategory: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (name: String, unit: String, pricePerUnit: Double) -> Unit = { _, _, _ -> },
@@ -1886,7 +1886,7 @@ fun AddInvestmentProductDialog(
 ) {
     var name by remember { mutableStateOf(initialProduct?.name.orEmpty()) }
     val normalizedCategories = remember(availableCategories) {
-        (listOf("Inversión", "Alimentos", "Transporte") + availableCategories)
+        (listOf("Inversión", "Alimentos", "Transporte", "Vehículo") + availableCategories)
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }

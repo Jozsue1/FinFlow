@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LocalCarWash
 import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Refresh
@@ -110,6 +111,7 @@ fun VehicleDetailDashboard(
     onRefreshPhoto: () -> Unit,
     onDeleteVehicle: () -> Unit,
     onAddFuelLoad: () -> Unit,
+    onAddVehicleExpense: () -> Unit = onAddFuelLoad,
     onOpenPaymentPlan: (String) -> Unit,
     onSelectFuelTransaction: (LedgerTransaction) -> Unit,
     onSyncSuautoStatement: () -> Unit = {}
@@ -159,6 +161,12 @@ fun VehicleDetailDashboard(
     val fuelLoads = remember(vehicle, allExpenses, totalVehicleCount) {
         allExpenses
             .filter { VehicleRecord.matchesFuelTransaction(vehicle, it, totalVehicleCount) }
+            .sortedByDescending { it.dateMillis }
+    }
+
+    val otherVehicleExpenses = remember(vehicle, allExpenses, totalVehicleCount) {
+        allExpenses
+            .filter { VehicleRecord.matchesVehicleOtherExpense(vehicle, it, totalVehicleCount) }
             .sortedByDescending { it.dateMillis }
     }
 
@@ -220,6 +228,16 @@ fun VehicleDetailDashboard(
         val currYear = nowCal.get(Calendar.YEAR)
         val currMonth = nowCal.get(Calendar.MONTH)
         fuelLoads.filter { tx ->
+            val txCal = Calendar.getInstance().apply { timeInMillis = tx.dateMillis }
+            txCal.get(Calendar.YEAR) == currYear && txCal.get(Calendar.MONTH) == currMonth
+        }.sumOf { it.amount }
+    }
+    val totalOtherVehicleSpend = remember(otherVehicleExpenses) { otherVehicleExpenses.sumOf { it.amount } }
+    val currentMonthOtherSpend = remember(otherVehicleExpenses) {
+        val nowCal = Calendar.getInstance()
+        val currYear = nowCal.get(Calendar.YEAR)
+        val currMonth = nowCal.get(Calendar.MONTH)
+        otherVehicleExpenses.filter { tx ->
             val txCal = Calendar.getInstance().apply { timeInMillis = tx.dateMillis }
             txCal.get(Calendar.YEAR) == currYear && txCal.get(Calendar.MONTH) == currMonth
         }.sumOf { it.amount }
@@ -1120,21 +1138,133 @@ fun VehicleDetailDashboard(
             }
         }
 
-        // 6. Compact Unified History Hub (Pagos + Cargas with expandable bottom sheet)
+        // 6. Car Care, Wash & Maintenance Expenses Module
+        item(key = "vehicle_care_expenses") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vehicle_care_expenses_card"),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.7f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = cobalt.copy(alpha = 0.14f),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocalCarWash,
+                                        contentDescription = null,
+                                        tint = cobalt,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "CUIDADO Y GASTOS",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.6.sp
+                                )
+                                Text(
+                                    text = "Autolavado, servicio y otros",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = onAddVehicleExpense,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cobalt,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("vehicle_add_other_expense_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Gasto",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FuelMiniStat(
+                            label = "Este mes",
+                            value = currencyFormatter.format(currentMonthOtherSpend),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FuelMiniStat(
+                            label = "Registros",
+                            value = otherVehicleExpenses.size.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FuelMiniStat(
+                            label = "Acumulado",
+                            value = currencyFormatter.format(totalOtherVehicleSpend),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7. Compact Unified History Hub (Pagos + Cargas + Gastos with expandable bottom sheet)
         item(key = "vehicle_history_hub") {
             VehicleHistoryHubCard(
                 paymentHistory = paymentHistory,
                 fuelLoads = fuelLoads,
+                otherVehicleExpenses = otherVehicleExpenses,
                 totalPaidAmount = totalPaidFinanced,
                 totalFuelAmount = totalFuelSpend,
+                totalOtherVehicleAmount = totalOtherVehicleSpend,
                 emerald = emerald,
                 copper = copper,
+                cobalt = cobalt,
                 gold = gold,
                 isDark = isDark,
                 currencyFormatter = currencyFormatter,
                 preciseCurrencyFormatter = preciseCurrencyFormatter,
                 shortDateFormat = shortDateFormat,
                 onAddFuelLoad = onAddFuelLoad,
+                onAddVehicleExpense = onAddVehicleExpense,
                 onSelectFuelTransaction = onSelectFuelTransaction,
                 onSelectPaymentHistoryItem = { item ->
                     when {

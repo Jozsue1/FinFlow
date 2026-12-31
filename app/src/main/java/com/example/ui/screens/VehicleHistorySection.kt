@@ -28,9 +28,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LocalCarWash
 import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Schedule
@@ -77,7 +80,8 @@ import java.util.Locale
 
 private enum class VehicleHistoryTab {
     PAYMENTS,
-    FUEL
+    FUEL,
+    OTHER_EXPENSES
 }
 
 enum class VehiclePaymentBadgeKind {
@@ -285,16 +289,20 @@ fun buildVehiclePaymentHistory(
 fun VehicleHistoryHubCard(
     paymentHistory: List<VehiclePaymentHistoryItem>,
     fuelLoads: List<LedgerTransaction>,
+    otherVehicleExpenses: List<LedgerTransaction> = emptyList(),
     totalPaidAmount: Double,
     totalFuelAmount: Double,
+    totalOtherVehicleAmount: Double = 0.0,
     emerald: Color,
     copper: Color,
+    cobalt: Color = MaterialTheme.colorScheme.primary,
     gold: Color,
     isDark: Boolean,
     currencyFormatter: NumberFormat,
     preciseCurrencyFormatter: NumberFormat,
     shortDateFormat: SimpleDateFormat,
     onAddFuelLoad: () -> Unit,
+    onAddVehicleExpense: () -> Unit = onAddFuelLoad,
     onSelectFuelTransaction: (LedgerTransaction) -> Unit,
     onSelectPaymentHistoryItem: (VehiclePaymentHistoryItem) -> Unit
 ) {
@@ -319,6 +327,17 @@ fun VehicleHistoryHubCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val activeAccent = when (selectedTab) {
+                VehicleHistoryTab.PAYMENTS -> emerald
+                VehicleHistoryTab.FUEL -> copper
+                VehicleHistoryTab.OTHER_EXPENSES -> cobalt
+            }
+            val activeTotal = when (selectedTab) {
+                VehicleHistoryTab.PAYMENTS -> currencyFormatter.format(totalPaidAmount)
+                VehicleHistoryTab.FUEL -> currencyFormatter.format(totalFuelAmount)
+                VehicleHistoryTab.OTHER_EXPENSES -> currencyFormatter.format(totalOtherVehicleAmount)
+            }
+
             // Header + Live Total Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -331,14 +350,14 @@ fun VehicleHistoryHubCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = (if (selectedTab == VehicleHistoryTab.PAYMENTS) emerald else copper).copy(alpha = 0.14f),
+                        color = activeAccent.copy(alpha = 0.14f),
                         modifier = Modifier.size(34.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.History,
                                 contentDescription = null,
-                                tint = if (selectedTab == VehicleHistoryTab.PAYMENTS) emerald else copper,
+                                tint = activeAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -350,13 +369,6 @@ fun VehicleHistoryHubCard(
                         letterSpacing = 0.6.sp
                     )
                 }
-
-                val activeTotal = if (selectedTab == VehicleHistoryTab.PAYMENTS) {
-                    currencyFormatter.format(totalPaidAmount)
-                } else {
-                    currencyFormatter.format(totalFuelAmount)
-                }
-                val activeAccent = if (selectedTab == VehicleHistoryTab.PAYMENTS) emerald else copper
 
                 Surface(
                     shape = CircleShape,
@@ -374,7 +386,7 @@ fun VehicleHistoryHubCard(
                 }
             }
 
-            // Sleek 2-Segment Switcher (Pagos | Cargas) with 48.dp touch targets
+            // Sleek 3-Segment Switcher (Pagos | Cargas | Gastos) with 48.dp touch targets
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colorScheme.surfaceContainerLow,
@@ -385,7 +397,7 @@ fun VehicleHistoryHubCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     HistorySegmentPill(
                         label = "Pagos",
@@ -406,6 +418,16 @@ fun VehicleHistoryHubCard(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("vehicle_history_tab_fuel")
+                    )
+                    HistorySegmentPill(
+                        label = "Gastos",
+                        count = otherVehicleExpenses.size,
+                        selected = selectedTab == VehicleHistoryTab.OTHER_EXPENSES,
+                        accentColor = cobalt,
+                        onClick = { selectedTab = VehicleHistoryTab.OTHER_EXPENSES },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vehicle_history_tab_other")
                     )
                 }
             }
@@ -489,11 +511,51 @@ fun VehicleHistoryHubCard(
                             }
                         }
                     }
+                    VehicleHistoryTab.OTHER_EXPENSES -> {
+                        if (otherVehicleExpenses.isEmpty()) {
+                            CompactEmptyHistoryStrip(
+                                icon = Icons.Rounded.LocalCarWash,
+                                label = "Sin gastos de cuidado aún",
+                                accentColor = cobalt,
+                                actionLabel = "Gasto",
+                                onAction = onAddVehicleExpense
+                            )
+                        } else {
+                            val visible = otherVehicleExpenses.take(previewLimit)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colorScheme.surfaceContainerLow.copy(alpha = if (isDark) 0.55f else 0.7f),
+                                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    visible.forEachIndexed { index, tx ->
+                                        CompactVehicleOtherExpenseRow(
+                                            tx = tx,
+                                            cobalt = cobalt,
+                                            preciseCurrencyFormatter = preciseCurrencyFormatter,
+                                            shortDateFormat = shortDateFormat,
+                                            onClick = { onSelectFuelTransaction(tx) }
+                                        )
+                                        if (index < visible.lastIndex) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 12.dp),
+                                                color = colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             // Compact Footer Action ("Ver todo (N)") when there are more rows than the compact preview
-            val activeCount = if (selectedTab == VehicleHistoryTab.PAYMENTS) paymentHistory.size else fuelLoads.size
+            val activeCount = when (selectedTab) {
+                VehicleHistoryTab.PAYMENTS -> paymentHistory.size
+                VehicleHistoryTab.FUEL -> fuelLoads.size
+                VehicleHistoryTab.OTHER_EXPENSES -> otherVehicleExpenses.size
+            }
             if (activeCount > previewLimit) {
                 Surface(
                     onClick = { showFullHistorySheet = true },
@@ -513,10 +575,10 @@ fun VehicleHistoryHubCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (selectedTab == VehicleHistoryTab.PAYMENTS) {
-                                "Ver los $activeCount pagos"
-                            } else {
-                                "Ver las $activeCount cargas"
+                            text = when (selectedTab) {
+                                VehicleHistoryTab.PAYMENTS -> "Ver los $activeCount pagos"
+                                VehicleHistoryTab.FUEL -> "Ver las $activeCount cargas"
+                                VehicleHistoryTab.OTHER_EXPENSES -> "Ver los $activeCount gastos"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.ExtraBold,
@@ -559,19 +621,19 @@ fun VehicleHistoryHubCard(
                 ) {
                     Column {
                         Text(
-                            text = if (selectedTab == VehicleHistoryTab.PAYMENTS) {
-                                "Historial de Pagos"
-                            } else {
-                                "Historial de Cargas"
+                            text = when (selectedTab) {
+                                VehicleHistoryTab.PAYMENTS -> "Historial de Pagos"
+                                VehicleHistoryTab.FUEL -> "Historial de Cargas"
+                                VehicleHistoryTab.OTHER_EXPENSES -> "Gastos del Vehículo"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = if (selectedTab == VehicleHistoryTab.PAYMENTS) {
-                                "${paymentHistory.size} movimientos • ${preciseCurrencyFormatter.format(totalPaidAmount)}"
-                            } else {
-                                "${fuelLoads.size} cargas • ${preciseCurrencyFormatter.format(totalFuelAmount)}"
+                            text = when (selectedTab) {
+                                VehicleHistoryTab.PAYMENTS -> "${paymentHistory.size} movimientos • ${preciseCurrencyFormatter.format(totalPaidAmount)}"
+                                VehicleHistoryTab.FUEL -> "${fuelLoads.size} cargas • ${preciseCurrencyFormatter.format(totalFuelAmount)}"
+                                VehicleHistoryTab.OTHER_EXPENSES -> "${otherVehicleExpenses.size} gastos • ${preciseCurrencyFormatter.format(totalOtherVehicleAmount)}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFamily,
@@ -602,7 +664,7 @@ fun VehicleHistoryHubCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         HistorySegmentPill(
                             label = "Pagos",
@@ -620,6 +682,14 @@ fun VehicleHistoryHubCard(
                             onClick = { selectedTab = VehicleHistoryTab.FUEL },
                             modifier = Modifier.weight(1f)
                         )
+                        HistorySegmentPill(
+                            label = "Gastos",
+                            count = otherVehicleExpenses.size,
+                            selected = selectedTab == VehicleHistoryTab.OTHER_EXPENSES,
+                            accentColor = cobalt,
+                            onClick = { selectedTab = VehicleHistoryTab.OTHER_EXPENSES },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
 
@@ -629,43 +699,68 @@ fun VehicleHistoryHubCard(
                         .heightIn(max = 460.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    if (selectedTab == VehicleHistoryTab.PAYMENTS) {
-                        itemsIndexed(paymentHistory, key = { _, it -> it.id }) { idx, item ->
-                            CompactPaymentHistoryRow(
-                                item = item,
-                                emerald = emerald,
-                                gold = gold,
-                                primary = colorScheme.primary,
-                                preciseCurrencyFormatter = preciseCurrencyFormatter,
-                                onClick = {
-                                    showFullHistorySheet = false
-                                    onSelectPaymentHistoryItem(item)
-                                }
-                            )
-                            if (idx < paymentHistory.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                    color = colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    when (selectedTab) {
+                        VehicleHistoryTab.PAYMENTS -> {
+                            itemsIndexed(paymentHistory, key = { _, it -> it.id }) { idx, item ->
+                                CompactPaymentHistoryRow(
+                                    item = item,
+                                    emerald = emerald,
+                                    gold = gold,
+                                    primary = colorScheme.primary,
+                                    preciseCurrencyFormatter = preciseCurrencyFormatter,
+                                    onClick = {
+                                        showFullHistorySheet = false
+                                        onSelectPaymentHistoryItem(item)
+                                    }
                                 )
+                                if (idx < paymentHistory.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        color = colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    )
+                                }
                             }
                         }
-                    } else {
-                        itemsIndexed(fuelLoads, key = { _, it -> it.id }) { idx, tx ->
-                            CompactFuelHistoryRow(
-                                tx = tx,
-                                copper = copper,
-                                preciseCurrencyFormatter = preciseCurrencyFormatter,
-                                shortDateFormat = shortDateFormat,
-                                onClick = {
-                                    showFullHistorySheet = false
-                                    onSelectFuelTransaction(tx)
-                                }
-                            )
-                            if (idx < fuelLoads.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                    color = colorScheme.outlineVariant.copy(alpha = 0.35f)
+
+                        VehicleHistoryTab.FUEL -> {
+                            itemsIndexed(fuelLoads, key = { _, it -> it.id }) { idx, tx ->
+                                CompactFuelHistoryRow(
+                                    tx = tx,
+                                    copper = copper,
+                                    preciseCurrencyFormatter = preciseCurrencyFormatter,
+                                    shortDateFormat = shortDateFormat,
+                                    onClick = {
+                                        showFullHistorySheet = false
+                                        onSelectFuelTransaction(tx)
+                                    }
                                 )
+                                if (idx < fuelLoads.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        color = colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    )
+                                }
+                            }
+                        }
+
+                        VehicleHistoryTab.OTHER_EXPENSES -> {
+                            itemsIndexed(otherVehicleExpenses, key = { _, it -> it.id }) { idx, tx ->
+                                CompactVehicleOtherExpenseRow(
+                                    tx = tx,
+                                    cobalt = cobalt,
+                                    preciseCurrencyFormatter = preciseCurrencyFormatter,
+                                    shortDateFormat = shortDateFormat,
+                                    onClick = {
+                                        showFullHistorySheet = false
+                                        onSelectFuelTransaction(tx)
+                                    }
+                                )
+                                if (idx < otherVehicleExpenses.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        color = colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -696,17 +791,19 @@ private fun HistorySegmentPill(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                color = if (selected) colorScheme.onSurface else colorScheme.onSurfaceVariant
+                color = if (selected) colorScheme.onSurface else colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Surface(
                 shape = CircleShape,
                 color = if (selected) accentColor.copy(alpha = 0.16f) else colorScheme.outlineVariant.copy(alpha = 0.32f)
@@ -718,7 +815,7 @@ private fun HistorySegmentPill(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 10.sp,
                     color = if (selected) accentColor else colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                 )
             }
         }
@@ -901,6 +998,111 @@ private fun CompactFuelHistoryRow(
             fontFamily = JetBrainsMonoFamily,
             fontWeight = FontWeight.ExtraBold,
             color = copper
+        )
+    }
+}
+
+@Composable
+private fun CompactVehicleOtherExpenseRow(
+    tx: LedgerTransaction,
+    cobalt: Color,
+    preciseCurrencyFormatter: NumberFormat,
+    shortDateFormat: SimpleDateFormat,
+    onClick: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val title = tx.reason.ifBlank { tx.productName.ifBlank { tx.category.ifBlank { "Vehículo" } } }
+    val normalized = remember(tx.reason, tx.productName, tx.details) {
+        "${tx.reason} ${tx.productName} ${tx.details}".lowercase(Locale.ROOT)
+    }
+    val rowIcon = when {
+        normalized.contains("lavad") ||
+            normalized.contains("encerad") ||
+            normalized.contains("pulid") ||
+            normalized.contains("aspirad") ||
+            normalized.contains("car wash") ||
+            normalized.contains("carwash") ||
+            normalized.contains("estetica") ||
+            normalized.contains("estética") -> Icons.Rounded.LocalCarWash
+        normalized.contains("taller") ||
+            normalized.contains("mecan") ||
+            normalized.contains("mecán") ||
+            normalized.contains("aceite") ||
+            normalized.contains("afinac") ||
+            normalized.contains("freno") ||
+            normalized.contains("llanta") ||
+            normalized.contains("servic") ||
+            normalized.contains("mantenim") ||
+            normalized.contains("bater") ||
+            normalized.contains("balata") ||
+            normalized.contains("refacc") ||
+            normalized.contains("verific") -> Icons.Rounded.Build
+        else -> Icons.Rounded.DirectionsCar
+    }
+    val subtitle = buildString {
+        append(shortDateFormat.format(Date(tx.dateMillis)))
+        if (tx.category.isNotBlank()) {
+            append(" • ")
+            append(tx.category)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .testTag("vehicle_other_expense_item_${tx.id}"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(cobalt.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = rowIcon,
+                    contentDescription = null,
+                    tint = cobalt,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Text(
+            text = preciseCurrencyFormatter.format(tx.amount),
+            style = MaterialTheme.typography.labelLarge,
+            fontFamily = JetBrainsMonoFamily,
+            fontWeight = FontWeight.ExtraBold,
+            color = cobalt
         )
     }
 }
