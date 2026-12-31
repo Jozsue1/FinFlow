@@ -885,19 +885,19 @@ internal fun WalletFolderSlotBadgeButton(
     val isDark = isDarkThemeActive
     val hasSlot = folderSlot.isNotBlank()
     val containerColor = if (hasSlot) {
-        if (isDark) Color(0xFF312E81).copy(alpha = 0.8f) else Color(0xFFEEF2FF)
+        if (isDark) Color(0xFF4F46E5) else Color(0xFF4338CA)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        if (isDark) Color(0xFF312E81).copy(alpha = 0.42f) else Color(0xFFEEF2FF)
     }
     val contentColor = if (hasSlot) {
-        if (isDark) Color(0xFFC7D2FE) else Color(0xFF4338CA)
+        Color.White
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        if (isDark) Color(0xFFC7D2FE) else Color(0xFF4338CA)
     }
     val borderColor = if (hasSlot) {
-        if (isDark) Color(0xFF6366F1).copy(alpha = 0.6f) else Color(0xFFA5B4FC)
+        if (isDark) Color(0xFF818CF8) else Color(0xFF3730A3)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        if (isDark) Color(0xFF6366F1).copy(alpha = 0.7f) else Color(0xFFA5B4FC)
     }
 
     Box(
@@ -918,10 +918,11 @@ internal fun WalletFolderSlotBadgeButton(
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = containerColor,
-            border = BorderStroke(1.dp, borderColor)
+            border = BorderStroke(if (hasSlot) 1.5.dp else 1.dp, borderColor),
+            shadowElevation = if (hasSlot) 3.dp else 0.dp
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
@@ -929,15 +930,17 @@ internal fun WalletFolderSlotBadgeButton(
                     imageVector = if (hasSlot) Icons.Default.Folder else Icons.Default.FolderOpen,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (hasSlot) folderSlot else "+ Hoja",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = if (hasSlot) "Hoja $folderSlot" else "+ Hoja",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (hasSlot) 13.sp else 12.sp
+                    ),
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = if (hasSlot) JetBrainsMonoFamily else MaterialTheme.typography.labelMedium.fontFamily,
                     color = contentColor,
-                    letterSpacing = if (hasSlot) 0.5.sp else 0.sp
+                    letterSpacing = if (hasSlot) 0.6.sp else 0.sp
                 )
             }
         }
@@ -1355,9 +1358,9 @@ internal fun CompactContributionFolderPill(
 ) {
     if (folderInfo.folderSlot.isBlank()) return
     val isDark = isDarkThemeActive
-    val bgColor = if (isDark) Color(0xFF312E81).copy(alpha = 0.72f) else Color(0xFFEEF2FF)
-    val fgColor = if (isDark) Color(0xFFC7D2FE) else Color(0xFF4338CA)
-    val borderColor = if (isDark) Color(0xFF6366F1).copy(alpha = 0.55f) else Color(0xFFA5B4FC)
+    val bgColor = if (isDark) Color(0xFF4F46E5) else Color(0xFF4338CA)
+    val fgColor = Color.White
+    val borderColor = if (isDark) Color(0xFF818CF8) else Color(0xFF3730A3)
 
     val labelText = if (folderInfo.groupLabel != null) {
         "Hoja ${folderInfo.folderSlot} • ${folderInfo.groupLabel}"
@@ -1367,12 +1370,13 @@ internal fun CompactContributionFolderPill(
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         color = bgColor,
-        border = BorderStroke(1.dp, borderColor)
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 2.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1380,7 +1384,7 @@ internal fun CompactContributionFolderPill(
                 imageVector = Icons.Default.Folder,
                 contentDescription = "Guardar en $labelText",
                 tint = fgColor,
-                modifier = Modifier.size(12.dp)
+                modifier = Modifier.size(13.dp)
             )
             Text(
                 text = labelText,
