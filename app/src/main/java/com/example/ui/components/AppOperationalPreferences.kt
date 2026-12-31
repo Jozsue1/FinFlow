@@ -117,20 +117,33 @@ data class StopwatchAppearanceConfig(
     val isBold: Boolean = true,
     val backgroundAlpha: Float = 0.95f,
     val showFireEffect: Boolean = true,
-    val showBorder: Boolean = true
+    val showBorder: Boolean = true,
+    val alwaysShowTopBarIcon: Boolean = false
 ) {
     val scaleFactor: Float
         get() = scalePercent.coerceIn(80, 135) / 100f
+
+    fun shouldShowTopBarIcon(hourOfDay: Int, isTimerActive: Boolean): Boolean {
+        return alwaysShowTopBarIcon || isTimerActive || isWithinScheduledTopBarHours(hourOfDay)
+    }
 
     fun encode(): String {
         val alphaPct = (backgroundAlpha.coerceIn(0.55f, 1.0f) * 100).toInt()
         val boldBit = if (isBold) "1" else "0"
         val fireBit = if (showFireEffect) "1" else "0"
         val borderBit = if (showBorder) "1" else "0"
-        return "${scalePercent.coerceIn(80, 135)};${fontOption.id};${colorPreset.id};$boldBit;$alphaPct;$fireBit;$borderBit"
+        val alwaysShowBit = if (alwaysShowTopBarIcon) "1" else "0"
+        return "${scalePercent.coerceIn(80, 135)};${fontOption.id};${colorPreset.id};$boldBit;$alphaPct;$fireBit;$borderBit;$alwaysShowBit"
     }
 
     companion object {
+        const val SCHEDULED_START_HOUR = 5
+        const val SCHEDULED_END_HOUR_EXCLUSIVE = 13
+
+        fun isWithinScheduledTopBarHours(hourOfDay: Int): Boolean {
+            return hourOfDay in SCHEDULED_START_HOUR until SCHEDULED_END_HOUR_EXCLUSIVE
+        }
+
         fun decode(raw: String?): StopwatchAppearanceConfig {
             if (raw.isNullOrBlank()) return StopwatchAppearanceConfig()
             val parts = raw.split(";")
@@ -142,7 +155,8 @@ data class StopwatchAppearanceConfig(
                 isBold = parts.getOrNull(3) != "0",
                 backgroundAlpha = (parts.getOrNull(4)?.toIntOrNull()?.coerceIn(55, 100) ?: 95) / 100f,
                 showFireEffect = parts.getOrNull(5) != "0",
-                showBorder = parts.getOrNull(6) != "0"
+                showBorder = parts.getOrNull(6) != "0",
+                alwaysShowTopBarIcon = parts.getOrNull(7) == "1"
             )
         }
     }

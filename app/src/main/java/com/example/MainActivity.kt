@@ -1221,8 +1221,19 @@ fun AuthenticatedLedgerShell(
     val loadingReceiptPlanIds by viewModel.loadingReceiptPlanIds.collectAsStateWithLifecycle()
     val receiptErrorByPlanId by viewModel.receiptErrorByPlanId.collectAsStateWithLifecycle()
     val showTrafficLightChart by PaymentPlanPreferences.showTrafficLightChartFlow.collectAsStateWithLifecycle()
+    val stopwatchConfig by AppOperationalPreferences.stopwatchConfigFlow.collectAsStateWithLifecycle()
+    var currentHourOfDay by remember {
+        mutableStateOf(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
+    }
     LaunchedEffect(context) {
         PaymentPlanPreferences.ensureLoaded(context)
+        AppOperationalPreferences.ensureLoaded(context)
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentHourOfDay = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            kotlinx.coroutines.delay(30_000L)
+        }
     }
 
     var pendingPaidPlanForReceipt by remember { mutableStateOf<PaymentPlanUiModel?>(null) }
@@ -1770,32 +1781,38 @@ fun AuthenticatedLedgerShell(
                         }
 
                         val isTopBarTimerActive = ProductionFireTimerManager.isTimerActive
-                        IconButton(
-                            onClick = { ProductionFireTimerManager.openSelectorModal() },
-                            modifier = Modifier.testTag("top_bar_stopwatch_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isTopBarTimerActive) {
-                                        Icons.Default.LocalFireDepartment
-                                    } else {
-                                        Icons.Default.Timer
-                                    },
-                                    contentDescription = "Abrir cronómetro",
-                                    tint = if (isTopBarTimerActive) {
-                                        Color(0xFFEA580C)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
-                                if (isTopBarTimerActive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFEA580C))
+                        val showTopBarStopwatchIcon = stopwatchConfig.shouldShowTopBarIcon(
+                            hourOfDay = currentHourOfDay,
+                            isTimerActive = isTopBarTimerActive
+                        )
+                        if (showTopBarStopwatchIcon) {
+                            IconButton(
+                                onClick = { ProductionFireTimerManager.openSelectorModal() },
+                                modifier = Modifier.testTag("top_bar_stopwatch_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isTopBarTimerActive) {
+                                            Icons.Default.LocalFireDepartment
+                                        } else {
+                                            Icons.Default.Timer
+                                        },
+                                        contentDescription = "Abrir cronómetro",
+                                        tint = if (isTopBarTimerActive) {
+                                            Color(0xFFEA580C)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
                                     )
+                                    if (isTopBarTimerActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFEA580C))
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1867,15 +1884,6 @@ fun AuthenticatedLedgerShell(
                                     MaterialTheme.colorScheme.onSurface
                                 },
                                 modifier = Modifier.rotate(gearRotationDegrees)
-                            )
-                        }
-                        IconButton(
-                            onClick = { showSignOutConfirmDialog = true },
-                            modifier = Modifier.testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                                contentDescription = stringResource(id = R.string.sign_out)
                             )
                         }
                     }
@@ -2840,6 +2848,7 @@ fun AuthenticatedLedgerShell(
                                         currentTab = LedgerTab.ASSISTANT
                                     },
                                     onLockAppNow = onLockBiometricSession,
+                                    onRequestSignOut = { showSignOutConfirmDialog = true },
                                     onReminderSettingsChanged = {
                                         scope.launch {
                                             PaymentPlanReminderManager.syncAllActivePlanReminders(
