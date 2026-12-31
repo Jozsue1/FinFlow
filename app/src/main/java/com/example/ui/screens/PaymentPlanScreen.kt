@@ -228,6 +228,7 @@ import com.example.ui.viewmodel.FinancialAccountUiModel
 import com.example.ui.viewmodel.LedgerDashboardData
 import com.example.ui.viewmodel.LedgerViewModel
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
+import com.example.ui.viewmodel.ReadyPlanForLoanUiModel
 import com.example.ui.viewmodel.PaymentPlanUiModel
 import com.example.ui.viewmodel.PaymentPlanWeekGroup
 import java.text.SimpleDateFormat
@@ -425,6 +426,10 @@ fun PaymentPlanScreen(
 
     val showTrafficLightChart by PaymentPlanPreferences.showTrafficLightChartFlow.collectAsStateWithLifecycle()
     val dailyReserveScope by PaymentPlanPreferences.dailyReserveScopeFlow.collectAsStateWithLifecycle()
+    val customReadyGroups by ReadyAccountGroupStore.observeCustomGroups(context).collectAsStateWithLifecycle()
+    val allKnownPlansForFolders = remember(data.paymentPlans, data.completedPaymentPlans) {
+        data.paymentPlans + data.completedPaymentPlans
+    }
     LaunchedEffect(context) {
         PaymentPlanPreferences.ensureLoaded(context)
     }
@@ -905,6 +910,17 @@ fun PaymentPlanScreen(
             }
             .filter { it.second > 0.009 }
     }
+    val multiSelectFolderDestinations = remember(
+        selectedPlansWithAmounts,
+        allKnownPlansForFolders,
+        customReadyGroups
+    ) {
+        buildMultiSelectFolderDestinations(
+            selectedPlansWithAmounts = selectedPlansWithAmounts,
+            allPlans = allKnownPlansForFolders,
+            customGroupLabels = customReadyGroups
+        )
+    }
 
     val activePlanDueDateKeys = remember(data.paymentPlans) {
         data.paymentPlans
@@ -1284,6 +1300,13 @@ fun PaymentPlanScreen(
                                 onQuickApply = { onQuickApplySuggestedContribution(planUi) },
                                 onDeliverEnCajaPayments = { onDeliverEnCajaPayments(planUi) },
                                 onMarkAsPaid = { onMarkPlanAsPaid(planUi) },
+                                resolvedFolderInfo = remember(planUi.plan, allKnownPlansForFolders, customReadyGroups) {
+                                    resolveEffectiveContributionFolder(
+                                        plan = planUi.plan,
+                                        allPlans = allKnownPlansForFolders,
+                                        customGroupLabels = customReadyGroups
+                                    )
+                                },
                                 showTrafficLightChart = showTrafficLightChart,
                                 modifier = Modifier.animateItem(
                                     placementSpec = spring(
@@ -1350,6 +1373,13 @@ fun PaymentPlanScreen(
                             onQuickApply = { onQuickApplySuggestedContribution(planUi) },
                             onDeliverEnCajaPayments = { onDeliverEnCajaPayments(planUi) },
                             onMarkAsPaid = { onMarkPlanAsPaid(planUi) },
+                            resolvedFolderInfo = remember(planUi.plan, allKnownPlansForFolders, customReadyGroups) {
+                                resolveEffectiveContributionFolder(
+                                    plan = planUi.plan,
+                                    allPlans = allKnownPlansForFolders,
+                                    customGroupLabels = customReadyGroups
+                                )
+                            },
                             showTrafficLightChart = showTrafficLightChart,
                             modifier = Modifier.animateItem(
                                 placementSpec = spring(
@@ -1687,6 +1717,13 @@ fun PaymentPlanScreen(
                                                 onQuickApply = { onQuickApplySuggestedContribution(planUi) },
                                                 onDeliverEnCajaPayments = { onDeliverEnCajaPayments(planUi) },
                                                 onMarkAsPaid = { onMarkPlanAsPaid(planUi) },
+                                                resolvedFolderInfo = remember(planUi.plan, allKnownPlansForFolders, customReadyGroups) {
+                                                    resolveEffectiveContributionFolder(
+                                                        plan = planUi.plan,
+                                                        allPlans = allKnownPlansForFolders,
+                                                        customGroupLabels = customReadyGroups
+                                                    )
+                                                },
                                                 showTrafficLightChart = showTrafficLightChart,
                                                 modifier = Modifier
                                                     .padding(start = 18.dp)
@@ -1942,6 +1979,7 @@ fun PaymentPlanScreen(
                 suggestedDailySum = suggestedOptionTotalSum,
                 fullAccountTotalSum = fullAccountOptionTotalSum,
                 sumFullRemainingMode = isAllFullSelected,
+                folderDestinations = multiSelectFolderDestinations,
                 onSelectMode = { useFullAccountTotal ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     sumFullRemainingMode = useFullAccountTotal
@@ -1975,6 +2013,7 @@ private fun MultiSelectContributionFloatingBar(
     suggestedDailySum: Double,
     fullAccountTotalSum: Double,
     sumFullRemainingMode: Boolean,
+    folderDestinations: List<ContributionFolderDestination> = emptyList(),
     onSelectMode: (Boolean) -> Unit,
     onClearSelection: () -> Unit,
     onApplyAll: () -> Unit,
@@ -2144,6 +2183,12 @@ private fun MultiSelectContributionFloatingBar(
                         }
                     }
                 }
+            }
+
+            if (folderDestinations.isNotEmpty()) {
+                MultiSelectFolderDestinationsStrip(
+                    destinations = folderDestinations
+                )
             }
 
             Row(
@@ -2880,6 +2925,7 @@ fun PaymentPlanAccountCard(
     isFullAccountOptionSelected: Boolean = false,
     onSelectContributionOption: (useFullAccountTotal: Boolean) -> Unit = {},
     onLongClick: (() -> Unit)? = null,
+    resolvedFolderInfo: ResolvedContributionFolderInfo? = null,
     showTrafficLightChart: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -3154,6 +3200,13 @@ fun PaymentPlanAccountCard(
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (resolvedFolderInfo != null && resolvedFolderInfo.folderSlot.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            CompactContributionFolderPill(
+                                folderInfo = resolvedFolderInfo,
+                                modifier = Modifier.testTag("plan_card_folder_pill_${plan.id}")
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Row(
@@ -3563,12 +3616,19 @@ fun PaymentPlanAccountCard(
                     )
                 }
 
-                if (planUi.enCajaAmount > 0.009 || planUi.pagadoAmount > 0.009) {
+                val hasAssignedFolderPill = resolvedFolderInfo != null && resolvedFolderInfo.folderSlot.isNotBlank()
+                if (planUi.enCajaAmount > 0.009 || planUi.pagadoAmount > 0.009 || hasAssignedFolderPill) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (hasAssignedFolderPill && resolvedFolderInfo != null) {
+                            CompactContributionFolderPill(
+                                folderInfo = resolvedFolderInfo,
+                                modifier = Modifier.testTag("plan_card_folder_pill_${plan.id}")
+                            )
+                        }
                         if (planUi.enCajaAmount > 0.009) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
@@ -3646,6 +3706,7 @@ fun PaymentPlanAccountCard(
                     exit = scaleOut(targetScale = 0.8f, animationSpec = tween(200)) + fadeOut(animationSpec = tween(200))
                 ) {
                     CardContributionCheckAnimationBanner(
+                        folderSlot = resolvedFolderInfo?.folderSlot.orEmpty(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("card_contribution_check_anim_${plan.id}")
@@ -3902,6 +3963,7 @@ private fun AnimatedTodayContributedBadge(
 
 @Composable
 private fun CardContributionCheckAnimationBanner(
+    folderSlot: String = "",
     modifier: Modifier = Modifier
 ) {
     var appeared by remember { mutableStateOf(false) }
@@ -3946,7 +4008,11 @@ private fun CardContributionCheckAnimationBanner(
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "¡Abono registrado!",
+                text = if (folderSlot.isNotBlank()) {
+                    "¡Abono registrado! • Guardar en hoja $folderSlot"
+                } else {
+                    "¡Abono registrado!"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.ExtraBold,
                 color = TrafficGreen
@@ -4428,6 +4494,9 @@ fun PaymentPlanDetailScreen(
         preferredPlanId: String,
         logAsExpense: Boolean
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    readyPlansForFolderPicker: List<ReadyPlanForLoanUiModel> = emptyList(),
+    onUpdatePlanWalletFolderSlot: (planUi: PaymentPlanUiModel, folderSlot: String) -> Unit = { _, _ -> },
+    onUpdatePlansWalletFolderSlot: (plans: List<PaymentPlanUiModel>, folderSlot: String, groupLabel: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var showGlobalRecurringPlanView by rememberSaveable(planUi.plan.id) { mutableStateOf(false) }
@@ -4454,6 +4523,65 @@ fun PaymentPlanDetailScreen(
     KeyboardDismissOnBackHandler()
 
     val plan = planUi.plan
+    val detailContext = LocalContext.current
+    val customReadyGroups by ReadyAccountGroupStore.observeCustomGroups(detailContext).collectAsStateWithLifecycle()
+    val resolvedFolderInfo = remember(plan, allPlans, customReadyGroups) {
+        resolveEffectiveContributionFolder(
+            plan = plan,
+            allPlans = allPlans,
+            customGroupLabels = customReadyGroups
+        )
+    }
+    var showContributionFolderPicker by rememberSaveable(planUi.plan.id) { mutableStateOf(false) }
+
+    if (showContributionFolderPicker) {
+        val targetGroupLabel = resolvedFolderInfo.groupLabel
+        val targetGroupPlans = remember(planUi, allPlans, targetGroupLabel, customReadyGroups) {
+            if (targetGroupLabel == null) {
+                listOf(planUi)
+            } else {
+                val source = if (allPlans.any { it.plan.id == plan.id }) allPlans else (allPlans + planUi)
+                source.filter { candidate ->
+                    !candidate.isMarkedAsPaid &&
+                        candidate.plan.status != PaymentPlanStatus.PAID.name &&
+                        PaymentPlan.resolveReadyAccountGroupLabel(
+                            name = candidate.plan.name,
+                            displayLabel = candidate.plan.displayLabel,
+                            customGroupLabels = customReadyGroups
+                        ).equals(targetGroupLabel, ignoreCase = true)
+                }.ifEmpty { listOf(planUi) }
+            }
+        }
+        val pickerTarget = FolderSlotPickerTarget.ContributionPlanTarget(
+            title = if (targetGroupLabel != null) {
+                "$targetGroupLabel (${targetGroupPlans.size} ${if (targetGroupPlans.size == 1) "cuenta" else "cuentas"})"
+            } else {
+                plan.displayLabel.ifBlank { plan.name }.replace(" & [", " [")
+            },
+            availableAmount = if (targetGroupLabel != null) {
+                targetGroupPlans.sumOf { it.enCajaAmount.takeIf { amt -> amt > 0.009 } ?: it.plan.totalAmount }
+            } else {
+                planUi.enCajaAmount.takeIf { it > 0.009 } ?: plan.totalAmount
+            },
+            currentSlot = resolvedFolderInfo.folderSlot,
+            excludedPlanIds = targetGroupPlans.map { it.plan.id }.toSet()
+        )
+        WalletFolderSlotPickerDialog(
+            target = pickerTarget,
+            allReadyPlans = readyPlansForFolderPicker,
+            customGroupLabels = customReadyGroups,
+            onSelectSlot = { selectedSlot ->
+                if (targetGroupLabel != null) {
+                    onUpdatePlansWalletFolderSlot(targetGroupPlans, selectedSlot, targetGroupLabel)
+                } else {
+                    onUpdatePlanWalletFolderSlot(planUi, selectedSlot)
+                }
+                showContributionFolderPicker = false
+            },
+            onDismiss = { showContributionFolderPicker = false }
+        )
+    }
+
     val basePlanName = remember(plan.name, plan.displayLabel) {
         extractRecurringBasePlanName(plan)
     }
@@ -5741,6 +5869,11 @@ fun PaymentPlanDetailScreen(
                                         selectedAccountId = selectedAccount.id,
                                         onSelectAccount = { acc -> selectedAccountId = acc.id }
                                     )
+                                    SingleContributionFolderGuideBanner(
+                                        folderInfo = resolvedFolderInfo,
+                                        isEnCajaStatus = selectedContributionStatus == ContributionStatus.EN_CAJA,
+                                        onAssignOrChangeFolder = { showContributionFolderPicker = true }
+                                    )
                                     val statusActionSuffix = if (selectedContributionStatus == ContributionStatus.EN_CAJA) {
                                         "En caja • ${selectedAccount.name}"
                                     } else {
@@ -5893,6 +6026,12 @@ fun PaymentPlanDetailScreen(
                                         availableAccounts = effectiveAccountOptions,
                                         selectedAccountId = selectedAccount.id,
                                         onSelectAccount = { acc -> selectedAccountId = acc.id }
+                                    )
+
+                                    SingleContributionFolderGuideBanner(
+                                        folderInfo = resolvedFolderInfo,
+                                        isEnCajaStatus = selectedContributionStatus == ContributionStatus.EN_CAJA,
+                                        onAssignOrChangeFolder = { showContributionFolderPicker = true }
                                     )
 
                                     val parsedCustomAmount = customAmountText.toDoubleOrNull() ?: 0.0
@@ -8452,6 +8591,7 @@ private fun EditContributionDialog(
 @Composable
 fun CreatePaymentPlanSheet(
     nonWorkingDateKeys: Set<String> = emptySet(),
+    existingPlans: List<PaymentPlan> = emptyList(),
     onDismiss: () -> Unit,
     onCreatePlan: (
         name: String,
@@ -8466,6 +8606,11 @@ fun CreatePaymentPlanSheet(
         flexibleWeekStartDayOfWeek: Int?
     ) -> Unit
 ) {
+    val context = LocalContext.current
+    val customReadyGroups by remember(context) {
+        ReadyAccountGroupStore.observeCustomGroups(context)
+    }.collectAsStateWithLifecycle()
+
     val defaultStartMillis = remember { System.currentTimeMillis() }
     val defaultDueMillis = remember {
         Calendar.getInstance().apply {
@@ -8494,6 +8639,15 @@ fun CreatePaymentPlanSheet(
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showDueDatePicker by remember { mutableStateOf(false) }
     var frequencyDropdownExpanded by remember { mutableStateOf(false) }
+    var pendingGroupMatchPrompt by remember { mutableStateOf<PaymentPlan.ExistingMotivoMatch?>(null) }
+
+    val existingAutoGroupLabel = remember(planName, customReadyGroups) {
+        PaymentPlan.resolveReadyAccountGroupLabel(
+            name = planName,
+            displayLabel = planName,
+            customGroupLabels = customReadyGroups
+        )
+    }
 
     if (showStartDatePicker) {
         val pickerState = rememberDatePickerState(
@@ -8745,6 +8899,24 @@ fun CreatePaymentPlanSheet(
                             .fillMaxWidth()
                             .testTag("plan_name_input")
                     )
+
+                    existingAutoGroupLabel?.let { autoGroup ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_plan_auto_group_hint"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                        ) {
+                            Text(
+                                text = "Se agrupará automáticamente en la tarjeta de \"$autoGroup\" dentro de Cuentas Listas.",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
 
                     if (!isFlexibleMinimumMode) {
                         // 2. Start Date & Payment Date (tappable anywhere on each card)
@@ -9196,34 +9368,133 @@ fun CreatePaymentPlanSheet(
                             dueDateMillis >= PaymentPlan.startOfDayMillis(startDateMillis)
                     }
 
+                    val dispatchPlanCreation = {
+                        val effectiveDue = if (isFlexibleMinimumMode) {
+                            Calendar.getInstance().apply {
+                                timeInMillis = startDateMillis
+                                add(Calendar.YEAR, 2)
+                            }.timeInMillis
+                        } else {
+                            dueDateMillis
+                        }
+                        onCreatePlan(
+                            planName.trim(),
+                            startDateMillis,
+                            effectiveDue,
+                            if (isFlexibleMinimumMode) false else isRecurring,
+                            if (!isFlexibleMinimumMode && isRecurring) selectedFrequency else PaymentPlanFrequency.NONE,
+                            effectiveInstallments,
+                            parsedAmount,
+                            if (isFlexibleMinimumMode) parsedMinContribution else 0.0,
+                            if (isFlexibleMinimumMode) selectedFlexibleFrequency else FlexiblePaymentFrequency.NONE,
+                            if (isFlexibleMinimumMode && selectedFlexibleFrequency == FlexiblePaymentFrequency.WEEKLY) {
+                                selectedFlexibleWeekStartDay
+                            } else {
+                                null
+                            }
+                        )
+                        onDismiss()
+                    }
+
+                    pendingGroupMatchPrompt?.let { match ->
+                        SafeFormAlertDialog(
+                            onDismissRequest = { pendingGroupMatchPrompt = null },
+                            title = {
+                                Text(
+                                    text = "¿Agrupar en Cuentas Listas?",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = "Este plan coincide con cuentas que ya tienes registradas:",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            match.matchedPlanBaseNames.take(3).forEach { existingTitle ->
+                                                Text(
+                                                    text = "• $existingTitle",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (match.matchedPlanBaseNames.size > 3) {
+                                                Text(
+                                                    text = "... y ${match.matchedPlanBaseNames.size - 3} más",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "¿Quieres agrupar \"${planName.trim()}\" junto con ellas en una sola tarjeta de \"${match.suggestedGroupName}\" en la vista de Cuentas Listas?",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        ReadyAccountGroupStore.addCustomGroup(context, match.suggestedGroupName)
+                                        pendingGroupMatchPrompt = null
+                                        dispatchPlanCreation()
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("confirm_group_new_plan_btn")
+                                ) {
+                                    Text(
+                                        text = "Sí, agrupar",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                OutlinedButton(
+                                    onClick = {
+                                        pendingGroupMatchPrompt = null
+                                        dispatchPlanCreation()
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("skip_group_new_plan_btn")
+                                ) {
+                                    Text(
+                                        text = "No, dejar separada",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        )
+                    }
+
                     Button(
                         onClick = {
                             if (canCreate) {
-                                val effectiveDue = if (isFlexibleMinimumMode) {
-                                    Calendar.getInstance().apply {
-                                        timeInMillis = startDateMillis
-                                        add(Calendar.YEAR, 2)
-                                    }.timeInMillis
-                                } else {
-                                    dueDateMillis
-                                }
-                                onCreatePlan(
-                                    planName.trim(),
-                                    startDateMillis,
-                                    effectiveDue,
-                                    if (isFlexibleMinimumMode) false else isRecurring,
-                                    if (!isFlexibleMinimumMode && isRecurring) selectedFrequency else PaymentPlanFrequency.NONE,
-                                    effectiveInstallments,
-                                    parsedAmount,
-                                    if (isFlexibleMinimumMode) parsedMinContribution else 0.0,
-                                    if (isFlexibleMinimumMode) selectedFlexibleFrequency else FlexiblePaymentFrequency.NONE,
-                                    if (isFlexibleMinimumMode && selectedFlexibleFrequency == FlexiblePaymentFrequency.WEEKLY) {
-                                        selectedFlexibleWeekStartDay
-                                    } else {
-                                        null
-                                    }
+                                val match = PaymentPlan.findMatchingExistingMotivo(
+                                    newPlanName = planName.trim(),
+                                    existingPlans = existingPlans,
+                                    customGroupLabels = customReadyGroups
                                 )
-                                onDismiss()
+                                if (match != null) {
+                                    pendingGroupMatchPrompt = match
+                                } else {
+                                    dispatchPlanCreation()
+                                }
                             }
                         },
                         enabled = canCreate,

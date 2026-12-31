@@ -5170,7 +5170,8 @@ class LedgerViewModel(
 
     fun updatePaymentPlansWalletFolderSlot(
         plans: List<PaymentPlanUiModel>,
-        folderSlot: String
+        folderSlot: String,
+        groupLabel: String = "Grupo"
     ) {
         val validPlans = plans.map { it.plan }.filter { it.id.isNotBlank() }.distinctBy { it.id }
         if (validPlans.isEmpty()) return
@@ -5181,11 +5182,12 @@ class LedgerViewModel(
         _optimisticallyUpsertedPlans.update { it + updatedMap }
         refreshDashboardStateImmediate()
 
+        val displayGroup = groupLabel.trim().ifBlank { "Grupo" }
         postBanner(
             if (normalizedSlot.isNotEmpty()) {
-                "Etiqueta $normalizedSlot asignada a Vales (${validPlans.size})"
+                "Etiqueta $normalizedSlot asignada a $displayGroup (${validPlans.size})"
             } else {
-                "Etiqueta de carpeta quitada de Vales (${validPlans.size})"
+                "Etiqueta de carpeta quitada de $displayGroup (${validPlans.size})"
             }
         )
 
@@ -6510,13 +6512,15 @@ class LedgerViewModel(
         val addedContribsSum = employeeLiqContribsSum + (settlementContrib?.amount ?: 0.0)
         val effectivePaid = maxOf(survivingExistingSum + addedContribsSum, planUi.plan.totalAmount)
 
+        val releasedFolderSlot = planUi.plan.normalizedWalletFolderSlot
         val paidPlan = planUi.plan.copy(
             paidAmount = effectivePaid,
             status = PaymentPlanStatus.PAID.name,
             paidFromAccountId = paidFromAccountId,
             paidFromAccountName = paidFromAccountName,
             paidAtMillis = settledDueMillis,
-            hasReceipt = effectiveHasReceipt
+            hasReceipt = effectiveHasReceipt,
+            walletFolderSlot = ""
         )
 
         val optimisticContribsMap = buildMap<String, PaymentContribution> {
@@ -6569,6 +6573,11 @@ class LedgerViewModel(
             refreshDashboardStateImmediate()
         }
 
+        val releasedSlotSuffix = if (releasedFolderSlot.isNotEmpty()) {
+            " • Hoja $releasedFolderSlot liberada"
+        } else {
+            ""
+        }
         val bannerMessage = when {
             employeePayrollSettlements.isNotEmpty() -> {
                 val summaryNames = employeePayrollSettlements.take(3).joinToString(", ") { s ->
@@ -6576,10 +6585,10 @@ class LedgerViewModel(
                 }
                 val extraCount = employeePayrollSettlements.size - 3
                 val suffix = if (extraCount > 0) " y $extraCount más" else ""
-                "¡Nómina liquidada! Pagos registrados: $summaryNames$suffix"
+                "¡Nómina liquidada! Pagos registrados: $summaryNames$suffix$releasedSlotSuffix"
             }
-            hasNewReceipt -> "¡'${planUi.plan.displayLabel}' pagado con comprobante!"
-            else -> "¡'${planUi.plan.displayLabel}' liquidado y movido a Pagos Completados!"
+            hasNewReceipt -> "¡'${planUi.plan.displayLabel}' pagado con comprobante!$releasedSlotSuffix"
+            else -> "¡'${planUi.plan.displayLabel}' liquidado y movido a Pagos Completados!$releasedSlotSuffix"
         }
         postBanner(bannerMessage)
 

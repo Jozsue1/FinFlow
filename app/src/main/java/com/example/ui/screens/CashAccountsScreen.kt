@@ -76,6 +76,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -161,8 +162,9 @@ fun CashAccountsScreen(
     ) -> Unit = { _, _ -> },
     onUpdatePlansWalletFolderSlot: (
         plans: List<PaymentPlanUiModel>,
-        folderSlot: String
-    ) -> Unit = { plans, slot ->
+        folderSlot: String,
+        groupLabel: String
+    ) -> Unit = { plans, slot, _ ->
         plans.forEach { onUpdatePlanWalletFolderSlot(it, slot) }
     },
     modifier: Modifier = Modifier
@@ -170,6 +172,9 @@ fun CashAccountsScreen(
     val context = LocalContext.current
     val summary = data.cashAccountsSummary
     val accounts = summary.accounts
+    val customReadyGroups by remember(context) {
+        ReadyAccountGroupStore.observeCustomGroups(context)
+    }.collectAsStateWithLifecycle()
 
     var selectedAccountIdForDetail by rememberSaveable { mutableStateOf<String?>(null) }
     var showAddAccountDialog by rememberSaveable { mutableStateOf(false) }
@@ -189,8 +194,11 @@ fun CashAccountsScreen(
         mutableStateOf(CashCountChecklistStore.loadCheckedPlanIds(context))
     }
 
-    val orderedReadyEntries = remember(summary.readyPlansForLoan) {
-        buildOrderedReadyAccountEntries(summary.readyPlansForLoan)
+    val orderedReadyEntries = remember(summary.readyPlansForLoan, customReadyGroups) {
+        buildOrderedReadyAccountEntries(
+            readyPlans = summary.readyPlansForLoan,
+            customGroupLabels = customReadyGroups
+        )
     }
 
     val activeReadyPlanIds = remember(summary.readyPlansForLoan) {
@@ -218,17 +226,20 @@ fun CashAccountsScreen(
         WalletFolderSlotPickerDialog(
             target = target,
             allReadyPlans = summary.readyPlansForLoan,
+            customGroupLabels = customReadyGroups,
             onSelectSlot = { slot ->
                 when (target) {
                     is FolderSlotPickerTarget.SinglePlan -> {
                         onUpdatePlanWalletFolderSlot(target.item.planUi, slot)
                     }
-                    is FolderSlotPickerTarget.GroupedVales -> {
+                    is FolderSlotPickerTarget.GroupedAccounts -> {
                         onUpdatePlansWalletFolderSlot(
                             target.group.items.map { it.planUi },
-                            slot
+                            slot,
+                            target.group.groupLabel
                         )
                     }
+                    is FolderSlotPickerTarget.ContributionPlanTarget -> Unit
                 }
                 folderSlotPickerTarget = null
             },
@@ -785,7 +796,7 @@ fun CashAccountsScreen(
                         key = { entry ->
                             when (entry) {
                                 is ReadyAccountListEntry.SinglePlan -> "ready_loan_${entry.item.planUi.plan.id}"
-                                is ReadyAccountListEntry.GroupedVales -> "ready_vales_grouped_card"
+                                is ReadyAccountListEntry.GroupedAccounts -> "ready_grouped_${entry.groupKey}"
                             }
                         }
                     ) { entry ->
@@ -813,8 +824,8 @@ fun CashAccountsScreen(
                                 )
                             }
 
-                            is ReadyAccountListEntry.GroupedVales -> {
-                                GroupedValesReadyCard(
+                            is ReadyAccountListEntry.GroupedAccounts -> {
+                                GroupedReadyAccountsCard(
                                     group = entry,
                                     checkedPlanIds = checkedReadyPlanIds,
                                     onToggleAllChecked = { checked ->
@@ -837,10 +848,15 @@ fun CashAccountsScreen(
                                         CashCountChecklistStore.saveCheckedPlanIds(context, nextSet)
                                     },
                                     onFolderSlotClick = {
-                                        folderSlotPickerTarget = FolderSlotPickerTarget.GroupedVales(entry)
+                                        folderSlotPickerTarget = FolderSlotPickerTarget.GroupedAccounts(entry)
                                     },
-                                    onSelectItemForQuickLoan = { valeItem ->
-                                        selectedPlanForQuickLoan = valeItem
+                                    onSelectItemForQuickLoan = { subItem ->
+                                        selectedPlanForQuickLoan = subItem
+                                    },
+                                    onUngroupCustomGroup = if (entry.isCustomGroup) {
+                                        { ReadyAccountGroupStore.removeCustomGroup(context, entry.groupLabel) }
+                                    } else {
+                                        null
                                     }
                                 )
                             }

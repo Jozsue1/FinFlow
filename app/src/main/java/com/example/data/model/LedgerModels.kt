@@ -561,6 +561,9 @@ data class PaymentPlan(
     val isValePlan: Boolean
         get() = isValePlanName(name = name, displayLabel = displayLabel)
 
+    val isNeloPlan: Boolean
+        get() = isNeloPlanName(name = name, displayLabel = displayLabel)
+
     val isFlexibleMinimumPlan: Boolean
         get() = groupId.startsWith(FLEX_MIN_GROUP_PREFIX, ignoreCase = true)
 
@@ -585,11 +588,25 @@ data class PaymentPlan(
             Calendar.MONDAY
         }
 
+    data class ExistingMotivoMatch(
+        val suggestedGroupName: String,
+        val matchedPlanBaseNames: List<String>
+    )
+
     companion object {
         val WALLET_FOLDER_SLOTS: List<String> = (1..14).map { "A$it" }
         private val WALLET_FOLDER_SLOT_REGEX = Regex("""^A([1-9]|1[0-4])$""")
         private val VALE_WORD_REGEX = Regex("""(^|[\s\-_/(\[])vales?($|[\s\-_/)\]])""", RegexOption.IGNORE_CASE)
+        private val NELO_WORD_REGEX = Regex("""(^|[\s\-_/(\[])nelos?($|[\s\-_/)\]])""", RegexOption.IGNORE_CASE)
         private val INSTALLMENT_SUFFIX_REGEX = Regex("""[\s&]*\[\s*(\d+)\s*/\s*(\d+)\s*\]""")
+        private val TRAILING_NUMBER_REGEX = Regex("""(?:\s+#?\d+|\s*-\s*\d+)+$""")
+        private val MOTIVO_STOP_WORDS = setOf(
+            "de", "del", "la", "el", "los", "las", "un", "una", "unos", "unas",
+            "para", "por", "con", "sin", "en", "al", "y", "o",
+            "pago", "pagos", "plan", "planes", "cuenta", "cuentas", "cuota", "cuotas",
+            "abono", "abonos", "mensual", "semanal", "quincenal", "mes", "semana",
+            "credito", "prestamo"
+        )
 
         fun normalizeWalletFolderSlot(raw: String?): String {
             val cleaned = raw?.trim()?.uppercase(Locale.ROOT).orEmpty()
@@ -602,17 +619,155 @@ data class PaymentPlan(
             return normalized.removePrefix("A").toIntOrNull() ?: Int.MAX_VALUE
         }
 
+        fun normalizeMotivoText(raw: String): String = raw.trim().lowercase(Locale.ROOT)
+            .replace("á", "a")
+            .replace("é", "e")
+            .replace("í", "i")
+            .replace("ó", "o")
+            .replace("ú", "u")
+            .replace("ü", "u")
+            .replace(INSTALLMENT_SUFFIX_REGEX, "")
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
         fun isValePlanName(name: String, displayLabel: String = ""): Boolean {
-            fun norm(raw: String): String = raw.trim().lowercase(Locale.ROOT)
-                .replace("á", "a")
-                .replace("é", "e")
-                .replace("í", "i")
-                .replace("ó", "o")
-                .replace("ú", "u")
-                .replace(Regex("\\s+"), " ")
-            val combined = "${norm(name)} ${norm(displayLabel)}".trim()
+            val combined = "${normalizeMotivoText(name)} ${normalizeMotivoText(displayLabel)}".trim()
             if (combined.isBlank()) return false
             return VALE_WORD_REGEX.containsMatchIn(combined)
+        }
+
+        fun isNeloPlanName(name: String, displayLabel: String = ""): Boolean {
+            val combined = "${normalizeMotivoText(name)} ${normalizeMotivoText(displayLabel)}".trim()
+            if (combined.isBlank()) return false
+            return NELO_WORD_REGEX.containsMatchIn(combined)
+        }
+
+        fun matchesGroupKeyword(planName: String, displayLabel: String, groupKeyword: String): Boolean {
+            val normKeyword = normalizeMotivoText(groupKeyword)
+            if (normKeyword.length < 2) return false
+            val combined = "${normalizeMotivoText(planName)} ${normalizeMotivoText(displayLabel)}".trim()
+            if (combined.isBlank()) return false
+            val escaped = Regex.escape(normKeyword)
+            val wordBoundaryRegex = Regex("""(^|\s)$escaped(\s|$)""")
+            return wordBoundaryRegex.containsMatchIn(combined)
+        }
+
+        /**
+         * Resolves the card group title for "Cuentas Listas" if the plan matches a built-in
+         * group ("Vales", "Nelo") or a user-approved custom group keyword. Returns null if ungrouped.
+         */
+        fun resolveReadyAccountGroupLabel(
+            name: String,
+            displayLabel: String = "",
+            customGroupLabels: Collection<String> = emptyList()
+        ): String? {
+            if (isValePlanName(name, displayLabel)) return "Vales"
+            if (isNeloPlanName(name, displayLabel)) return "Nelo"
+            val sortedCustom = customGroupLabels
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .sortedByDescending { it.length }
+            for (customLabel in sortedCustom) {
+                if (matchesGroupKeyword(name, displayLabel, customLabel)) {
+                    return customLabel
+                }
+            }
+            return null
+        }
+
+        fun extractBasePlanTitle(plan: PaymentPlan): String {
+            val raw = plan.name.trim().ifBlank { plan.displayLabel.trim() }
+            return INSTALLMENT_SUFFIX_REGEX.replace(raw, "").trim().ifBlank { raw }
+        }
+
+        private fun formatGroupDisplayTitle(raw: String): String {
+            return raw.trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { token ->
+                    token.replaceFirstChar { ch ->
+                        if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
+                    }
+                }
+        }
+
+        /**
+         * Checks whether [newPlanName] matches the motivo of any already registered plan in
+         * [existingPlans], skipping plans that already match an active built-in or custom group.
+         */
+        fun findMatchingExistingMotivo(
+            newPlanName: String,
+            existingPlans: List<PaymentPlan>,
+            customGroupLabels: Collection<String> = emptyList()
+        ): ExistingMotivoMatch? {
+            val trimmedNew = newPlanName.trim()
+            if (trimmedNew.length < 2) return null
+
+            // Already belongs to an active group (Vales, Nelo, or existing custom group)
+            if (resolveReadyAccountGroupLabel(trimmedNew, trimmedNew, customGroupLabels) != null) {
+                return null
+            }
+
+            val normNew = normalizeMotivoText(trimmedNew)
+            if (normNew.isBlank()) return null
+            val normNewRoot = TRAILING_NUMBER_REGEX.replace(normNew, "").trim()
+            val newTokens = normNewRoot
+                .split(" ")
+                .filter { it.length >= 3 && !it.all { ch -> ch.isDigit() } && it !in MOTIVO_STOP_WORDS }
+
+            val uniqueExistingBases = existingPlans
+                .map { extractBasePlanTitle(it) }
+                .filter { it.isNotBlank() }
+                .distinctBy { normalizeMotivoText(it) }
+
+            if (uniqueExistingBases.isEmpty()) return null
+
+            // 1. Strongest match: exact root match after stripping trailing numbers (e.g. "Coppel 1" & "Coppel 2", "Kueski" & "Kueski 2")
+            if (normNewRoot.length >= 3) {
+                val rootMatches = uniqueExistingBases.filter { base ->
+                    val normBase = normalizeMotivoText(base)
+                    val normBaseRoot = TRAILING_NUMBER_REGEX.replace(normBase, "").trim()
+                    normBaseRoot == normNewRoot ||
+                        matchesGroupKeyword(base, base, normNewRoot) ||
+                        (normBaseRoot.length >= 3 && matchesGroupKeyword(trimmedNew, trimmedNew, normBaseRoot))
+                }
+                if (rootMatches.isNotEmpty()) {
+                    val shortestMatchingRoot = (listOf(normNewRoot) + rootMatches.map {
+                        TRAILING_NUMBER_REGEX.replace(normalizeMotivoText(it), "").trim()
+                    }).filter { it.length >= 3 }.minByOrNull { it.length } ?: normNewRoot
+                    return ExistingMotivoMatch(
+                        suggestedGroupName = formatGroupDisplayTitle(shortestMatchingRoot),
+                        matchedPlanBaseNames = rootMatches
+                    )
+                }
+            }
+
+            // 2. Shared meaningful keyword match (e.g. "Coppel Celular" & "Coppel Tenis" -> "Coppel")
+            if (newTokens.isEmpty()) return null
+            var bestKeyword: String? = null
+            var bestMatchedBases: List<String> = emptyList()
+
+            for (token in newTokens) {
+                val matched = uniqueExistingBases.filter { base ->
+                    matchesGroupKeyword(base, base, token)
+                }
+                if (matched.isNotEmpty()) {
+                    val isBetter = bestKeyword == null ||
+                        matched.size > bestMatchedBases.size ||
+                        (matched.size == bestMatchedBases.size && token.length > bestKeyword.length)
+                    if (isBetter) {
+                        bestKeyword = token
+                        bestMatchedBases = matched
+                    }
+                }
+            }
+
+            val chosenKeyword = bestKeyword ?: return null
+            return ExistingMotivoMatch(
+                suggestedGroupName = formatGroupDisplayTitle(chosenKeyword),
+                matchedPlanBaseNames = bestMatchedBases
+            )
         }
 
         fun rebuildDisplayLabelForRename(plan: PaymentPlan, newBaseName: String): String {

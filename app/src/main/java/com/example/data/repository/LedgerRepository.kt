@@ -1784,6 +1784,7 @@ class LedgerRepository(private val db: FirebaseFirestore) {
             "paidFromAccountId" to paidFromAccountId.trim().take(128),
             "paidFromAccountName" to paidFromAccountName.trim().take(100),
             "paidAtMillis" to paidAtMillis.coerceAtLeast(0L),
+            "walletFolderSlot" to "",
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (hasReceipt != null) {

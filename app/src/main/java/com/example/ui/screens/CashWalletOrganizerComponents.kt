@@ -33,10 +33,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ConfirmationNumber
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,11 +73,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.PaymentPlan
+import com.example.data.model.PaymentPlanStatus
 import com.example.ui.components.SafeModalDialog
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
+import com.example.ui.viewmodel.PaymentPlanUiModel
 import com.example.ui.viewmodel.ReadyPlanForLoanUiModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 /**
@@ -97,8 +105,77 @@ internal object CashCountChecklistStore {
 }
 
 /**
- * Display model for "CUENTAS LISTAS": groups all "Vale" accounts into one single card
- * and sorts every entry in A1 -> A14 folder order (followed by unassigned accounts).
+ * Reactive local store for user-approved custom grouping rules in "CUENTAS LISTAS"
+ * (in addition to the built-in "Vales" and "Nelo" groups).
+ */
+internal object ReadyAccountGroupStore {
+    private const val PREFS_NAME = "cash_count_checklist_prefs"
+    private const val KEY_CUSTOM_GROUPS = "custom_ready_account_groups"
+
+    @Volatile
+    private var initialized = false
+    private val _customGroups = MutableStateFlow<Set<String>>(emptySet())
+
+    fun observeCustomGroups(context: Context): StateFlow<Set<String>> {
+        ensureLoaded(context)
+        return _customGroups.asStateFlow()
+    }
+
+    fun getCustomGroups(context: Context): Set<String> {
+        ensureLoaded(context)
+        return _customGroups.value
+    }
+
+    fun addCustomGroup(context: Context, groupLabel: String) {
+        ensureLoaded(context)
+        val clean = groupLabel.trim()
+        if (clean.length < 2) return
+        val normClean = PaymentPlan.normalizeMotivoText(clean)
+        if (normClean == "vale" || normClean == "vales" || normClean == "nelo" || normClean == "nelos") {
+            return
+        }
+        val current = _customGroups.value
+        if (current.any { PaymentPlan.normalizeMotivoText(it) == normClean }) return
+        val next = current + clean
+        _customGroups.value = next
+        persist(context, next)
+    }
+
+    fun removeCustomGroup(context: Context, groupLabel: String) {
+        ensureLoaded(context)
+        val normTarget = PaymentPlan.normalizeMotivoText(groupLabel)
+        val next = _customGroups.value.filterNot {
+            PaymentPlan.normalizeMotivoText(it) == normTarget
+        }.toSet()
+        _customGroups.value = next
+        persist(context, next)
+    }
+
+    private fun ensureLoaded(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (!initialized) {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val stored = prefs.getStringSet(KEY_CUSTOM_GROUPS, emptySet())
+                    ?.map { it.trim() }
+                    ?.filter { it.length >= 2 }
+                    ?.toSet()
+                    ?: emptySet()
+                _customGroups.value = stored
+                initialized = true
+            }
+        }
+    }
+
+    private fun persist(context: Context, groups: Set<String>) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(KEY_CUSTOM_GROUPS, groups.toSet()).apply()
+    }
+}
+
+/**
+ * Display model for "CUENTAS LISTAS": groups "Vales", "Nelo", and any user-approved custom motivo
+ * into consolidated cards and sorts every entry in A1 -> A14 folder order.
  */
 internal sealed class ReadyAccountListEntry {
     abstract val sortFolderIndex: Int
@@ -113,9 +190,13 @@ internal sealed class ReadyAccountListEntry {
             get() = item.planUi.plan.displayLabel.replace(" & [", " [")
     }
 
-    data class GroupedVales(
+    data class GroupedAccounts(
+        val groupLabel: String,
+        val isCustomGroup: Boolean,
         val items: List<ReadyPlanForLoanUiModel>
     ) : ReadyAccountListEntry() {
+        val groupKey: String
+            get() = PaymentPlan.normalizeMotivoText(groupLabel).replace(" ", "_")
         val totalAvailableToLoan: Double
             get() = items.sumOf { it.availableToLoan }
         val totalTargetAmount: Double
@@ -142,26 +223,46 @@ internal sealed class ReadyAccountListEntry {
         override val sortFolderIndex: Int
             get() = items.minOfOrNull { it.planUi.plan.walletFolderSortIndex } ?: Int.MAX_VALUE
         override val sortLabel: String
-            get() = "Vales"
+            get() = groupLabel
     }
 }
 
 internal fun buildOrderedReadyAccountEntries(
-    readyPlans: List<ReadyPlanForLoanUiModel>
+    readyPlans: List<ReadyPlanForLoanUiModel>,
+    customGroupLabels: Collection<String> = emptyList()
 ): List<ReadyAccountListEntry> {
     if (readyPlans.isEmpty()) return emptyList()
-    val (valePlans, regularPlans) = readyPlans.partition { it.planUi.plan.isValePlan }
+    val groupedMap = linkedMapOf<String, MutableList<ReadyPlanForLoanUiModel>>()
     val entries = mutableListOf<ReadyAccountListEntry>()
 
-    regularPlans.forEach { item ->
-        entries.add(ReadyAccountListEntry.SinglePlan(item))
+    readyPlans.forEach { item ->
+        val plan = item.planUi.plan
+        val resolvedGroup = PaymentPlan.resolveReadyAccountGroupLabel(
+            name = plan.name,
+            displayLabel = plan.displayLabel,
+            customGroupLabels = customGroupLabels
+        )
+        if (resolvedGroup != null) {
+            groupedMap.getOrPut(resolvedGroup) { mutableListOf() }.add(item)
+        } else {
+            entries.add(ReadyAccountListEntry.SinglePlan(item))
+        }
     }
-    if (valePlans.isNotEmpty()) {
-        val orderedVales = valePlans.sortedWith(
+
+    groupedMap.forEach { (groupLabel, groupItems) ->
+        val orderedItems = groupItems.sortedWith(
             compareBy<ReadyPlanForLoanUiModel> { it.planUi.plan.walletFolderSortIndex }
                 .thenBy { it.planUi.plan.displayLabel.lowercase(Locale.ROOT) }
         )
-        entries.add(ReadyAccountListEntry.GroupedVales(orderedVales))
+        val isBuiltIn = groupLabel.equals("Vales", ignoreCase = true) ||
+            groupLabel.equals("Nelo", ignoreCase = true)
+        entries.add(
+            ReadyAccountListEntry.GroupedAccounts(
+                groupLabel = groupLabel,
+                isCustomGroup = !isBuiltIn,
+                items = orderedItems
+            )
+        )
     }
 
     return entries.sortedWith(
@@ -189,11 +290,11 @@ internal sealed class FolderSlotPickerTarget {
             get() = setOf(item.planUi.plan.id)
     }
 
-    data class GroupedVales(
-        val group: ReadyAccountListEntry.GroupedVales
+    data class GroupedAccounts(
+        val group: ReadyAccountListEntry.GroupedAccounts
     ) : FolderSlotPickerTarget() {
         override val title: String
-            get() = "Vales (${group.items.size} ${if (group.items.size == 1) "cuenta" else "cuentas"})"
+            get() = "${group.groupLabel} (${group.items.size} ${if (group.items.size == 1) "cuenta" else "cuentas"})"
         override val availableAmount: Double
             get() = group.totalAvailableToLoan
         override val currentSlot: String
@@ -201,6 +302,13 @@ internal sealed class FolderSlotPickerTarget {
         override val excludedPlanIds: Set<String>
             get() = group.items.map { it.planUi.plan.id }.toSet()
     }
+
+    data class ContributionPlanTarget(
+        override val title: String,
+        override val availableAmount: Double,
+        override val currentSlot: String,
+        override val excludedPlanIds: Set<String>
+    ) : FolderSlotPickerTarget()
 }
 
 @Composable
@@ -388,23 +496,38 @@ internal fun CashCountProgressSummaryCard(
 }
 
 @Composable
-internal fun GroupedValesReadyCard(
-    group: ReadyAccountListEntry.GroupedVales,
+internal fun GroupedReadyAccountsCard(
+    group: ReadyAccountListEntry.GroupedAccounts,
     checkedPlanIds: Set<String>,
     onToggleAllChecked: (Boolean) -> Unit,
     onToggleItemChecked: (planId: String, checked: Boolean) -> Unit,
     onFolderSlotClick: () -> Unit,
     onSelectItemForQuickLoan: (ReadyPlanForLoanUiModel) -> Unit,
+    onUngroupCustomGroup: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isDark = isDarkThemeActive
-    var isExpanded by rememberSaveable { mutableStateOf(false) }
+    var isExpanded by rememberSaveable(group.groupKey) { mutableStateOf(false) }
 
     val totalCount = group.items.size
     val checkedInGroup = group.items.count { it.planUi.plan.id in checkedPlanIds }
     val allChecked = totalCount > 0 && checkedInGroup == totalCount
     val accentEmerald = Color(0xFF10B981)
-    val valeAccent = if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED)
+
+    val isValesGroup = group.groupLabel.equals("Vales", ignoreCase = true)
+    val isNeloGroup = group.groupLabel.equals("Nelo", ignoreCase = true)
+    val groupAccent = when {
+        isValesGroup -> if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED)
+        isNeloGroup -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+        else -> if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+    }
+    val groupIcon = when {
+        isValesGroup -> Icons.Default.ConfirmationNumber
+        isNeloGroup -> Icons.Default.CreditCard
+        else -> Icons.Default.FolderCopy
+    }
+    val countUnitSingular = if (isValesGroup) "vale" else "cuenta"
+    val countUnitPlural = if (isValesGroup) "vales" else "cuentas"
 
     val cardContainerColor = if (allChecked) {
         if (isDark) Color(0xFF064E3B).copy(alpha = 0.28f) else Color(0xFFF0FDF4)
@@ -413,13 +536,13 @@ internal fun GroupedValesReadyCard(
     }
     val cardBorderColor = when {
         allChecked -> accentEmerald.copy(alpha = 0.55f)
-        else -> valeAccent.copy(alpha = 0.35f)
+        else -> groupAccent.copy(alpha = 0.35f)
     }
 
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("ready_vales_grouped_card"),
+            .testTag("ready_grouped_card_${group.groupKey}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = cardContainerColor),
         border = BorderStroke(if (allChecked) 1.5.dp else 1.25.dp, cardBorderColor),
@@ -450,12 +573,12 @@ internal fun GroupedValesReadyCard(
                     modifier = Modifier
                         .semantics {
                             contentDescription = if (allChecked) {
-                                "Desmarcar todas las cuentas de Vales"
+                                "Desmarcar todas las cuentas de ${group.groupLabel}"
                             } else {
-                                "Confirmar que el monto total de Vales coincide en caja"
+                                "Confirmar que el monto total de ${group.groupLabel} coincide en caja"
                             }
                         }
-                        .testTag("ready_vales_group_checkbox")
+                        .testTag("ready_group_checkbox_${group.groupKey}")
                 )
 
                 Column(
@@ -468,26 +591,29 @@ internal fun GroupedValesReadyCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ConfirmationNumber,
+                            imageVector = groupIcon,
                             contentDescription = null,
-                            tint = valeAccent,
+                            tint = groupAccent,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Vales",
+                            text = group.groupLabel,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = valeAccent.copy(alpha = if (isDark) 0.22f else 0.12f)
+                            color = groupAccent.copy(alpha = if (isDark) 0.22f else 0.12f)
                         ) {
                             Text(
-                                text = "$totalCount ${if (totalCount == 1) "vale" else "vales"}",
+                                text = "$totalCount ${if (totalCount == 1) countUnitSingular else countUnitPlural}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = valeAccent,
+                                color = groupAccent,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
@@ -574,7 +700,7 @@ internal fun GroupedValesReadyCard(
                         )
                         Icon(
                             imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (isExpanded) "Ocultar vales" else "Mostrar vales",
+                            contentDescription = if (isExpanded) "Ocultar cuentas de ${group.groupLabel}" else "Mostrar cuentas de ${group.groupLabel}",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
@@ -592,7 +718,7 @@ internal fun GroupedValesReadyCard(
             ) {
                 WalletFolderSlotBadgeButton(
                     folderSlot = group.primaryFolderSlot,
-                    planId = "vales_group",
+                    planId = "group_${group.groupKey}",
                     onClick = onFolderSlotClick
                 )
 
@@ -627,15 +753,15 @@ internal fun GroupedValesReadyCard(
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                     )
-                    group.items.forEach { valeItem ->
-                        val plan = valeItem.planUi.plan
+                    group.items.forEach { subItem ->
+                        val plan = subItem.planUi.plan
                         val itemChecked = plan.id in checkedPlanIds
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelectItemForQuickLoan(valeItem) }
-                                .testTag("ready_vale_subitem_${plan.id}"),
+                                .clickable { onSelectItemForQuickLoan(subItem) }
+                                .testTag("ready_group_subitem_${plan.id}"),
                             shape = RoundedCornerShape(12.dp),
                             color = if (itemChecked) {
                                 if (isDark) Color(0xFF064E3B).copy(alpha = 0.28f) else Color(0xFFECFDF5)
@@ -688,7 +814,7 @@ internal fun GroupedValesReadyCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Meta: $${formatAmount(valeItem.targetAmount)} • Toca para prestar",
+                                        text = "Meta: $${formatAmount(subItem.targetAmount)} • Toca para prestar",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -700,20 +826,46 @@ internal fun GroupedValesReadyCard(
 
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "$${formatAmount(valeItem.availableToLoan)}",
+                                        text = "$${formatAmount(subItem.availableToLoan)}",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = accentEmerald
                                     )
-                                    if (valeItem.loanedAmount > 0.009) {
+                                    if (subItem.loanedAmount > 0.009) {
                                         Text(
-                                            text = "-$${formatAmount(valeItem.loanedAmount)} prestado",
+                                            text = "-$${formatAmount(subItem.loanedAmount)} prestado",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = Color(0xFFEF4444)
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if (group.isCustomGroup && onUngroupCustomGroup != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = onUngroupCustomGroup,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("ungroup_custom_group_${group.groupKey}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LinkOff,
+                                    contentDescription = "Separar grupo ${group.groupLabel}",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Separar tarjetas",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -796,6 +948,7 @@ internal fun WalletFolderSlotBadgeButton(
 internal fun WalletFolderSlotPickerDialog(
     target: FolderSlotPickerTarget,
     allReadyPlans: List<ReadyPlanForLoanUiModel>,
+    customGroupLabels: Collection<String> = emptyList(),
     onSelectSlot: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -904,10 +1057,23 @@ internal fun WalletFolderSlotPickerDialog(
                                 val isSelected = currentSlot == slot
                                 val occupants = slotOccupantsMap[slot].orEmpty()
                                 val isOccupied = occupants.isNotEmpty()
+                                val occupantGroupLabels = occupants.mapNotNull { occ ->
+                                    PaymentPlan.resolveReadyAccountGroupLabel(
+                                        name = occ.planUi.plan.name,
+                                        displayLabel = occ.planUi.plan.displayLabel,
+                                        customGroupLabels = customGroupLabels
+                                    )
+                                }.distinct()
                                 val subtitle = when {
                                     isSelected -> "Hoja actual"
-                                    occupants.all { it.planUi.plan.isValePlan } && occupants.isNotEmpty() ->
-                                        "Vales (${occupants.size})"
+                                    occupants.isNotEmpty() && occupantGroupLabels.size == 1 &&
+                                        occupants.all {
+                                            PaymentPlan.resolveReadyAccountGroupLabel(
+                                                it.planUi.plan.name,
+                                                it.planUi.plan.displayLabel,
+                                                customGroupLabels
+                                            ) == occupantGroupLabels.first()
+                                        } -> "${occupantGroupLabels.first()} (${occupants.size})"
                                     occupants.size == 1 -> occupants.first().planUi.plan.displayLabel
                                         .replace(" & [", " [")
                                     occupants.size > 1 -> "${occupants.size} cuentas aquí"
@@ -1020,3 +1186,443 @@ internal fun WalletFolderSlotPickerDialog(
         }
     }
 }
+
+data class ResolvedContributionFolderInfo(
+    val folderSlot: String,
+    val groupLabel: String?,
+    val inheritedFromGroupOrSeries: Boolean = false
+)
+
+internal fun resolveEffectiveContributionFolder(
+    plan: PaymentPlan,
+    allPlans: List<PaymentPlanUiModel>,
+    customGroupLabels: Collection<String> = emptyList()
+): ResolvedContributionFolderInfo {
+    val groupLabel = PaymentPlan.resolveReadyAccountGroupLabel(
+        name = plan.name,
+        displayLabel = plan.displayLabel,
+        customGroupLabels = customGroupLabels
+    )
+    val directSlot = plan.normalizedWalletFolderSlot
+    if (directSlot.isNotEmpty()) {
+        return ResolvedContributionFolderInfo(
+            folderSlot = directSlot,
+            groupLabel = groupLabel,
+            inheritedFromGroupOrSeries = false
+        )
+    }
+
+    val activeUnpaidPlans = allPlans.filter { candidate ->
+        !candidate.isMarkedAsPaid && candidate.plan.status != PaymentPlanStatus.PAID.name
+    }
+
+    if (groupLabel != null) {
+        val groupSlot = activeUnpaidPlans
+            .asSequence()
+            .filter { candidate ->
+                candidate.plan.normalizedWalletFolderSlot.isNotEmpty() &&
+                    PaymentPlan.resolveReadyAccountGroupLabel(
+                        name = candidate.plan.name,
+                        displayLabel = candidate.plan.displayLabel,
+                        customGroupLabels = customGroupLabels
+                    ).equals(groupLabel, ignoreCase = true)
+            }
+            .map { it.plan.normalizedWalletFolderSlot }
+            .minByOrNull { PaymentPlan.walletFolderSlotSortIndex(it) }
+        if (!groupSlot.isNullOrEmpty()) {
+            return ResolvedContributionFolderInfo(
+                folderSlot = groupSlot,
+                groupLabel = groupLabel,
+                inheritedFromGroupOrSeries = true
+            )
+        }
+    }
+
+    if (plan.groupId.isNotBlank()) {
+        val seriesSlot = activeUnpaidPlans
+            .asSequence()
+            .filter { candidate ->
+                candidate.plan.groupId == plan.groupId &&
+                    candidate.plan.normalizedWalletFolderSlot.isNotEmpty()
+            }
+            .map { it.plan.normalizedWalletFolderSlot }
+            .minByOrNull { PaymentPlan.walletFolderSlotSortIndex(it) }
+        if (!seriesSlot.isNullOrEmpty()) {
+            return ResolvedContributionFolderInfo(
+                folderSlot = seriesSlot,
+                groupLabel = groupLabel,
+                inheritedFromGroupOrSeries = true
+            )
+        }
+    }
+
+    return ResolvedContributionFolderInfo(
+        folderSlot = "",
+        groupLabel = groupLabel,
+        inheritedFromGroupOrSeries = false
+    )
+}
+
+internal data class ContributionFolderDestination(
+    val key: String,
+    val displayLabel: String,
+    val folderSlot: String,
+    val amount: Double,
+    val itemCount: Int,
+    val isGroupedCategory: Boolean
+) {
+    val sortFolderIndex: Int
+        get() = PaymentPlan.walletFolderSlotSortIndex(folderSlot)
+}
+
+internal fun buildMultiSelectFolderDestinations(
+    selectedPlansWithAmounts: List<Pair<PaymentPlanUiModel, Double>>,
+    allPlans: List<PaymentPlanUiModel>,
+    customGroupLabels: Collection<String> = emptyList()
+): List<ContributionFolderDestination> {
+    if (selectedPlansWithAmounts.isEmpty()) return emptyList()
+
+    val groupedBuckets = linkedMapOf<String, MutableList<Pair<PaymentPlanUiModel, Double>>>()
+    val destinations = mutableListOf<ContributionFolderDestination>()
+
+    selectedPlansWithAmounts.forEach { entry ->
+        val plan = entry.first.plan
+        val resolvedGroup = PaymentPlan.resolveReadyAccountGroupLabel(
+            name = plan.name,
+            displayLabel = plan.displayLabel,
+            customGroupLabels = customGroupLabels
+        )
+        if (resolvedGroup != null) {
+            groupedBuckets.getOrPut(resolvedGroup) { mutableListOf() }.add(entry)
+        } else {
+            val resolved = resolveEffectiveContributionFolder(
+                plan = plan,
+                allPlans = allPlans,
+                customGroupLabels = customGroupLabels
+            )
+            val cleanTitle = plan.displayLabel
+                .ifBlank { plan.name }
+                .replace(" & [", " [")
+            destinations.add(
+                ContributionFolderDestination(
+                    key = "plan_${plan.id}",
+                    displayLabel = cleanTitle,
+                    folderSlot = resolved.folderSlot,
+                    amount = entry.second,
+                    itemCount = 1,
+                    isGroupedCategory = false
+                )
+            )
+        }
+    }
+
+    groupedBuckets.forEach { (groupLabel, entries) ->
+        val directOrResolvedSlot = entries
+            .mapNotNull { (planUi, _) ->
+                resolveEffectiveContributionFolder(
+                    plan = planUi.plan,
+                    allPlans = allPlans,
+                    customGroupLabels = customGroupLabels
+                ).folderSlot.takeIf { it.isNotEmpty() }
+            }
+            .minByOrNull { PaymentPlan.walletFolderSlotSortIndex(it) }
+            .orEmpty()
+        val sumAmount = entries.sumOf { it.second }
+        val count = entries.size
+        val formattedGroupTitle = if (count > 1) "$groupLabel ($count)" else groupLabel
+        destinations.add(
+            ContributionFolderDestination(
+                key = "group_${PaymentPlan.normalizeMotivoText(groupLabel)}",
+                displayLabel = formattedGroupTitle,
+                folderSlot = directOrResolvedSlot,
+                amount = sumAmount,
+                itemCount = count,
+                isGroupedCategory = true
+            )
+        )
+    }
+
+    return destinations.sortedWith(
+        compareBy<ContributionFolderDestination> { it.sortFolderIndex }
+            .thenBy { it.displayLabel.lowercase(Locale.ROOT) }
+    )
+}
+
+@Composable
+internal fun CompactContributionFolderPill(
+    folderInfo: ResolvedContributionFolderInfo,
+    modifier: Modifier = Modifier
+) {
+    if (folderInfo.folderSlot.isBlank()) return
+    val isDark = isDarkThemeActive
+    val bgColor = if (isDark) Color(0xFF312E81).copy(alpha = 0.72f) else Color(0xFFEEF2FF)
+    val fgColor = if (isDark) Color(0xFFC7D2FE) else Color(0xFF4338CA)
+    val borderColor = if (isDark) Color(0xFF6366F1).copy(alpha = 0.55f) else Color(0xFFA5B4FC)
+
+    val labelText = if (folderInfo.groupLabel != null) {
+        "Hoja ${folderInfo.folderSlot} • ${folderInfo.groupLabel}"
+    } else {
+        "Hoja ${folderInfo.folderSlot}"
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Folder,
+                contentDescription = "Guardar en $labelText",
+                tint = fgColor,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = labelText,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = JetBrainsMonoFamily,
+                color = fgColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SingleContributionFolderGuideBanner(
+    folderInfo: ResolvedContributionFolderInfo,
+    isEnCajaStatus: Boolean,
+    onAssignOrChangeFolder: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = isEnCajaStatus,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        val isDark = isDarkThemeActive
+        val hasSlot = folderInfo.folderSlot.isNotBlank()
+        val containerColor = if (hasSlot) {
+            if (isDark) Color(0xFF1E1B4B).copy(alpha = 0.78f) else Color(0xFFEEF2FF)
+        } else {
+            if (isDark) Color(0xFF451A03).copy(alpha = 0.45f) else Color(0xFFFFFBEB)
+        }
+        val borderColor = if (hasSlot) {
+            if (isDark) Color(0xFF818CF8).copy(alpha = 0.6f) else Color(0xFFA5B4FC)
+        } else {
+            if (isDark) Color(0xFFF59E0B).copy(alpha = 0.55f) else Color(0xFFFCD34D)
+        }
+        val accentColor = if (hasSlot) {
+            if (isDark) Color(0xFFC7D2FE) else Color(0xFF3730A3)
+        } else {
+            if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+        }
+
+        val headline = if (hasSlot) {
+            "Guardar aportación en hoja ${folderInfo.folderSlot}"
+        } else {
+            "Sin hoja de cartera asignada"
+        }
+        val subtitle = when {
+            hasSlot && folderInfo.groupLabel != null ->
+                "Carpeta compartida de ${folderInfo.groupLabel}" +
+                    if (onAssignOrChangeFolder != null) " • Toca para cambiar" else ""
+            hasSlot ->
+                "Cartera organizadora" +
+                    if (onAssignOrChangeFolder != null) " • Toca para cambiar" else ""
+            folderInfo.groupLabel != null ->
+                "Toca para elegir hoja (A1–A14) para ${folderInfo.groupLabel}"
+            else ->
+                "Toca para asignar una hoja (A1–A14) a esta cuenta"
+        }
+
+        val clickableModifier = if (onAssignOrChangeFolder != null) {
+            Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(role = Role.Button) { onAssignOrChangeFolder() }
+        } else {
+            Modifier
+        }
+
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .then(clickableModifier)
+                .semantics {
+                    contentDescription = "$headline. $subtitle"
+                }
+                .testTag("single_contribution_folder_guide_banner"),
+            shape = RoundedCornerShape(14.dp),
+            color = containerColor,
+            border = BorderStroke(1.dp, borderColor)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accentColor.copy(alpha = if (isDark) 0.22f else 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (hasSlot) Icons.Default.Folder else Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = if (hasSlot) {
+                        if (isDark) Color(0xFF4338CA) else Color(0xFF4F46E5)
+                    } else {
+                        accentColor.copy(alpha = if (isDark) 0.24f else 0.16f)
+                    }
+                ) {
+                    Text(
+                        text = if (hasSlot) folderInfo.folderSlot else "+ Hoja",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = if (hasSlot) JetBrainsMonoFamily else MaterialTheme.typography.labelMedium.fontFamily,
+                        color = if (hasSlot) Color.White else accentColor,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MultiSelectFolderDestinationsStrip(
+    destinations: List<ContributionFolderDestination>,
+    modifier: Modifier = Modifier
+) {
+    if (destinations.isEmpty()) return
+
+    val indigoLight = Color(0xFFC7D2FE)
+    val indigoBorder = Color(0xFF818CF8).copy(alpha = 0.4f)
+    val emeraldLight = Color(0xFF34D399)
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("multi_select_folder_destinations_strip"),
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, indigoBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = indigoLight,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Dónde guardar en tu cartera:",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = indigoLight
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 116.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                destinations.forEach { dest ->
+                    val hasSlot = dest.folderSlot.isNotBlank()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("multi_select_folder_dest_${dest.key}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = if (hasSlot) Color(0xFF4338CA) else Color.White.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = if (hasSlot) dest.folderSlot else "Sin hoja",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = if (hasSlot) JetBrainsMonoFamily else MaterialTheme.typography.labelSmall.fontFamily,
+                                color = if (hasSlot) Color.White else Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+
+                        Text(
+                            text = dest.displayLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.94f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        Text(
+                            text = "$${formatAmount(dest.amount)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = emeraldLight
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

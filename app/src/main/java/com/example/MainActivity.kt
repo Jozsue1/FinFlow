@@ -927,6 +927,7 @@ fun AuthenticatedLedgerShell(
     if (showCreatePaymentPlanSheet) {
         CreatePaymentPlanSheet(
             nonWorkingDateKeys = activeData.nonWorkingDateKeys,
+            existingPlans = (activeData.paymentPlans + activeData.completedPaymentPlans).map { it.plan },
             onDismiss = { showCreatePaymentPlanSheet = false },
             onCreatePlan = { name, startDateMillis, dueDateMillis, isRecurring, frequency, totalInstallments, paymentAmount, minimumContributionAmount, flexibleFrequency, flexibleWeekStartDayOfWeek ->
                 viewModel.createPaymentPlan(
@@ -2544,6 +2545,20 @@ fun AuthenticatedLedgerShell(
                                                             preferredPlanId = preferredPlanId,
                                                             logAsExpense = logAsExpense
                                                         )
+                                                    },
+                                                    readyPlansForFolderPicker = currentDashboardData.cashAccountsSummary.readyPlansForLoan,
+                                                    onUpdatePlanWalletFolderSlot = { planUi, folderSlot ->
+                                                        viewModel.updatePaymentPlanWalletFolderSlot(
+                                                            planUi = planUi,
+                                                            folderSlot = folderSlot
+                                                        )
+                                                    },
+                                                    onUpdatePlansWalletFolderSlot = { plans, folderSlot, groupLabel ->
+                                                        viewModel.updatePaymentPlansWalletFolderSlot(
+                                                            plans = plans,
+                                                            folderSlot = folderSlot,
+                                                            groupLabel = groupLabel
+                                                        )
                                                     }
                                                 )
                                             }
@@ -2602,10 +2617,11 @@ fun AuthenticatedLedgerShell(
                                                 folderSlot = folderSlot
                                             )
                                         },
-                                        onUpdatePlansWalletFolderSlot = { plans, folderSlot ->
+                                        onUpdatePlansWalletFolderSlot = { plans, folderSlot, groupLabel ->
                                             viewModel.updatePaymentPlansWalletFolderSlot(
                                                 plans = plans,
-                                                folderSlot = folderSlot
+                                                folderSlot = folderSlot,
+                                                groupLabel = groupLabel
                                             )
                                         }
                                     )
