@@ -513,6 +513,8 @@ fun PaymentPlanScreen(
     KeyboardDismissOnBackHandler()
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    // Collapsible "Pagos listos para pagar" dropdown (only used when > 1 plan is ready to pay; collapsed by default)
+    var showReadyToPayDropdown by rememberSaveable { mutableStateOf(false) }
     // Global collapsible "Pagos Programados" section (collapsed by default)
     var showScheduledPaymentsSection by rememberSaveable { mutableStateOf(false) }
     // Collapsible scheduled years inside "Pagos Programados"
@@ -650,6 +652,41 @@ fun PaymentPlanScreen(
                 .thenBy { PaymentPlan.normalizeCalendarDateMillis(it.plan.dueDateMillis) }
                 .thenBy { it.plan.installmentNumber }
         )
+    }
+
+    val readyToPayPlans = remember(alwaysVisiblePlans) {
+        alwaysVisiblePlans.filter { planUi ->
+            (planUi.isCompleted ||
+                planUi.remainingAmount <= 0.009 ||
+                (planUi.plan.totalAmount > 0.0 && planUi.paidAmount >= planUi.plan.totalAmount - 0.009)) &&
+                !planUi.isMarkedAsPaid
+        }
+    }
+
+    val inProgressAlwaysVisiblePlans = remember(alwaysVisiblePlans, readyToPayPlans) {
+        if (readyToPayPlans.size <= 1) {
+            alwaysVisiblePlans
+        } else {
+            val readyIds = readyToPayPlans.map { it.plan.id }.toSet()
+            alwaysVisiblePlans.filterNot { it.plan.id in readyIds }
+        }
+    }
+
+    val readyToPayTotalAmount = remember(readyToPayPlans) {
+        readyToPayPlans.sumOf { planUi ->
+            val hasPartialAlreadyPaid = planUi.pagadoAmount > 0.009
+            when {
+                hasPartialAlreadyPaid && planUi.enCajaAmount > 0.009 -> planUi.enCajaAmount
+                hasPartialAlreadyPaid -> (planUi.plan.totalAmount - planUi.pagadoAmount).takeIf { it > 0.009 } ?: planUi.plan.totalAmount
+                else -> planUi.plan.totalAmount
+            }
+        }
+    }
+
+    LaunchedEffect(readyToPayPlans.size <= 1) {
+        if (readyToPayPlans.size <= 1 && showReadyToPayDropdown) {
+            showReadyToPayDropdown = false
+        }
     }
 
     // 2. Below these: Collapsed weeks that contain scheduled payments (starting from their respective start/scheduled weeks)
@@ -1318,10 +1355,206 @@ fun PaymentPlanScreen(
                         }
                     }
                 } else {
-                // Always visible: Current week & active funding cycle plans
-                if (alwaysVisiblePlans.isNotEmpty()) {
+                // Collapsible dropdown when more than one payment is ready to pay
+                if (readyToPayPlans.size > 1) {
+                    val readyDueTodayOrPastCount = readyToPayPlans.count { planUi ->
+                        !planUi.plan.isFlexibleMinimumPlan &&
+                            planUi.plan.dueDateMillis > 0L &&
+                            PaymentPlan.startOfDayMillis(planUi.plan.dueDateMillis) <= todayStartMillis
+                    }
+                    item(key = "ready_to_pay_dropdown_header") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { showReadyToPayDropdown = !showReadyToPayDropdown }
+                                .testTag("ready_to_pay_dropdown_header"),
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isDarkThemeActive) {
+                                Color(0xFF0E241C)
+                            } else {
+                                Color(0xFFECFDF5)
+                            },
+                            border = BorderStroke(
+                                width = if (showReadyToPayDropdown) 1.5.dp else 1.dp,
+                                color = TrafficGreen.copy(alpha = if (showReadyToPayDropdown) 0.72f else 0.45f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = TrafficGreen.copy(alpha = if (isDarkThemeActive) 0.22f else 0.14f),
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = TrafficGreen,
+                                                modifier = Modifier.size(21.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Listos para pagar",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = TrafficGreen
+                                            ) {
+                                                Text(
+                                                    text = "${readyToPayPlans.size}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = when {
+                                                showReadyToPayDropdown -> "Toca para ocultar"
+                                                readyDueTodayOrPastCount == 1 -> "1 vence hoy o antes • Toca para ver"
+                                                readyDueTodayOrPastCount > 1 -> "$readyDueTodayOrPastCount vencen hoy o antes • Toca para ver"
+                                                else -> "Toca para desplegar y marcar pagados"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "$${formatAmount(readyToPayTotalAmount)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = TrafficGreen
+                                    )
+                                    Icon(
+                                        imageVector = if (showReadyToPayDropdown) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (showReadyToPayDropdown) {
+                                            "Ocultar pagos listos para pagar"
+                                        } else {
+                                            "Desplegar pagos listos para pagar"
+                                        },
+                                        tint = TrafficGreen,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (showReadyToPayDropdown) {
+                        items(
+                            items = readyToPayPlans,
+                            key = { "ready_to_pay_${it.plan.id}" }
+                        ) { planUi ->
+                            val isCardSelected = planUi.plan.id in selectedPlanIds
+                            val isSelectionMode = selectedPlanIds.isNotEmpty()
+                            val useFullTotalForCard = isCardUsingFullAccountTotal(planUi.plan.id)
+                            val cardSuggestedAmount = remember(planUi, data.nonWorkingDateKeys) {
+                                computeCardPendingContributionAmount(
+                                    planUi = planUi,
+                                    useFullRemaining = false,
+                                    nonWorkingDateKeys = data.nonWorkingDateKeys
+                                )
+                            }
+                            val cardFullTotalAmount = remember(planUi, data.nonWorkingDateKeys) {
+                                computeCardPendingContributionAmount(
+                                    planUi = planUi,
+                                    useFullRemaining = true,
+                                    nonWorkingDateKeys = data.nonWorkingDateKeys
+                                )
+                            }
+                            val cardBatchContribution = if (useFullTotalForCard) cardFullTotalAmount else cardSuggestedAmount
+                            PaymentPlanAccountCard(
+                                planUi = planUi,
+                                isPinned = planUi.plan.id in pinnedPlanIds,
+                                onTogglePin = { togglePinPlan(planUi.plan.id) },
+                                isSelectionMode = isSelectionMode,
+                                isSelectedForBatch = isCardSelected,
+                                selectedContributionAmount = cardBatchContribution,
+                                suggestedOptionAmount = cardSuggestedAmount,
+                                fullAccountOptionAmount = cardFullTotalAmount,
+                                isFullAccountOptionSelected = useFullTotalForCard,
+                                onSelectContributionOption = { useFull ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    setCardContributionOption(planUi.plan.id, useFull)
+                                },
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        toggleSelectPlanForBatch(planUi)
+                                    } else {
+                                        onSelectPlan(planUi)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (planUi.remainingAmount > 0.009) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        toggleSelectPlanForBatch(planUi)
+                                    }
+                                },
+                                onQuickApply = { onQuickApplySuggestedContribution(planUi) },
+                                onDeliverEnCajaPayments = { onDeliverEnCajaPayments(planUi) },
+                                onMarkAsPaid = { onMarkPlanAsPaid(planUi) },
+                                resolvedFolderInfo = remember(planUi.plan, allKnownPlansForFolders, customReadyGroups) {
+                                    resolveEffectiveContributionFolder(
+                                        plan = planUi.plan,
+                                        allPlans = allKnownPlansForFolders,
+                                        customGroupLabels = customReadyGroups
+                                    )
+                                },
+                                showTrafficLightChart = showTrafficLightChart,
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .animateItem(
+                                        placementSpec = spring(
+                                            dampingRatio = Spring.DampingRatioLowBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                // Always visible: Current week & active funding cycle plans (plus single ready-to-pay plan when <= 1)
+                if (inProgressAlwaysVisiblePlans.isNotEmpty()) {
                     items(
-                        items = alwaysVisiblePlans,
+                        items = inProgressAlwaysVisiblePlans,
                         key = { "active_cycle_${it.plan.id}" }
                     ) { planUi ->
                         val isCardSelected = planUi.plan.id in selectedPlanIds
