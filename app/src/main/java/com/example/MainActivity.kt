@@ -2431,7 +2431,7 @@ fun AuthenticatedLedgerShell(
                                                             accountName = accountName
                                                         )
                                                     },
-                                                    onUpdateContribution = { contrib, newAmount, newDateMillis, newNote, newStatus, newAccountId, newAccountName ->
+                                                    onUpdateContribution = { contrib, newAmount, newDateMillis, newNote, newStatus, newAccountId, newAccountName, newEmployeeId ->
                                                         viewModel.updateContribution(
                                                             planUi = activePlanDetail,
                                                             contribution = contrib,
@@ -2440,7 +2440,8 @@ fun AuthenticatedLedgerShell(
                                                             newNote = newNote,
                                                             newStatus = newStatus,
                                                             newAccountId = newAccountId,
-                                                            newAccountName = newAccountName
+                                                            newAccountName = newAccountName,
+                                                            newEmployeeId = newEmployeeId
                                                         )
                                                     },
                                                     onToggleContributionStatus = { contrib ->
@@ -2451,6 +2452,23 @@ fun AuthenticatedLedgerShell(
                                                     },
                                                     onDeliverEnCajaPayments = {
                                                         viewModel.deliverEnCajaContributions(activePlanDetail)
+                                                    },
+                                                    onTransferPlanFunds = { fromAccountId, toAccount, amount, note ->
+                                                        viewModel.transferPlanFundsBetweenAccounts(
+                                                            planUi = activePlanDetail,
+                                                            fromAccountId = fromAccountId,
+                                                            toAccount = toAccount,
+                                                            requestedAmount = amount,
+                                                            note = note
+                                                        )
+                                                    },
+                                                    onDeliverPartialFunds = { sourceAccountId, amount, note ->
+                                                        viewModel.deliverPartialOrFullEnCajaContributions(
+                                                            planUi = activePlanDetail,
+                                                            sourceAccountId = sourceAccountId,
+                                                            requestedAmount = amount,
+                                                            note = note
+                                                        )
                                                     },
                                                     onDeleteContribution = { contrib ->
                                                         viewModel.deleteContribution(
@@ -2543,7 +2561,7 @@ fun AuthenticatedLedgerShell(
                                                     onSavePayrollRecord = { record, logAsExp ->
                                                         viewModel.savePayrollRecord(record, logAsExp)
                                                     },
-                                                    onRecordPayrollMovement = { targetYear, targetWeek, amount, dateMillis, concept, movementType, employee, status, preferredPlanId, logAsExpense ->
+                                                    onRecordPayrollMovement = { targetYear, targetWeek, amount, dateMillis, concept, movementType, employee, status, preferredPlanId, logAsExpense, accountId, accountName ->
                                                         viewModel.recordPayrollMovement(
                                                             year = targetYear,
                                                             weekOfYear = targetWeek,
@@ -2554,7 +2572,9 @@ fun AuthenticatedLedgerShell(
                                                             employee = employee,
                                                             status = status,
                                                             preferredPlanId = preferredPlanId,
-                                                            logAsExpense = logAsExpense
+                                                            logAsExpense = logAsExpense,
+                                                            accountId = accountId,
+                                                            accountName = accountName
                                                         )
                                                     },
                                                     readyPlansForFolderPicker = currentDashboardData.cashAccountsSummary.readyPlansForLoan,

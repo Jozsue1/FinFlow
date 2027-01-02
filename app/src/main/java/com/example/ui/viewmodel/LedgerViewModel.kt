@@ -278,6 +278,7 @@ data class EmployeePayrollPlanRow(
     val year: Long,
     val weekOfYear: Long,
     val daysWorked: Double,
+    val dailyRate: Double = 0.0,
     val baseEarned: Double,
     val totalEarned: Double,
     val weekAttendance: Map<String, String>,
@@ -286,8 +287,12 @@ data class EmployeePayrollPlanRow(
     val alreadyPaidTotal: Double,
     val enCajaTotal: Double,
     val pendingNetPay: Double,
+    val pendingToCover: Double = (pendingNetPay - enCajaTotal).coerceAtLeast(0.0),
     val officialReceipt: PayrollRecord?
-)
+) {
+    val isFullyCoveredInCaja: Boolean
+        get() = officialReceipt == null && pendingNetPay > 0.009 && pendingToCover <= 0.009
+}
 
 class LedgerViewModel(
     private val repository: LedgerRepository,
@@ -2634,7 +2639,9 @@ class LedgerViewModel(
         employee: EmployeeRecord? = null,
         status: ContributionStatus = ContributionStatus.PAGADO,
         preferredPlanId: String = "",
-        logAsExpense: Boolean = (status == ContributionStatus.PAGADO)
+        logAsExpense: Boolean = (status == ContributionStatus.PAGADO),
+        accountId: String? = null,
+        accountName: String? = null
     ) {
         if (amount <= 0.0) return
         val (resolvedYear, resolvedWeek) = if (year in 2001L..2100L && weekOfYear in 1L..53L) {
@@ -2655,7 +2662,15 @@ class LedgerViewModel(
                 PaymentContribution.PayrollMovementType.LIQUIDACION ->
                     if (employee != null) "Liquidación: ${employee.name}" else "Liquidación nómina Sem $resolvedWeek"
                 PaymentContribution.PayrollMovementType.ABONO ->
-                    if (employee != null) "Pago nómina: ${employee.name}" else "Pago de nómina Sem $resolvedWeek"
+                    if (employee != null) {
+                        if (effectiveStatus == ContributionStatus.EN_CAJA) {
+                            "Apartado nómina: ${employee.name}"
+                        } else {
+                            "Pago nómina: ${employee.name}"
+                        }
+                    } else {
+                        "Pago de nómina Sem $resolvedWeek"
+                    }
             }
         }
         val encodedNote = PaymentContribution.buildPayrollNote(
@@ -2672,6 +2687,8 @@ class LedgerViewModel(
         var newTotalPaidForSync = 0.0
         var updatedEmployeeForSync: EmployeeRecord? = null
         var expenseTxForSync: LedgerTransaction? = null
+        var resolvedFolderSlotForBanner = ""
+        var folderSlotToPersist: String? = null
 
         synchronized(stateLock) {
             val (basePlan, wasCreated, existingPaidSum) = resolveOrBuildWeeklyPayrollPlanLocked(
@@ -2690,14 +2707,47 @@ class LedgerViewModel(
             }
             val (resolvedAccountId, resolvedAccountName) = if (effectiveStatus == ContributionStatus.PAGADO) {
                 PaymentContribution.DIRECT_PAID_ACCOUNT_ID to PaymentContribution.DIRECT_PAID_ACCOUNT_NAME
+            } else if (!accountId.isNullOrBlank() && !accountId.equals(PaymentContribution.DIRECT_PAID_ACCOUNT_ID, ignoreCase = true)) {
+                val matchedAcc = currentData?.cashAccountsSummary?.accounts?.find { it.account.id == accountId }?.account
+                val cleanAccName = accountName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: matchedAcc?.name
+                    ?: PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME
+                accountId.trim() to cleanAccName
             } else if (existingPlanUi != null) {
-                resolvePreferredContributionAccount(existingPlanUi, null, null)
+                resolvePreferredContributionAccount(existingPlanUi, accountId, accountName)
             } else {
                 val firstAcc = currentData?.cashAccountsSummary?.accounts?.firstOrNull()?.account
                 if (firstAcc != null) {
                     firstAcc.id to firstAcc.name
                 } else {
                     PaymentContribution.DEFAULT_CASH_ACCOUNT_ID to PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME
+                }
+            }
+
+            if (effectiveStatus == ContributionStatus.EN_CAJA) {
+                val tempPlanUi = existingPlanUi ?: PaymentPlanUiModel(
+                    plan = basePlan,
+                    contributions = emptyList(),
+                    paidAmount = existingPaidSum,
+                    remainingAmount = (basePlan.totalAmount - existingPaidSum).coerceAtLeast(0.0),
+                    isCompleted = false,
+                    isMarkedAsPaid = false,
+                    hasStartedCycle = true,
+                    businessDaysRemaining = 1,
+                    rawDailyAmount = amount,
+                    recommendedContributionRounded10 = amount,
+                    hasContributedToday = false,
+                    todayContributedAmount = 0.0,
+                    todayPromptAmount = amount,
+                    trafficLightIndicators = emptyList(),
+                    dueYear = resolvedYear,
+                    dueWeekOfYear = resolvedWeek
+                )
+                val suggestedSlot = resolveOrSuggestWalletFolderSlotForEnCaja(planUi = tempPlanUi)
+                resolvedFolderSlotForBanner = suggestedSlot
+                if (basePlan.normalizedWalletFolderSlot.isEmpty() && suggestedSlot.isNotEmpty()) {
+                    autoReleasedStaleFolderPlanIds.remove(basePlan.id)
+                    folderSlotToPersist = suggestedSlot
                 }
             }
 
@@ -2721,7 +2771,8 @@ class LedgerViewModel(
             }
             val updatedPlan = basePlan.copy(
                 paidAmount = newTotalPaidForSync,
-                status = nextStatus
+                status = nextStatus,
+                walletFolderSlot = folderSlotToPersist ?: basePlan.walletFolderSlot
             )
             updatedPlanForSync = updatedPlan
 
@@ -2797,7 +2848,13 @@ class LedgerViewModel(
         val planLabel = resolvedPlanForSync?.displayLabel
             ?: PaymentPlan.formatAutoPayrollPlanName(resolvedYear, resolvedWeek)
         val statusSuffix = if (effectiveStatus == ContributionStatus.EN_CAJA) " (En caja)" else ""
-        postBanner("¡${movementType.label} de $${formatAmount(amount)}$statusSuffix guardado en $planLabel!")
+        val folderSuffix = if (effectiveStatus == ContributionStatus.EN_CAJA && resolvedFolderSlotForBanner.isNotEmpty()) {
+            " • Hoja $resolvedFolderSlotForBanner"
+        } else {
+            ""
+        }
+        val empSuffix = if (employee != null) " • ${employee.name}" else ""
+        postBanner("¡${movementType.label} de $${formatAmount(amount)}$statusSuffix$empSuffix guardado en $planLabel$folderSuffix!")
 
         val syncPlan = resolvedPlanForSync ?: return
         val syncContrib = optContribForSync ?: return
@@ -2816,7 +2873,8 @@ class LedgerViewModel(
                 accountId = syncContrib.accountId,
                 accountName = syncContrib.accountName,
                 contributionId = contribId,
-                contributionStatus = effectiveStatus
+                contributionStatus = effectiveStatus,
+                walletFolderSlot = folderSlotToPersist
             )
             if (contribRes.isSuccess) {
                 commitAndReleaseTempContributions(upserted = mapOf(contribId to syncContrib))
@@ -2889,13 +2947,29 @@ class LedgerViewModel(
                 { it.id },
                 CONTRIBUTION_COMPARATOR
             )
+            val matchedEmpForRecord = _employees.value.find { emp ->
+                emp.id == normalized.employeeId || emp.name.equals(normalized.employeeName, ignoreCase = true)
+            }
             val enCajaForEmployee = mergedContribs.filter { contrib ->
                 contrib.planId == basePlan.id &&
-                    contrib.payrollEmployeeId == normalized.employeeId &&
+                    (contrib.payrollEmployeeId == normalized.employeeId ||
+                        (matchedEmpForRecord != null && contributionMatchesPayrollEmployee(contrib, matchedEmpForRecord))) &&
                     contrib.resolveStatusForPlan(basePlan) == ContributionStatus.EN_CAJA
             }
             convertedContribsForSync = enCajaForEmployee.map {
-                it.withContributionStatus(ContributionStatus.PAGADO)
+                val baseTagged = if (it.payrollEmployeeId.isBlank() && normalized.employeeId.isNotBlank()) {
+                    it.copy(
+                        note = PaymentContribution.buildPayrollNote(
+                            humanNote = PaymentContribution.cleanStatusMarkers(it.note),
+                            status = ContributionStatus.PAGADO,
+                            employeeId = normalized.employeeId,
+                            movementType = it.payrollMovementType ?: PaymentContribution.PayrollMovementType.ABONO
+                        )
+                    )
+                } else {
+                    it
+                }
+                baseTagged.withContributionStatus(ContributionStatus.PAGADO)
             }
             val convertedEnCajaSum = convertedContribsForSync.sumOf { it.amount }
             val contribDelta = (normalized.netPay - convertedEnCajaSum).coerceAtLeast(0.0)
@@ -2931,6 +3005,17 @@ class LedgerViewModel(
                 _optimisticallyUpsertedContributions.update { it + contribUpdatesMap }
             }
 
+            val convertedIds = convertedContribsForSync.mapTo(HashSet()) { it.id }
+            val remainingEnCajaOnPlan = mergedContribs
+                .filter { it.planId == basePlan.id && it.id !in convertedIds }
+                .filter { it.resolveStatusForPlan(basePlan) == ContributionStatus.EN_CAJA }
+                .sumOf { it.amount }
+            val shouldReleaseFolderOnSave = remainingEnCajaOnPlan <= 0.009 &&
+                basePlan.normalizedWalletFolderSlot.isNotEmpty()
+            if (shouldReleaseFolderOnSave) {
+                sessionManuallyAssignedFolderPlanIds.remove(basePlan.id)
+            }
+
             newTotalPaidForSync = existingPaidSum + contribDelta
             val nextStatus = when {
                 basePlan.status == PaymentPlanStatus.PAID.name -> PaymentPlanStatus.PAID.name
@@ -2939,7 +3024,8 @@ class LedgerViewModel(
             }
             val updatedPlan = basePlan.copy(
                 paidAmount = newTotalPaidForSync,
-                status = nextStatus
+                status = nextStatus,
+                walletFolderSlot = if (shouldReleaseFolderOnSave) "" else basePlan.walletFolderSlot
             )
             updatedPlanForSync = updatedPlan
             _optimisticallyUpsertedPlans.update { it + (updatedPlan.id to updatedPlan) }
@@ -3013,11 +3099,14 @@ class LedgerViewModel(
                 if (createdNewPlan) {
                     repository.createPaymentPlansBatch(listOf(syncPlan))
                 }
-                convertedContribsForSync.forEach { converted ->
+                val shouldClearFolderInRepo = updatedPlanForSync?.walletFolderSlot.isNullOrEmpty() &&
+                    syncPlan.normalizedWalletFolderSlot.isNotEmpty()
+                convertedContribsForSync.forEachIndexed { idx, converted ->
                     repository.updatePaymentContribution(
                         plan = syncPlan,
                         updatedContribution = converted,
-                        newTotalPaid = newTotalPaidForSync
+                        newTotalPaid = newTotalPaidForSync,
+                        clearWalletFolderSlot = shouldClearFolderInRepo && idx == convertedContribsForSync.lastIndex
                     )
                 }
                 liqContribForSync?.let { liq ->
@@ -3250,6 +3339,12 @@ class LedgerViewModel(
                     rec.employeeName.trim().lowercase() in activeNames
             }
 
+            val existingPlan = mergedPlans.find { it.id == autoId } ?: mergedPlans.find { p ->
+                PaymentPlan.isDirectPayPlanName("${p.name} ${p.displayLabel}") &&
+                    LedgerTransaction.computeYearAndWeek(p.dueDateMillis) == (year to weekOfYear)
+            }
+            val targetPlanIdForContribs = existingPlan?.id ?: autoId
+
             val isCurr = (year == nowY && weekOfYear == nowW)
             val computedTarget = computeWeeklyPayrollTargetAmount(
                 year = year,
@@ -3257,7 +3352,7 @@ class LedgerViewModel(
                 activeEmployees = activeEmployees,
                 weekReceipts = weekReceipts,
                 isCurrentWeek = isCurr,
-                weekContributions = mergedContribs.filter { it.planId == autoId }
+                weekContributions = mergedContribs.filter { it.planId == targetPlanIdForContribs }
             )
 
             val allActiveEmployeesPaid = activeEmployees.isNotEmpty() &&
@@ -3266,11 +3361,6 @@ class LedgerViewModel(
                         it.employeeId == emp.id || it.employeeName.equals(emp.name, ignoreCase = true)
                     }
                 }
-
-            val existingPlan = mergedPlans.find { it.id == autoId } ?: mergedPlans.find { p ->
-                PaymentPlan.isDirectPayPlanName("${p.name} ${p.displayLabel}") &&
-                    LedgerTransaction.computeYearAndWeek(p.dueDateMillis) == (year to weekOfYear)
-            }
 
             val desiredLabel = PaymentPlan.formatAutoPayrollPlanName(year, weekOfYear, nowMillis)
             val (monNoon, satNoon) = PaymentPlan.computeWeekMondayToSaturdayNoonMillis(year, weekOfYear)
@@ -5745,26 +5835,322 @@ class LedgerViewModel(
         allowOverwriteExisting = false
     )
 
-    fun deliverEnCajaContributions(planUi: PaymentPlanUiModel) {
-        val enCajaContribs = planUi.contributions.filter { contrib ->
+    private fun resolveEffectiveContributionAccountId(
+        contrib: PaymentContribution,
+        validAccountIds: Set<String>
+    ): String {
+        val rawId = contrib.accountId.trim().ifBlank { PaymentContribution.DEFAULT_CASH_ACCOUNT_ID }
+        return if (rawId in validAccountIds) rawId else PaymentContribution.DEFAULT_CASH_ACCOUNT_ID
+    }
+
+    private fun resolveCurrentValidAccountsMap(): Map<String, FinancialAccount> {
+        val currentData = (_dashboardState.value as? UiState.Success)?.data
+            ?: cachedDashboardByUser[currentUserId]
+        val fromSummary = currentData?.cashAccountsSummary?.accounts?.map { it.account }.orEmpty()
+        val effective = fromSummary.ifEmpty { FinancialAccount.defaultPresetAccounts(currentUserId) }
+        return effective.associateBy { it.id }
+    }
+
+    /**
+     * Atomically transfers reserved (EN_CAJA) funds inside a payment plan from one account to another
+     * (e.g. $5,000 from Efectivo -> BBVA inside Aveo 2025 [ 15 / 61 ]).
+     * Updates or splits the underlying EN_CAJA contributions in a single Firestore WriteBatch so that:
+     * - The plan's total paid/reserved amount remains 100% invariant.
+     * - "Ubicación en caja" in the plan detail reflects the exact split immediately.
+     * - "¿Dónde está el dinero?" (CashAccountsSummary) deducts from origin and adds to destination with zero drift.
+     */
+    fun transferPlanFundsBetweenAccounts(
+        planUi: PaymentPlanUiModel,
+        fromAccountId: String,
+        toAccount: FinancialAccount,
+        requestedAmount: Double,
+        note: String = ""
+    ) {
+        if (planUi.isMarkedAsPaid || planUi.plan.status == PaymentPlanStatus.PAID.name) return
+        val accountsById = resolveCurrentValidAccountsMap()
+        val validAccountIds = accountsById.keys + toAccount.id
+        val resolvedFromId = fromAccountId.trim().ifBlank { PaymentContribution.DEFAULT_CASH_ACCOUNT_ID }
+            .let { if (it in validAccountIds) it else PaymentContribution.DEFAULT_CASH_ACCOUNT_ID }
+        val resolvedToId = toAccount.id.trim()
+        if (resolvedToId.isBlank() || resolvedFromId == resolvedToId) return
+
+        val fromAccountName = accountsById[resolvedFromId]?.name
+            ?: PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME
+        val toAccountName = toAccount.name.trim().ifBlank { PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME }
+
+        val sourceContribs = planUi.contributions.filter { contrib ->
             contrib.id.isNotBlank() &&
+                contrib.amount > 0.009 &&
+                contrib.resolveStatusForPlan(planUi.plan) == ContributionStatus.EN_CAJA &&
+                resolveEffectiveContributionAccountId(contrib, validAccountIds) == resolvedFromId
+        }
+        val availableInSource = kotlin.math.round(sourceContribs.sumOf { it.amount } * 100.0) / 100.0
+        val targetAmount = kotlin.math.round(requestedAmount.coerceAtMost(availableInSource) * 100.0) / 100.0
+        if (targetAmount <= 0.009 || sourceContribs.isEmpty()) return
+
+        // Prefer an exact-amount contribution first to avoid unnecessary splits; otherwise FIFO (oldest first).
+        val exactMatch = sourceContribs.firstOrNull { kotlin.math.abs(it.amount - targetAmount) <= 0.009 }
+        val orderedCandidates = buildList {
+            if (exactMatch != null) add(exactMatch)
+            sourceContribs
+                .filter { it.id != exactMatch?.id }
+                .sortedWith(compareBy<PaymentContribution> { it.dateMillis }.thenBy { it.id })
+                .forEach { add(it) }
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val customNote = note.trim()
+        val updatedContribs = mutableListOf<PaymentContribution>()
+        val createdContribs = mutableListOf<PaymentContribution>()
+        var remainingToMove = targetAmount
+        var actualMoved = 0.0
+
+        for (contrib in orderedCandidates) {
+            if (remainingToMove <= 0.009) break
+            val contribAmt = kotlin.math.round(contrib.amount * 100.0) / 100.0
+            if (contribAmt <= remainingToMove + 0.009 || (contribAmt - remainingToMove) <= 0.009) {
+                val cleanBase = PaymentContribution.cleanStatusMarkers(contrib.note)
+                val nextHumanNote = when {
+                    customNote.isNotBlank() -> customNote
+                    cleanBase.isNotBlank() -> cleanBase
+                    else -> "Traspaso de $fromAccountName a $toAccountName"
+                }
+                val movedContrib = contrib.copy(
+                    note = PaymentContribution.buildPayrollNote(
+                        humanNote = nextHumanNote,
+                        status = ContributionStatus.EN_CAJA,
+                        employeeId = contrib.payrollEmployeeId.takeIf { it.isNotBlank() },
+                        movementType = contrib.payrollMovementType
+                    ),
+                    accountId = resolvedToId,
+                    accountName = toAccountName
+                )
+                updatedContribs.add(movedContrib)
+                actualMoved = kotlin.math.round((actualMoved + contribAmt) * 100.0) / 100.0
+                remainingToMove = kotlin.math.round((remainingToMove - contribAmt).coerceAtLeast(0.0) * 100.0) / 100.0
+            } else {
+                val takeAmt = kotlin.math.round(remainingToMove * 100.0) / 100.0
+                val keepAmt = kotlin.math.round((contribAmt - takeAmt) * 100.0) / 100.0
+                if (takeAmt > 0.009 && keepAmt > 0.009) {
+                    val keptContrib = contrib.copy(
+                        amount = keepAmt,
+                        accountId = resolvedFromId,
+                        accountName = fromAccountName
+                    )
+                    val cleanBase = PaymentContribution.cleanStatusMarkers(contrib.note)
+                    val splitHumanNote = when {
+                        customNote.isNotBlank() -> customNote
+                        cleanBase.isNotBlank() -> "$cleanBase (Traspaso a $toAccountName)".take(140)
+                        else -> "Traspaso de $fromAccountName a $toAccountName"
+                    }
+                    val splitId = "trf_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    val movedSplitContrib = PaymentContribution(
+                        id = splitId,
+                        userId = currentUserId.ifBlank { contrib.userId },
+                        planId = planUi.plan.id,
+                        amount = takeAmt,
+                        dateMillis = nowMs,
+                        note = PaymentContribution.buildPayrollNote(
+                            humanNote = splitHumanNote,
+                            status = ContributionStatus.EN_CAJA,
+                            employeeId = contrib.payrollEmployeeId.takeIf { it.isNotBlank() },
+                            movementType = contrib.payrollMovementType
+                        ),
+                        accountId = resolvedToId,
+                        accountName = toAccountName
+                    )
+                    updatedContribs.add(keptContrib)
+                    createdContribs.add(movedSplitContrib)
+                    actualMoved = kotlin.math.round((actualMoved + takeAmt) * 100.0) / 100.0
+                    remainingToMove = 0.0
+                }
+            }
+        }
+
+        if (actualMoved <= 0.009 || (updatedContribs.isEmpty() && createdContribs.isEmpty())) return
+
+        val optimisticMap = (updatedContribs + createdContribs).associateBy { it.id }
+        _optimisticallyUpsertedContributions.update { it + optimisticMap }
+        refreshDashboardStateImmediate()
+        postBanner(
+            "Traspaso realizado: $${formatAmount(actualMoved)} de $fromAccountName a $toAccountName"
+        )
+
+        launchSyncTask {
+            val result = repository.applyPlanContributionsBatch(
+                updatedContributions = updatedContribs,
+                createdContributions = createdContribs
+            )
+            if (result.isSuccess) {
+                commitAndReleaseTempContributions(upserted = optimisticMap)
+            } else {
+                _optimisticallyUpsertedContributions.update { it - optimisticMap.keys }
+                refreshDashboardStateImmediate()
+                postBanner(result.exceptionOrNull()?.localizedMessage ?: "Error al transferir fondos entre cuentas")
+            }
+        }
+    }
+
+    fun deliverEnCajaContributions(planUi: PaymentPlanUiModel) {
+        deliverPartialOrFullEnCajaContributions(
+            planUi = planUi,
+            sourceAccountId = null,
+            requestedAmount = null,
+            note = ""
+        )
+    }
+
+    /**
+     * Marks all or part of a payment plan's EN_CAJA funds (optionally scoped to a specific account)
+     * as delivered/paid (ContributionStatus.PAGADO).
+     * Automatically deducts the delivered amount from the corresponding account in CashAccountsSummary
+     * and releases the notebook folder slot ONLY when zero EN_CAJA remains on the plan.
+     */
+    fun deliverPartialOrFullEnCajaContributions(
+        planUi: PaymentPlanUiModel,
+        sourceAccountId: String? = null,
+        requestedAmount: Double? = null,
+        note: String = ""
+    ) {
+        val accountsById = resolveCurrentValidAccountsMap()
+        val validAccountIds = accountsById.keys
+
+        val allPlanEnCaja = planUi.contributions.filter { contrib ->
+            contrib.id.isNotBlank() &&
+                contrib.amount > 0.009 &&
                 contrib.resolveStatusForPlan(planUi.plan) == ContributionStatus.EN_CAJA
         }
-        if (enCajaContribs.isEmpty()) return
+        if (allPlanEnCaja.isEmpty()) return
 
-        val updatedContribs = enCajaContribs.map { contrib ->
-            contrib.withContributionStatus(status = ContributionStatus.PAGADO)
+        val resolvedSourceId = sourceAccountId?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            if (raw in validAccountIds) raw else PaymentContribution.DEFAULT_CASH_ACCOUNT_ID
         }
-        val totalDelivered = enCajaContribs.sumOf { it.amount }
-        val optimisticMap = updatedContribs.associateBy { it.id }
-        val payrollExpensesToSync = updatedContribs.mapNotNull { contrib ->
-            buildDirectPaidPayrollExpenseIfNeeded(
-                plan = planUi.plan,
-                contribution = contrib,
-                status = ContributionStatus.PAGADO
-            )
+        val eligibleContribs = if (resolvedSourceId == null) {
+            allPlanEnCaja
+        } else {
+            allPlanEnCaja.filter { contrib ->
+                resolveEffectiveContributionAccountId(contrib, validAccountIds) == resolvedSourceId
+            }
         }
-        val releasedFolderSlot = planUi.plan.normalizedWalletFolderSlot
+        if (eligibleContribs.isEmpty()) return
+
+        val availableInSource = kotlin.math.round(eligibleContribs.sumOf { it.amount } * 100.0) / 100.0
+        val targetAmount = kotlin.math.round(
+            (requestedAmount ?: availableInSource).coerceAtMost(availableInSource) * 100.0
+        ) / 100.0
+        if (targetAmount <= 0.009) return
+
+        val exactMatch = eligibleContribs.firstOrNull { kotlin.math.abs(it.amount - targetAmount) <= 0.009 }
+        val orderedCandidates = buildList {
+            if (exactMatch != null) add(exactMatch)
+            eligibleContribs
+                .filter { it.id != exactMatch?.id }
+                .sortedWith(compareBy<PaymentContribution> { it.dateMillis }.thenBy { it.id })
+                .forEach { add(it) }
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val customNote = note.trim()
+        val updatedContribs = mutableListOf<PaymentContribution>()
+        val createdContribs = mutableListOf<PaymentContribution>()
+        val deliveredContribsForExpenseSync = mutableListOf<PaymentContribution>()
+        val keptEnCajaContribsForExpenseSync = mutableListOf<PaymentContribution>()
+        var remainingToDeliver = targetAmount
+        var actualDelivered = 0.0
+
+        for (contrib in orderedCandidates) {
+            if (remainingToDeliver <= 0.009) break
+            val contribAmt = kotlin.math.round(contrib.amount * 100.0) / 100.0
+            if (contribAmt <= remainingToDeliver + 0.009 || (contribAmt - remainingToDeliver) <= 0.009) {
+                val paidContrib = contrib.withContributionStatus(status = ContributionStatus.PAGADO).let { base ->
+                    if (customNote.isNotBlank()) {
+                        base.copy(
+                            note = PaymentContribution.buildPayrollNote(
+                                humanNote = customNote,
+                                status = ContributionStatus.PAGADO,
+                                employeeId = contrib.payrollEmployeeId.takeIf { it.isNotBlank() },
+                                movementType = contrib.payrollMovementType
+                            )
+                        )
+                    } else {
+                        base
+                    }
+                }
+                updatedContribs.add(paidContrib)
+                deliveredContribsForExpenseSync.add(paidContrib)
+                actualDelivered = kotlin.math.round((actualDelivered + contribAmt) * 100.0) / 100.0
+                remainingToDeliver = kotlin.math.round((remainingToDeliver - contribAmt).coerceAtLeast(0.0) * 100.0) / 100.0
+            } else {
+                val deliverAmt = kotlin.math.round(remainingToDeliver * 100.0) / 100.0
+                val keepAmt = kotlin.math.round((contribAmt - deliverAmt) * 100.0) / 100.0
+                if (deliverAmt > 0.009 && keepAmt > 0.009) {
+                    val sourceIdForKept = resolveEffectiveContributionAccountId(contrib, validAccountIds)
+                    val sourceNameForKept = accountsById[sourceIdForKept]?.name
+                        ?: contrib.accountName.ifBlank { PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME }
+                    val keptContrib = contrib.copy(
+                        amount = keepAmt,
+                        accountId = sourceIdForKept,
+                        accountName = sourceNameForKept
+                    )
+                    val cleanBase = PaymentContribution.cleanStatusMarkers(contrib.note)
+                    val deliveredHumanNote = when {
+                        customNote.isNotBlank() -> customNote
+                        cleanBase.isNotBlank() -> "$cleanBase (Entregado)".take(140)
+                        else -> "Pago entregado desde $sourceNameForKept"
+                    }
+                    val deliveredSplitId = "del_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    val deliveredSplitContrib = PaymentContribution(
+                        id = deliveredSplitId,
+                        userId = currentUserId.ifBlank { contrib.userId },
+                        planId = planUi.plan.id,
+                        amount = deliverAmt,
+                        dateMillis = nowMs,
+                        note = PaymentContribution.buildPayrollNote(
+                            humanNote = deliveredHumanNote,
+                            status = ContributionStatus.PAGADO,
+                            employeeId = contrib.payrollEmployeeId.takeIf { it.isNotBlank() },
+                            movementType = contrib.payrollMovementType
+                        ),
+                        accountId = PaymentContribution.DIRECT_PAID_ACCOUNT_ID,
+                        accountName = PaymentContribution.DIRECT_PAID_ACCOUNT_NAME
+                    )
+                    updatedContribs.add(keptContrib)
+                    createdContribs.add(deliveredSplitContrib)
+                    keptEnCajaContribsForExpenseSync.add(keptContrib)
+                    deliveredContribsForExpenseSync.add(deliveredSplitContrib)
+                    actualDelivered = kotlin.math.round((actualDelivered + deliverAmt) * 100.0) / 100.0
+                    remainingToDeliver = 0.0
+                }
+            }
+        }
+
+        if (actualDelivered <= 0.009 || (updatedContribs.isEmpty() && createdContribs.isEmpty())) return
+
+        val totalPlanEnCajaBefore = kotlin.math.round(allPlanEnCaja.sumOf { it.amount } * 100.0) / 100.0
+        val remainingPlanEnCajaAfter = kotlin.math.round((totalPlanEnCajaBefore - actualDelivered).coerceAtLeast(0.0) * 100.0) / 100.0
+        val shouldReleaseFolderSlot = remainingPlanEnCajaAfter <= 0.009
+
+        val optimisticMap = (updatedContribs + createdContribs).associateBy { it.id }
+        val payrollExpensesToSync = buildList {
+            deliveredContribsForExpenseSync.forEach { contrib ->
+                buildLinkedPayrollExpenseTx(
+                    plan = planUi.plan,
+                    contribution = contrib,
+                    status = ContributionStatus.PAGADO,
+                    allowOverwriteExisting = true
+                )?.let { add(it) }
+            }
+            keptEnCajaContribsForExpenseSync.forEach { contrib ->
+                buildLinkedPayrollExpenseTx(
+                    plan = planUi.plan,
+                    contribution = contrib,
+                    status = ContributionStatus.EN_CAJA,
+                    allowOverwriteExisting = true
+                )?.let { add(it) }
+            }
+        }
+        val affectedPayrollWeek = resolvePayrollPlanYearAndWeek(planUi)
+        val releasedFolderSlot = if (shouldReleaseFolderSlot) planUi.plan.normalizedWalletFolderSlot else ""
         val planWithReleasedFolder = if (releasedFolderSlot.isNotEmpty() && planUi.plan.id.isNotBlank()) {
             sessionManuallyAssignedFolderPlanIds.remove(planUi.plan.id)
             planUi.plan.copy(walletFolderSlot = "")
@@ -5780,18 +6166,22 @@ class LedgerViewModel(
             _optimisticallyUpsertedTxs.update { it + payrollExpensesToSync.associateBy { tx -> tx.id } }
         }
         refreshDashboardStateImmediate()
+        val sourceSuffix = resolvedSourceId?.let { id ->
+            accountsById[id]?.name?.let { " desde $it" }
+        }.orEmpty()
         val releasedSlotSuffix = if (releasedFolderSlot.isNotEmpty()) {
             " • Hoja $releasedFolderSlot liberada"
         } else {
             ""
         }
         postBanner(
-            "¡Pago entregado! $${formatAmount(totalDelivered)} marcado como pagado en ${planUi.plan.displayLabel}$releasedSlotSuffix"
+            "¡Pago entregado! $${formatAmount(actualDelivered)}$sourceSuffix marcado como pagado$releasedSlotSuffix"
         )
 
         launchSyncTask {
-            val result = repository.markContributionsAsPaidBatch(
+            val result = repository.applyPlanContributionsBatch(
                 updatedContributions = updatedContribs,
+                createdContributions = createdContribs,
                 planIdToReleaseFolderSlot = planWithReleasedFolder?.id
             )
             if (result.isSuccess) {
@@ -5807,6 +6197,9 @@ class LedgerViewModel(
                         _optimisticallyUpsertedTxs.update { it - tx.id }
                         refreshDashboardStateImmediate(deferPatternsToBackground = true)
                     }
+                }
+                affectedPayrollWeek?.let { (y, w) ->
+                    syncWeeklyPayrollPaymentPlan(y, w, allowCreateIfMissing = false)
                 }
             } else {
                 _optimisticallyUpsertedContributions.update { it - optimisticMap.keys }
@@ -6116,7 +6509,8 @@ class LedgerViewModel(
         newNote: String,
         newStatus: ContributionStatus = contribution.contributionStatus,
         newAccountId: String? = null,
-        newAccountName: String? = null
+        newAccountName: String? = null,
+        newEmployeeId: String? = null
     ) {
         if (newAmount <= 0.0) return
         val updatedTotalPaid = if (planUi.contributions.isNotEmpty()) {
@@ -6137,12 +6531,30 @@ class LedgerViewModel(
             requestedAccountId = newAccountId ?: contribution.accountId,
             requestedAccountName = newAccountName ?: contribution.accountName
         )
-        val cleanHumanNote = PaymentContribution.cleanStatusMarkers(newNote).ifBlank { "Aporte editado" }
+        val effectiveEmpId = (newEmployeeId ?: contribution.payrollEmployeeId).trim().takeIf { it.isNotBlank() }
+        val effectiveMovType = contribution.payrollMovementType
+            ?: if (effectiveEmpId != null && isPayrollLinkedPlan(planUi.plan)) {
+                PaymentContribution.PayrollMovementType.ABONO
+            } else {
+                null
+            }
+        val matchedEmpForNote = effectiveEmpId?.let { id -> _employees.value.find { it.id == id } }
+        val cleanHumanNote = PaymentContribution.cleanStatusMarkers(newNote).ifBlank {
+            if (matchedEmpForNote != null) {
+                if (newStatus == ContributionStatus.EN_CAJA) {
+                    "Apartado nómina: ${matchedEmpForNote.name}"
+                } else {
+                    "Pago nómina: ${matchedEmpForNote.name}"
+                }
+            } else {
+                "Aporte editado"
+            }
+        }
         val preservedNote = PaymentContribution.buildPayrollNote(
             humanNote = cleanHumanNote,
             status = newStatus,
-            employeeId = contribution.payrollEmployeeId.takeIf { it.isNotBlank() },
-            movementType = contribution.payrollMovementType
+            employeeId = effectiveEmpId,
+            movementType = effectiveMovType
         )
         val updatedContrib = contribution.copy(
             amount = newAmount,
@@ -6176,7 +6588,7 @@ class LedgerViewModel(
         var siblingExpenseTx: LedgerTransaction? = null
         var linkedPayrollRecordForSync: PayrollRecord? = null
         var linkedEmployeeForSync: EmployeeRecord? = null
-        val affectedPayrollWeek = PaymentPlan.parseAutoPayrollYearAndWeek(planUi.plan.id)
+        val affectedPayrollWeek = resolvePayrollPlanYearAndWeek(planUi)
 
         synchronized(stateLock) {
             if (updatedContrib.id.isNotBlank()) {
@@ -6195,6 +6607,11 @@ class LedgerViewModel(
                 } else {
                     PaymentStatus.PENDING.name
                 }
+                val updatedDetails = buildString {
+                    append(planUi.plan.displayLabel.ifBlank { planUi.plan.name })
+                    if (matchedEmpForNote != null) append(" • ${matchedEmpForNote.name}")
+                    effectiveMovType?.let { append(" • ${it.label}") }
+                }.take(500)
                 siblingExpenseTx = existingTx?.copy(
                     dateMillis = newDateMillis,
                     year = txY,
@@ -6203,7 +6620,8 @@ class LedgerViewModel(
                     amount = newAmount.coerceAtLeast(0.0),
                     grossAmount = newAmount.coerceAtLeast(0.0),
                     paymentStatus = targetPayStatus,
-                    reason = cleanHumanNote.take(200)
+                    reason = cleanHumanNote.take(200),
+                    details = updatedDetails
                 ) ?: buildLinkedPayrollExpenseTx(
                     plan = planUi.plan,
                     contribution = updatedContrib,
@@ -6398,7 +6816,7 @@ class LedgerViewModel(
         var linkedPayrollIdToDelete: String? = null
         var updatedEmployeeForSync: EmployeeRecord? = null
         var linkedTxToDelete: LedgerTransaction? = null
-        val affectedPayrollWeek = PaymentPlan.parseAutoPayrollYearAndWeek(planUi.plan.id)
+        val affectedPayrollWeek = resolvePayrollPlanYearAndWeek(planUi)
 
         synchronized(stateLock) {
             if (contribId.isNotBlank()) {
@@ -6676,22 +7094,26 @@ class LedgerViewModel(
                     null
                 }
 
-                val expenseTx = LedgerTransaction(
-                    id = "tx_pay_liq_$recId",
-                    userId = currentUserId,
-                    type = TransactionType.EXPENSE.name,
-                    dateMillis = nowMs,
-                    year = txY,
-                    weekOfYear = txW,
-                    category = "Nómina",
-                    categoryType = CategoryType.CUSTOM.name,
-                    amount = row.pendingNetPay.coerceAtLeast(0.0),
-                    grossAmount = row.pendingNetPay.coerceAtLeast(0.0),
-                    linkedExpenseReason = planUi.plan.id,
-                    paymentStatus = PaymentStatus.PAID.name,
-                    reason = "Pago nómina: ${emp.name}".take(200),
-                    details = "${planUi.plan.displayLabel} • ${row.daysWorked.toInt()} días trabajados • ${rec.employeeRole}".take(500)
-                )
+                val expenseTx = if (contribDelta > 0.009) {
+                    LedgerTransaction(
+                        id = "tx_pay_liq_$recId",
+                        userId = currentUserId,
+                        type = TransactionType.EXPENSE.name,
+                        dateMillis = nowMs,
+                        year = txY,
+                        weekOfYear = txW,
+                        category = "Nómina",
+                        categoryType = CategoryType.CUSTOM.name,
+                        amount = contribDelta.coerceAtLeast(0.0),
+                        grossAmount = contribDelta.coerceAtLeast(0.0),
+                        linkedExpenseReason = planUi.plan.id,
+                        paymentStatus = PaymentStatus.PAID.name,
+                        reason = "Pago nómina: ${emp.name}".take(200),
+                        details = "${planUi.plan.displayLabel} • ${row.daysWorked.toInt()} días trabajados • ${rec.employeeRole}".take(500)
+                    )
+                } else {
+                    null
+                }
 
                 EmployeePayrollSettlement(
                     record = rec,
@@ -6731,9 +7153,39 @@ class LedgerViewModel(
             }
         }
 
+        val currentDashDataForPaySync = (_dashboardState.value as? UiState.Success)?.data
+            ?: cachedDashboardByUser[currentUserId]
+        val convertedPayrollSiblingTxs = if (isPayrollPlan) {
+            convertedExistingContribs.mapNotNull { converted ->
+                val siblingTxId = "tx_pay_${converted.id}"
+                val existingSibling = currentDashDataForPaySync?.allTransactions?.find { it.id == siblingTxId }
+                existingSibling?.copy(
+                    paymentStatus = PaymentStatus.PAID.name,
+                    amount = converted.amount.coerceAtLeast(0.0),
+                    grossAmount = converted.amount.coerceAtLeast(0.0),
+                    category = "Nómina"
+                ) ?: buildLinkedPayrollExpenseTx(
+                    plan = planUi.plan,
+                    contribution = converted,
+                    status = ContributionStatus.PAGADO,
+                    allowOverwriteExisting = true
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val replacedUntaggedSiblingTxsToDelete = if (isPayrollPlan && replacedUntaggedEnCajaIds.isNotEmpty()) {
+            replacedUntaggedEnCajaIds.mapNotNull { oldContribId ->
+                val oldTxId = "tx_pay_$oldContribId"
+                currentDashDataForPaySync?.allTransactions?.find { it.id == oldTxId }
+            }
+        } else {
+            emptyList()
+        }
+
         val employeeLiqContribs = employeePayrollSettlements.mapNotNull { it.liqContribution }
         val employeeLiqContribsSum = employeeLiqContribs.sumOf { it.amount }
-        val employeeExpenseTxs = employeePayrollSettlements.mapNotNull { it.expenseTx }
+        val employeeExpenseTxs = employeePayrollSettlements.mapNotNull { it.expenseTx } + convertedPayrollSiblingTxs
 
         val allEmployeesAlreadyLiquidated = isPayrollPlan &&
             employeeRows.isNotEmpty() &&
@@ -6818,6 +7270,11 @@ class LedgerViewModel(
             if (optimisticTxsMap.isNotEmpty()) {
                 _optimisticallyUpsertedTxs.update { it + optimisticTxsMap }
             }
+            if (replacedUntaggedSiblingTxsToDelete.isNotEmpty()) {
+                val delTxIds = replacedUntaggedSiblingTxsToDelete.mapTo(HashSet()) { it.id }
+                _optimisticallyDeletedTxIds.update { it + delTxIds }
+                _optimisticallyUpsertedTxs.update { it - delTxIds }
+            }
             _optimisticallyUpsertedPlans.update { it + (paidPlan.id to paidPlan) }
             if (optimisticReceipt != null) {
                 _paymentPlanReceipts.update { it + (planUi.plan.id to optimisticReceipt) }
@@ -6881,6 +7338,12 @@ class LedgerViewModel(
                 val txRes = repository.addTransactionWithSync(tx)
                 if (txRes.isSuccess) {
                     commitAndReleaseTempTransactions(upserted = mapOf(tx.id to tx))
+                }
+            }
+            replacedUntaggedSiblingTxsToDelete.forEach { oldTx ->
+                val delRes = repository.deleteTransaction(oldTx)
+                if (delRes.isSuccess) {
+                    commitAndReleaseTempTransactions(deletedIds = setOf(oldTx.id))
                 }
             }
             val result = repository.markPaymentPlanAsPaid(
@@ -8739,6 +9202,101 @@ class LedgerViewModel(
             return wordRegex.containsMatchIn(cleanNote)
         }
 
+        fun computeEmployeePayrollRow(
+            emp: EmployeeRecord,
+            year: Long,
+            weekOfYear: Long,
+            planContributions: List<Pair<PaymentPlan?, PaymentContribution>>,
+            officialReceipt: PayrollRecord?,
+            isCurrentWeek: Boolean
+        ): EmployeePayrollPlanRow {
+            val dayKeys = listOf("LUN", "MAR", "MIE", "JUE", "VIE", "SAB")
+            val dailyRate = if (emp.dailySalary > 0.0) {
+                emp.dailySalary
+            } else {
+                when (emp.paymentFrequency) {
+                    PaymentFrequencyType.BIWEEKLY.name -> emp.baseSalary / 12.0
+                    PaymentFrequencyType.MONTHLY.name -> emp.baseSalary / 24.0
+                    else -> emp.baseSalary / 6.0
+                }
+            }
+            val wAtt = emp.getAttendanceForWeek(year, weekOfYear, isCurrentWeek = isCurrentWeek)
+            var presentDays = 0
+            var absentDays = 0
+            dayKeys.forEach { k ->
+                when (wAtt[k]) {
+                    AttendanceDayState.PRESENT.name -> presentDays++
+                    AttendanceDayState.ABSENT.name -> absentDays++
+                }
+            }
+            val (baseEarned, effectiveDaysWorked) = when {
+                isCurrentWeek && (presentDays + absentDays) < 6 -> {
+                    val expectedDays = (6 - absentDays).coerceIn(0, 6)
+                    if (absentDays == 0 && emp.baseSalary > 0.0) {
+                        emp.baseSalary to 6.0
+                    } else {
+                        (kotlin.math.round(expectedDays * dailyRate * 100.0) / 100.0) to expectedDays.toDouble()
+                    }
+                }
+                presentDays == 0 && absentDays == 0 && emp.baseSalary > 0.0 -> emp.baseSalary to 6.0
+                presentDays >= 6 && absentDays == 0 && emp.baseSalary > 0.0 -> emp.baseSalary to presentDays.toDouble()
+                else -> (kotlin.math.round(presentDays * dailyRate * 100.0) / 100.0) to presentDays.toDouble()
+            }
+
+            val weekAdvances = emp.getAdvancesForWeek(year, weekOfYear)
+            val weekAdvanceIds = weekAdvances.mapTo(HashSet()) { it.id }
+            val weekAdvancesTotal = weekAdvances.sumOf { it.amount }
+
+            val matchingAbons = planContributions.filter { (_, c) ->
+                contributionMatchesPayrollEmployee(c, emp) &&
+                    c.id !in weekAdvanceIds &&
+                    !c.id.startsWith("liq_") &&
+                    c.payrollMovementType != PaymentContribution.PayrollMovementType.ADELANTO &&
+                    c.payrollMovementType != PaymentContribution.PayrollMovementType.LIQUIDACION
+            }
+            val priorPaidAbons = matchingAbons
+                .filter { (parentPlan, c) -> c.resolveStatusForPlan(parentPlan) == ContributionStatus.PAGADO }
+                .map { it.second }
+            val empEnCajaTotal = kotlin.math.round(
+                matchingAbons
+                    .filter { (parentPlan, c) -> c.resolveStatusForPlan(parentPlan) == ContributionStatus.EN_CAJA }
+                    .sumOf { it.second.amount } * 100.0
+            ) / 100.0
+            val priorPaidAbonsTotal = priorPaidAbons.sumOf { it.amount }
+            val combinedPriorPaid = kotlin.math.round((weekAdvancesTotal + priorPaidAbonsTotal) * 100.0) / 100.0
+            val totalEarned = kotlin.math.round(
+                (baseEarned + emp.bonuses - emp.deductions).coerceAtLeast(0.0) * 100.0
+            ) / 100.0
+            val pendingNetPay = if (officialReceipt != null) {
+                0.0
+            } else {
+                kotlin.math.round((totalEarned - combinedPriorPaid).coerceAtLeast(0.0) * 100.0) / 100.0
+            }
+            val pendingToCover = if (officialReceipt != null) {
+                0.0
+            } else {
+                kotlin.math.round((totalEarned - combinedPriorPaid - empEnCajaTotal).coerceAtLeast(0.0) * 100.0) / 100.0
+            }
+
+            return EmployeePayrollPlanRow(
+                employee = emp,
+                year = year,
+                weekOfYear = weekOfYear,
+                daysWorked = effectiveDaysWorked,
+                dailyRate = dailyRate,
+                baseEarned = baseEarned,
+                totalEarned = totalEarned,
+                weekAttendance = wAtt,
+                weekAdvances = weekAdvances,
+                priorPaidAbons = priorPaidAbons,
+                alreadyPaidTotal = combinedPriorPaid,
+                enCajaTotal = empEnCajaTotal,
+                pendingNetPay = pendingNetPay,
+                pendingToCover = pendingToCover,
+                officialReceipt = officialReceipt
+            )
+        }
+
         fun computePayrollPlanEmployeeRows(
             planUi: PaymentPlanUiModel,
             employees: List<EmployeeRecord>,
@@ -8772,86 +9330,19 @@ class LedgerViewModel(
                 rec.employeeId in activeIds ||
                     rec.employeeName.trim().lowercase() in activeNames
             }
-            val dayKeys = listOf("LUN", "MAR", "MIE", "JUE", "VIE", "SAB")
+            val pairedContribs = planUi.contributions.map { planUi.plan to it }
 
             return activeEmployees.map { emp ->
                 val officialReceipt = existingWeekReceipts.find { rec ->
                     rec.employeeId == emp.id || rec.employeeName.equals(emp.name, ignoreCase = true)
                 }
-                val dailyRate = if (emp.dailySalary > 0.0) {
-                    emp.dailySalary
-                } else {
-                    when (emp.paymentFrequency) {
-                        PaymentFrequencyType.BIWEEKLY.name -> emp.baseSalary / 12.0
-                        PaymentFrequencyType.MONTHLY.name -> emp.baseSalary / 24.0
-                        else -> emp.baseSalary / 6.0
-                    }
-                }
-                val wAtt = emp.getAttendanceForWeek(payYear, payWeek, isCurrentWeek = isCurrWeek)
-                var presentDays = 0
-                var absentDays = 0
-                dayKeys.forEach { k ->
-                    when (wAtt[k]) {
-                        AttendanceDayState.PRESENT.name -> presentDays++
-                        AttendanceDayState.ABSENT.name -> absentDays++
-                    }
-                }
-                val (baseEarned, effectiveDaysWorked) = when {
-                    isCurrWeek && (presentDays + absentDays) < 6 -> {
-                        val expectedDays = (6 - absentDays).coerceIn(0, 6)
-                        if (absentDays == 0 && emp.baseSalary > 0.0) {
-                            emp.baseSalary to 6.0
-                        } else {
-                            (kotlin.math.round(expectedDays * dailyRate * 100.0) / 100.0) to expectedDays.toDouble()
-                        }
-                    }
-                    presentDays == 0 && absentDays == 0 && emp.baseSalary > 0.0 -> emp.baseSalary to 6.0
-                    presentDays >= 6 && absentDays == 0 && emp.baseSalary > 0.0 -> emp.baseSalary to presentDays.toDouble()
-                    else -> (kotlin.math.round(presentDays * dailyRate * 100.0) / 100.0) to presentDays.toDouble()
-                }
-
-                val weekAdvances = emp.getAdvancesForWeek(payYear, payWeek)
-                val weekAdvanceIds = weekAdvances.mapTo(HashSet()) { it.id }
-                val weekAdvancesTotal = weekAdvances.sumOf { it.amount }
-
-                val matchingAbons = planUi.contributions.filter { c ->
-                    contributionMatchesPayrollEmployee(c, emp) &&
-                        c.id !in weekAdvanceIds &&
-                        !c.id.startsWith("liq_") &&
-                        c.payrollMovementType != PaymentContribution.PayrollMovementType.ADELANTO &&
-                        c.payrollMovementType != PaymentContribution.PayrollMovementType.LIQUIDACION
-                }
-                val priorPaidAbons = matchingAbons.filter { c ->
-                    c.resolveStatusForPlan(planUi.plan) == ContributionStatus.PAGADO
-                }
-                val empEnCajaTotal = matchingAbons
-                    .filter { c -> c.resolveStatusForPlan(planUi.plan) == ContributionStatus.EN_CAJA }
-                    .sumOf { it.amount }
-                val priorPaidAbonsTotal = priorPaidAbons.sumOf { it.amount }
-                val combinedPriorPaid = kotlin.math.round((weekAdvancesTotal + priorPaidAbonsTotal) * 100.0) / 100.0
-                val totalEarned = kotlin.math.round(
-                    (baseEarned + emp.bonuses - emp.deductions).coerceAtLeast(0.0) * 100.0
-                ) / 100.0
-                val pendingNetPay = if (officialReceipt != null) {
-                    0.0
-                } else {
-                    kotlin.math.round((totalEarned - combinedPriorPaid).coerceAtLeast(0.0) * 100.0) / 100.0
-                }
-
-                EmployeePayrollPlanRow(
-                    employee = emp,
+                computeEmployeePayrollRow(
+                    emp = emp,
                     year = payYear,
                     weekOfYear = payWeek,
-                    daysWorked = effectiveDaysWorked,
-                    baseEarned = baseEarned,
-                    totalEarned = totalEarned,
-                    weekAttendance = wAtt,
-                    weekAdvances = weekAdvances,
-                    priorPaidAbons = priorPaidAbons,
-                    alreadyPaidTotal = combinedPriorPaid,
-                    enCajaTotal = empEnCajaTotal,
-                    pendingNetPay = pendingNetPay,
-                    officialReceipt = officialReceipt
+                    planContributions = pairedContribs,
+                    officialReceipt = officialReceipt,
+                    isCurrentWeek = isCurrWeek
                 )
             }
         }
@@ -8869,22 +9360,11 @@ class LedgerViewModel(
                 val receipt = weekReceipts.find {
                     it.employeeId == emp.id || it.employeeName.equals(emp.name, ignoreCase = true)
                 }
-                val weekAdvancesTotal = emp.getAdvancesForWeek(year, weekOfYear).sumOf { it.amount }
-                val weekAdvanceIds = emp.getAdvancesForWeek(year, weekOfYear).mapTo(HashSet()) { it.id }
-                val empPaidAbonsTotal = weekContributions
-                    .filter { c ->
-                        contributionMatchesPayrollEmployee(c, emp) &&
-                            c.id !in weekAdvanceIds &&
-                            !c.id.startsWith("liq_") &&
-                            c.payrollMovementType != PaymentContribution.PayrollMovementType.ADELANTO &&
-                            c.payrollMovementType != PaymentContribution.PayrollMovementType.LIQUIDACION &&
-                            c.contributionStatus == ContributionStatus.PAGADO
-                    }
-                    .sumOf { it.amount }
                 if (receipt != null) {
-                    (receipt.netPay + weekAdvancesTotal + empPaidAbonsTotal)
-                        .coerceAtLeast(receipt.basePay + receipt.bonuses - emp.deductions)
+                    (receipt.basePay + receipt.bonuses - emp.deductions)
+                        .coerceAtLeast(receipt.netPay)
                         .coerceAtLeast(receipt.basePay)
+                        .coerceAtLeast(0.0)
                 } else {
                     val dailyRate = if (emp.dailySalary > 0.0) {
                         emp.dailySalary

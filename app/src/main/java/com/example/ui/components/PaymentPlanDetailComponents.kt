@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Savings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +71,7 @@ import java.util.Locale
 @Immutable
 data class PaymentAccountLocationBreakdownItem(
     val key: String,
+    val accountId: String,
     val accountName: String,
     val amount: Double,
     val count: Int,
@@ -86,37 +88,50 @@ data class ContributionHistoryGroup(
     val contributions: List<PaymentContribution>
 )
 
-fun resolveContributionAccountLabel(
+fun resolveContributionAccountIdAndLabel(
     contribution: PaymentContribution,
     accountOptions: List<FinancialAccount>
-): String {
-    return accountOptions.find { it.id == contribution.accountId }?.name?.trim()?.takeIf { it.isNotBlank() }
+): Pair<String, String> {
+    val validById = accountOptions.associateBy { it.id }
+    val rawId = contribution.accountId.trim().ifBlank { PaymentContribution.DEFAULT_CASH_ACCOUNT_ID }
+    val resolvedId = if (validById.isEmpty() || rawId in validById) {
+        rawId
+    } else {
+        PaymentContribution.DEFAULT_CASH_ACCOUNT_ID
+    }
+    val resolvedLabel = validById[resolvedId]?.name?.trim()?.takeIf { it.isNotBlank() }
         ?: contribution.accountName.trim().takeIf {
             it.isNotBlank() && !it.equals(PaymentContribution.DIRECT_PAID_ACCOUNT_NAME, ignoreCase = true)
         }
         ?: PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME
+    return resolvedId to resolvedLabel
 }
+
+fun resolveContributionAccountLabel(
+    contribution: PaymentContribution,
+    accountOptions: List<FinancialAccount>
+): String = resolveContributionAccountIdAndLabel(contribution, accountOptions).second
 
 fun buildPaymentAccountLocationBreakdown(
     contributions: List<PaymentContribution>,
     accountOptions: List<FinancialAccount>
 ): List<PaymentAccountLocationBreakdownItem> {
     if (contributions.isEmpty()) return emptyList()
-    val enCajaByAccount = linkedMapOf<String, MutableList<PaymentContribution>>()
+    val enCajaByAccountId = linkedMapOf<String, Pair<String, MutableList<PaymentContribution>>>()
     contributions
-        .filter { it.contributionStatus == ContributionStatus.EN_CAJA && it.amount > 0.0 }
+        .filter { it.contributionStatus == ContributionStatus.EN_CAJA && it.amount > 0.009 }
         .forEach { contrib ->
-            val label = resolveContributionAccountLabel(contrib, accountOptions)
-            val normalizedKey = label.lowercase(Locale("es", "MX"))
-            val existingKey = enCajaByAccount.keys.firstOrNull { it.lowercase(Locale("es", "MX")) == normalizedKey }
-            val targetKey = existingKey ?: label
-            enCajaByAccount.getOrPut(targetKey) { mutableListOf() }.add(contrib)
+            val (accId, label) = resolveContributionAccountIdAndLabel(contrib, accountOptions)
+            val entry = enCajaByAccountId.getOrPut(accId) { label to mutableListOf() }
+            entry.second.add(contrib)
         }
 
-    return enCajaByAccount.entries
-        .map { (name, items) ->
+    return enCajaByAccountId.entries
+        .map { (accId, pair) ->
+            val (name, items) = pair
             PaymentAccountLocationBreakdownItem(
-                key = "en_caja_${name.lowercase(Locale.ROOT).replace(" ", "_")}",
+                key = "en_caja_${accId.lowercase(Locale.ROOT).replace(" ", "_")}",
+                accountId = accId,
                 accountName = name,
                 amount = items.sumOf { it.amount },
                 count = items.size,
@@ -210,11 +225,16 @@ internal fun accountLocationVisuals(accountName: String, isPaidOut: Boolean): Pa
 @Composable
 fun DetailOverviewAccountBreakdownSection(
     items: List<PaymentAccountLocationBreakdownItem>,
+    canTransfer: Boolean = false,
+    onTransferClick: ((fromAccountId: String) -> Unit)? = null,
+    onDeliverFundsClick: ((sourceAccountId: String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty()) return
 
     val totalInBoxes = remember(items) { items.sumOf { it.amount }.coerceAtLeast(0.01) }
+    val showTransferAction = canTransfer && onTransferClick != null
+    val showDeliverAction = onDeliverFundsClick != null
 
     Surface(
         modifier = modifier
@@ -280,7 +300,16 @@ fun DetailOverviewAccountBreakdownSection(
                         shape = RoundedCornerShape(12.dp),
                         color = Color.White.copy(alpha = 0.10f),
                         border = BorderStroke(1.dp, tint.copy(alpha = 0.40f)),
-                        modifier = Modifier.testTag("detail_location_pill_${item.key}")
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .then(
+                                if (showTransferAction) {
+                                    Modifier.clickable { onTransferClick?.invoke(item.accountId) }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .testTag("detail_location_pill_${item.key}")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -329,6 +358,87 @@ fun DetailOverviewAccountBreakdownSection(
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     fontWeight = FontWeight.Medium,
                                     color = Color.White.copy(alpha = 0.84f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showTransferAction || showDeliverAction) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showTransferAction) {
+                        Surface(
+                            onClick = { onTransferClick?.invoke(items.first().accountId) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF38BDF8).copy(alpha = 0.20f),
+                            border = BorderStroke(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("detail_transfer_funds_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = "Transferir fondos entre cuentas",
+                                    tint = Color(0xFFBAE6FD),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Transferir",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (showDeliverAction) {
+                        Surface(
+                            onClick = {
+                                val defaultSource = if (items.size == 1) items.first().accountId else null
+                                onDeliverFundsClick?.invoke(defaultSource)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF34D399).copy(alpha = 0.20f),
+                            border = BorderStroke(1.dp, Color(0xFF6EE7B7).copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("detail_deliver_partial_funds_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Payments,
+                                    contentDescription = "Marcar aporte como entregado",
+                                    tint = Color(0xFFA7F3D0),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Entregar",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

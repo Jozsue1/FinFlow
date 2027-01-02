@@ -2042,6 +2042,89 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun applyPlanContributionsBatch(
+        updatedContributions: List<PaymentContribution>,
+        createdContributions: List<PaymentContribution> = emptyList(),
+        planIdToReleaseFolderSlot: String? = null
+    ): Result<Unit> {
+        val uid = requireUserId()
+        val validUpdated = updatedContributions.filter { it.id.isNotBlank() && it.amount > 0.009 }.distinctBy { it.id }
+        val validCreated = createdContributions.filter { it.id.isNotBlank() && it.planId.isNotBlank() && it.amount > 0.009 }.distinctBy { it.id }
+        val cleanReleasePlanId = planIdToReleaseFolderSlot?.trim().orEmpty()
+        if (validUpdated.isEmpty() && validCreated.isEmpty() && cleanReleasePlanId.isEmpty()) {
+            return Result.success(Unit)
+        }
+        val userDoc = db.collection("users").document(uid)
+        val contribCollection = userDoc.collection("payment_contributions")
+        val planCollection = userDoc.collection("payment_plans")
+        return try {
+            val allOps = buildList<Pair<Boolean, PaymentContribution>> {
+                validUpdated.forEach { add(false to it) }
+                validCreated.forEach { add(true to it) }
+            }
+            var releasedPlanInBatch = false
+            if (allOps.isNotEmpty()) {
+                allOps.chunked(350).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { (isCreate, contrib) ->
+                        if (isCreate) {
+                            batch.set(
+                                contribCollection.document(contrib.id),
+                                mapOf(
+                                    "userId" to uid,
+                                    "planId" to contrib.planId.trim().take(128),
+                                    "amount" to contrib.amount,
+                                    "dateMillis" to contrib.dateMillis.coerceAtLeast(0L),
+                                    "note" to contrib.note.trim().take(200),
+                                    "accountId" to contrib.accountId.trim().take(128),
+                                    "accountName" to contrib.accountName.trim().take(100),
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        } else {
+                            batch.update(
+                                contribCollection.document(contrib.id),
+                                mapOf(
+                                    "amount" to contrib.amount,
+                                    "dateMillis" to contrib.dateMillis.coerceAtLeast(0L),
+                                    "note" to contrib.note.trim().take(200),
+                                    "accountId" to contrib.accountId.trim().take(128),
+                                    "accountName" to contrib.accountName.trim().take(100),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+                    if (!releasedPlanInBatch && cleanReleasePlanId.isNotEmpty()) {
+                        batch.update(
+                            planCollection.document(cleanReleasePlanId),
+                            mapOf(
+                                "walletFolderSlot" to "",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        releasedPlanInBatch = true
+                    }
+                    batch.commit().awaitWithOfflineSupport()
+                }
+            } else if (cleanReleasePlanId.isNotEmpty()) {
+                planCollection.document(cleanReleasePlanId).update(
+                    mapOf(
+                        "walletFolderSlot" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWithOfflineSupport()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, contribCollection.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deletePaymentContribution(
         plan: PaymentPlan,
         contributionId: String,

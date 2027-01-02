@@ -245,22 +245,11 @@ private data class EmployeeWeekPayrollSnapshot(
     val enCajaAbonosTotal: Double,
     val totalAlreadyPaid: Double,
     val pendingNetToPay: Double,
+    val pendingToCover: Double,
     val officialReceipt: PayrollRecord?
-)
-
-private fun contributionMatchesEmployee(
-    contrib: PaymentContribution,
-    emp: EmployeeRecord
-): Boolean {
-    val taggedEmpId = contrib.payrollEmployeeId
-    if (taggedEmpId.isNotBlank()) {
-        return taggedEmpId == emp.id
-    }
-    val empName = emp.name.trim()
-    if (empName.length < 2) return false
-    val cleanNote = PaymentContribution.cleanStatusMarkers(contrib.note).trim()
-    val wordRegex = Regex("(?i)(?:^|\\W)${Regex.escape(empName)}(?:$|\\W)")
-    return wordRegex.containsMatchIn(cleanNote)
+) {
+    val isFullyCoveredInCaja: Boolean
+        get() = officialReceipt == null && pendingNetToPay > 0.009 && pendingToCover <= 0.009 && enCajaAbonosTotal > 0.009
 }
 
 private fun buildEmployeeWeekPayrollSnapshot(
@@ -268,58 +257,34 @@ private fun buildEmployeeWeekPayrollSnapshot(
     year: Long,
     weekOfYear: Long,
     contribsInWeek: List<Pair<PaymentPlanUiModel, PaymentContribution>>,
-    officialReceipt: PayrollRecord?
+    officialReceipt: PayrollRecord?,
+    isCurrentWeek: Boolean = false
 ): EmployeeWeekPayrollSnapshot {
-    val weekAtt = emp.getAttendanceForWeek(year, weekOfYear, isCurrentWeek = false)
-    val weekAdvances = emp.getAdvancesForWeek(year, weekOfYear)
-    val advancesTotal = weekAdvances.sumOf { it.amount }
-    val advanceIds = weekAdvances.mapTo(HashSet()) { it.id }
-
-    val matchingContribs = contribsInWeek.filter { (_, contrib) ->
-        contributionMatchesEmployee(contrib, emp) &&
-            contrib.id !in advanceIds &&
-            !contrib.id.startsWith("liq_") &&
-            contrib.payrollMovementType != PaymentContribution.PayrollMovementType.ADELANTO &&
-            contrib.payrollMovementType != PaymentContribution.PayrollMovementType.LIQUIDACION
-    }
-
-    val directPaidAbonos = mutableListOf<PaymentContribution>()
-    var enCajaAbonosTotal = 0.0
-    matchingContribs.forEach { (planUi, contrib) ->
-        if (contrib.resolveStatusForPlan(planUi.plan) == ContributionStatus.PAGADO) {
-            directPaidAbonos.add(contrib)
-        } else {
-            enCajaAbonosTotal += contrib.amount
-        }
-    }
-    val directPaidAbonosTotal = directPaidAbonos.sumOf { it.amount }
-
-    val (daysWorked, dailyRate, baseEarned, _) = calculateEstimatedPay(
-        employee = emp,
-        weekAttendanceOverride = weekAtt,
-        weekAdvancesTotal = 0.0
+    val row = LedgerViewModel.computeEmployeePayrollRow(
+        emp = emp,
+        year = year,
+        weekOfYear = weekOfYear,
+        planContributions = contribsInWeek.map { (planUi, contrib) -> planUi.plan to contrib },
+        officialReceipt = officialReceipt,
+        isCurrentWeek = isCurrentWeek
     )
-    val totalEarned = kotlin.math.round((baseEarned + emp.bonuses - emp.deductions).coerceAtLeast(0.0) * 100.0) / 100.0
-    val totalAlreadyPaid = kotlin.math.round((advancesTotal + directPaidAbonosTotal) * 100.0) / 100.0
-    val pendingNetToPay = if (officialReceipt != null) {
-        0.0
-    } else {
-        kotlin.math.round((totalEarned - totalAlreadyPaid).coerceAtLeast(0.0) * 100.0) / 100.0
-    }
+    val advancesTotal = row.weekAdvances.sumOf { it.amount }
+    val directPaidAbonosTotal = row.priorPaidAbons.sumOf { it.amount }
 
     return EmployeeWeekPayrollSnapshot(
-        daysWorked = daysWorked,
-        dailyRate = dailyRate,
-        baseEarned = baseEarned,
-        totalEarned = totalEarned,
-        weekAdvances = weekAdvances,
+        daysWorked = row.daysWorked,
+        dailyRate = row.dailyRate,
+        baseEarned = row.baseEarned,
+        totalEarned = row.totalEarned,
+        weekAdvances = row.weekAdvances,
         advancesTotal = advancesTotal,
-        directPaidAbonos = directPaidAbonos,
+        directPaidAbonos = row.priorPaidAbons,
         directPaidAbonosTotal = directPaidAbonosTotal,
-        enCajaAbonosTotal = enCajaAbonosTotal,
-        totalAlreadyPaid = totalAlreadyPaid,
-        pendingNetToPay = pendingNetToPay,
-        officialReceipt = officialReceipt
+        enCajaAbonosTotal = row.enCajaTotal,
+        totalAlreadyPaid = row.alreadyPaidTotal,
+        pendingNetToPay = row.pendingNetPay,
+        pendingToCover = row.pendingToCover,
+        officialReceipt = row.officialReceipt
     )
 }
 
@@ -776,8 +741,18 @@ fun PayrollScreen(
                 } else {
                     val status = contrib.resolveStatusForPlan(planUi.plan)
                     val movType = contrib.payrollMovementType
-                    val cleanNote = PaymentContribution.cleanStatusMarkers(contrib.note)
-                        .ifBlank { "Pago de ${planUi.plan.displayLabel}" }
+                    val matchedEmp = employeesInWeek.find {
+                        LedgerViewModel.contributionMatchesPayrollEmployee(contrib, it)
+                    }
+                    val rawCleanNote = PaymentContribution.cleanStatusMarkers(contrib.note)
+                    val displayTitle = when {
+                        matchedEmp != null && rawCleanNote.isBlank() ->
+                            if (status == ContributionStatus.EN_CAJA) "Apartado: ${matchedEmp.name}" else "Pago: ${matchedEmp.name}"
+                        matchedEmp != null && !rawCleanNote.contains(matchedEmp.name, ignoreCase = true) ->
+                            "${matchedEmp.name} • $rawCleanNote"
+                        rawCleanNote.isNotBlank() -> rawCleanNote
+                        else -> "Pago de ${planUi.plan.displayLabel}"
+                    }
                     val effectiveStatusLabel = when {
                         movType == PaymentContribution.PayrollMovementType.ADELANTO -> "Adelanto"
                         movType == PaymentContribution.PayrollMovementType.LIQUIDACION -> "Liquidado ✓"
@@ -789,8 +764,11 @@ fun PayrollScreen(
                             year = y,
                             weekOfYear = w,
                             dateMillis = contrib.dateMillis,
-                            title = cleanNote,
-                            subtitle = "Plan: ${planUi.plan.displayLabel} • ${formatShortDate(contrib.dateMillis)}",
+                            title = displayTitle,
+                            subtitle = buildString {
+                                if (matchedEmp != null) append("${matchedEmp.name} • ")
+                                append("Plan: ${planUi.plan.displayLabel} • ${formatShortDate(contrib.dateMillis)}")
+                            },
                             amount = contrib.amount,
                             source = UnifiedPayrollPaymentSource.PLAN_CONTRIBUTION,
                             statusLabel = effectiveStatusLabel,
@@ -1009,7 +987,8 @@ fun PayrollScreen(
                     year = weekSummary.year,
                     weekOfYear = weekSummary.weekOfYear,
                     contribsInWeek = weekSummary.planContributions,
-                    officialReceipt = null
+                    officialReceipt = null,
+                    isCurrentWeek = weekSummary.isCurrentWeek
                 )
                 val record = buildPayrollRecordFromEmployee(
                     emp = emp,
@@ -1061,6 +1040,26 @@ fun PayrollScreen(
 
     // Official Employee Payroll Payment Confirmation Modal
     paymentConfirmationRecord?.let { (record, phone) ->
+        val confirmWeekSummary = weeklyPayrollSummaries.find {
+            it.year == record.year && it.weekOfYear == record.weekOfYear
+        }
+        val confirmEmp = employees.find {
+            it.id == record.employeeId || it.name.equals(record.employeeName, ignoreCase = true)
+        }
+        val confirmEnCajaTotal = if (confirmEmp != null && confirmWeekSummary != null) {
+            buildEmployeeWeekPayrollSnapshot(
+                emp = confirmEmp,
+                year = record.year,
+                weekOfYear = record.weekOfYear,
+                contribsInWeek = confirmWeekSummary.planContributions,
+                officialReceipt = null,
+                isCurrentWeek = confirmWeekSummary.isCurrentWeek
+            ).enCajaAbonosTotal
+        } else {
+            0.0
+        }
+        val confirmAdditionalCash = (record.netPay - confirmEnCajaTotal).coerceAtLeast(0.0)
+
         AlertDialog(
             onDismissRequest = { paymentConfirmationRecord = null },
             icon = {
@@ -1116,6 +1115,18 @@ fun PayrollScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                            if (confirmEnCajaTotal > 0.009) {
+                                Text(
+                                    text = if (confirmAdditionalCash > 0.009) {
+                                        "Incluye $${LedgerViewModel.formatAmount(confirmEnCajaTotal)} apartados en caja + $${LedgerViewModel.formatAmount(confirmAdditionalCash)} adicionales"
+                                    } else {
+                                        "Se entregarán $${LedgerViewModel.formatAmount(confirmEnCajaTotal)} ya apartados en caja"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             HorizontalDivider(
                                 modifier = Modifier.padding(vertical = 4.dp),
                                 color = MaterialTheme.colorScheme.outlineVariant
@@ -1148,7 +1159,7 @@ fun PayrollScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "ℹ️ Se registrará automáticamente como salida de nómina en Gastos.",
+                                text = "ℹ️ Se registrará automáticamente como salida de nómina en Gastos (sin duplicar apartados previos).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(8.dp)
@@ -1192,11 +1203,12 @@ fun PayrollScreen(
             year = selectedYear,
             weekOfYear = selectedWeek,
             contribsInWeek = weekSummaryForAdvance?.planContributions.orEmpty(),
-            officialReceipt = selectedWeekPaidByEmployee[targetEmp.id]
+            officialReceipt = selectedWeekPaidByEmployee[targetEmp.id],
+            isCurrentWeek = (selectedYear == currentYear && selectedWeek == currentWeek)
         )
         PayrollAdvanceDialog(
             employee = targetEmp,
-            currentEstimatedNetPay = empSnap.pendingNetToPay,
+            currentEstimatedNetPay = empSnap.pendingToCover,
             onDismiss = { employeeForAdvanceModal = null },
             onSaveAdvance = { dateMillis, amount, comment ->
                 val cleanComment = comment.trim().ifBlank { "Adelanto de nómina" }
@@ -1227,6 +1239,7 @@ fun PayrollScreen(
         RegisterPayrollPaymentDialog(
             year = targetYear,
             weekOfYear = targetWeek,
+            isCurrentWeek = (targetYear == currentYear && targetWeek == currentWeek),
             availablePayrollPlans = candidatePlans,
             weekContributions = weekSummaryForModal?.planContributions.orEmpty(),
             weekReceipts = weekSummaryForModal?.officialReceipts.orEmpty(),
@@ -1900,19 +1913,20 @@ fun PayrollScreen(
                     val weekMap = remember(emp, selectedYear, selectedWeek) {
                         emp.getAttendanceForWeek(selectedYear, selectedWeek, isCurrentWeek = isCurrSelected)
                     }
-                    val empSnapshot = remember(emp, selectedYear, selectedWeek, selectedWeekSummary, paidRecordThisWeek) {
+                    val empSnapshot = remember(emp, selectedYear, selectedWeek, selectedWeekSummary, paidRecordThisWeek, isCurrSelected) {
                         buildEmployeeWeekPayrollSnapshot(
                             emp = emp,
                             year = selectedYear,
                             weekOfYear = selectedWeek,
                             contribsInWeek = selectedWeekSummary?.planContributions.orEmpty(),
-                            officialReceipt = paidRecordThisWeek
+                            officialReceipt = paidRecordThisWeek,
+                            isCurrentWeek = isCurrSelected
                         )
                     }
                     val daysWorked = empSnapshot.daysWorked
                     val dailyRate = empSnapshot.dailyRate
                     val baseEarned = empSnapshot.baseEarned
-                    val netPay = empSnapshot.pendingNetToPay
+                    val pendingToCover = empSnapshot.pendingToCover
                     val isEmpExpanded = expandedEmployeeKeys[emp.id] ?: false
 
                     val paidBadgeBg = if (isDark) Color(0xFF1F3830) else Color(0xFFDCFCE7)
@@ -1927,7 +1941,7 @@ fun PayrollScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(
                             1.dp,
-                            if (paidRecordThisWeek != null) paidBadgeBorder.copy(alpha = 0.7f)
+                            if (paidRecordThisWeek != null || empSnapshot.isFullyCoveredInCaja) paidBadgeBorder.copy(alpha = 0.7f)
                             else MaterialTheme.colorScheme.outlineVariant
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -1939,7 +1953,7 @@ fun PayrollScreen(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Minimalist Header: Avatar + Name + Days Worked + Net Pay + Chevron
+                            // Minimalist Header: Avatar + Name + Days Worked + Pending Balance + Chevron
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1990,28 +2004,62 @@ fun PayrollScreen(
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                     )
                                                 }
+                                            } else if (empSnapshot.isFullyCoveredInCaja) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = paidBadgeBg,
+                                                    border = BorderStroke(1.dp, paidBadgeBorder)
+                                                ) {
+                                                    Text(
+                                                        text = "En caja ✓",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = paidBadgeText,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                         val effectiveDays = (paidRecordThisWeek?.daysWorked ?: daysWorked).toInt()
+                                        val subtitleLine = buildString {
+                                            append("$effectiveDays / 6 días")
+                                            if (paidRecordThisWeek == null && empSnapshot.enCajaAbonosTotal > 0.009) {
+                                                append(" • En caja $${LedgerViewModel.formatAmount(empSnapshot.enCajaAbonosTotal)}")
+                                            }
+                                        }
                                         Text(
-                                            text = "$effectiveDays / 6 días",
+                                            text = subtitleLine,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (paidRecordThisWeek == null && empSnapshot.enCajaAbonosTotal > 0.009) {
+                                                paidBadgeText
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
 
-                                val dispNet = paidRecordThisWeek?.netPay ?: netPay
+                                val dispAmount = paidRecordThisWeek?.netPay ?: pendingToCover
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "$${LedgerViewModel.formatAmount(dispNet)}",
+                                        text = if (paidRecordThisWeek == null && empSnapshot.isFullyCoveredInCaja) {
+                                            "$0"
+                                        } else {
+                                            "$${LedgerViewModel.formatAmount(dispAmount)}"
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = if (paidRecordThisWeek != null) paidBadgeText else MaterialTheme.colorScheme.primary
+                                        color = if (paidRecordThisWeek != null || empSnapshot.isFullyCoveredInCaja) {
+                                            paidBadgeText
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
                                     )
                                     Icon(
                                         imageVector = if (isEmpExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -2062,68 +2110,95 @@ fun PayrollScreen(
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Column {
-                                                Text(
-                                                    text = "Día",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = "$${LedgerViewModel.formatAmount(dailyRate)}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontWeight = FontWeight.Bold
-                                                )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column {
+                                                    Text(
+                                                        text = "Día",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        text = "$${LedgerViewModel.formatAmount(dailyRate)}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                Column {
+                                                    Text(
+                                                        text = "Devengado",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        text = "$${LedgerViewModel.formatAmount(paidRecordThisWeek?.basePay ?: baseEarned)}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                Column {
+                                                    Text(
+                                                        text = "Pagado/Adel.",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    val totalDed = paidRecordThisWeek?.deductions
+                                                        ?: (emp.deductions + empSnapshot.totalAlreadyPaid)
+                                                    Text(
+                                                        text = "-$${LedgerViewModel.formatAmount(totalDed)}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (totalDed > 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                                Column(horizontalAlignment = Alignment.End) {
+                                                    Text(
+                                                        text = "Bonos",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    val totalBon = paidRecordThisWeek?.bonuses ?: emp.bonuses
+                                                    Text(
+                                                        text = "+$${LedgerViewModel.formatAmount(totalBon)}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                             }
-                                            Column {
-                                                Text(
-                                                    text = "Devengado",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = "$${LedgerViewModel.formatAmount(paidRecordThisWeek?.basePay ?: baseEarned)}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            Column {
-                                                Text(
-                                                    text = "Pagado/Adel.",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                val totalDed = paidRecordThisWeek?.deductions
-                                                    ?: (emp.deductions + empSnapshot.totalAlreadyPaid)
-                                                Text(
-                                                    text = "-$${LedgerViewModel.formatAmount(totalDed)}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (totalDed > 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text(
-                                                    text = "Bonos",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                val totalBon = paidRecordThisWeek?.bonuses ?: emp.bonuses
-                                                Text(
-                                                    text = "+$${LedgerViewModel.formatAmount(totalBon)}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
+                                            if (paidRecordThisWeek == null && empSnapshot.enCajaAbonosTotal > 0.009) {
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Apartado en caja: -$${LedgerViewModel.formatAmount(empSnapshot.enCajaAbonosTotal)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = paidBadgeText
+                                                    )
+                                                    Text(
+                                                        text = "Por cubrir: $${LedgerViewModel.formatAmount(pendingToCover)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -3405,7 +3480,8 @@ private fun WeeklyPayrollDetailWindow(
                                     year = summary.year,
                                     weekOfYear = summary.weekOfYear,
                                     contribsInWeek = summary.planContributions,
-                                    officialReceipt = receipt
+                                    officialReceipt = receipt,
+                                    isCurrentWeek = summary.isCurrentWeek
                                 )
 
                                 Surface(
@@ -3429,11 +3505,18 @@ private fun WeeklyPayrollDetailWindow(
                                             )
                                             val subText = if (receipt != null) {
                                                 "Liquidado: $${LedgerViewModel.formatAmount(receipt.netPay)} • ${receipt.daysWorked.toInt()} días"
+                                            } else if (empSnap.isFullyCoveredInCaja) {
+                                                "${empSnap.daysWorked.toInt()} días asist. • En caja ✓ ($${LedgerViewModel.formatAmount(empSnap.enCajaAbonosTotal)})"
                                             } else {
-                                                "${empSnap.daysWorked.toInt()} días asist. • Resta: $${LedgerViewModel.formatAmount(empSnap.pendingNetToPay)}" +
-                                                    if (empSnap.totalAlreadyPaid > 0.0) {
-                                                        " (Pagado -$${LedgerViewModel.formatAmount(empSnap.totalAlreadyPaid)})"
-                                                    } else ""
+                                                buildString {
+                                                    append("${empSnap.daysWorked.toInt()} días asist. • Resta: $${LedgerViewModel.formatAmount(empSnap.pendingToCover)}")
+                                                    if (empSnap.enCajaAbonosTotal > 0.009) {
+                                                        append(" • En caja $${LedgerViewModel.formatAmount(empSnap.enCajaAbonosTotal)}")
+                                                    }
+                                                    if (empSnap.totalAlreadyPaid > 0.009) {
+                                                        append(" (Pagado -$${LedgerViewModel.formatAmount(empSnap.totalAlreadyPaid)})")
+                                                    }
+                                                }
                                             }
                                             Text(
                                                 text = subText,
@@ -3664,6 +3747,7 @@ private fun UnifiedPayrollPaymentCard(
 private fun RegisterPayrollPaymentDialog(
     year: Long,
     weekOfYear: Long,
+    isCurrentWeek: Boolean = false,
     availablePayrollPlans: List<PaymentPlanUiModel>,
     weekContributions: List<Pair<PaymentPlanUiModel, PaymentContribution>>,
     weekReceipts: List<PayrollRecord>,
@@ -3680,6 +3764,25 @@ private fun RegisterPayrollPaymentDialog(
         logAsExpense: Boolean
     ) -> Unit
 ) {
+    val defaultEmpWithSnap = remember(activeEmployees, year, weekOfYear, isCurrentWeek, weekContributions, weekReceipts) {
+        val pairs = activeEmployees.map { emp ->
+            val rec = weekReceipts.find {
+                it.employeeId == emp.id || it.employeeName.equals(emp.name, ignoreCase = true)
+            }
+            emp to buildEmployeeWeekPayrollSnapshot(
+                emp = emp,
+                year = year,
+                weekOfYear = weekOfYear,
+                contribsInWeek = weekContributions,
+                officialReceipt = rec,
+                isCurrentWeek = isCurrentWeek
+            )
+        }
+        pairs.firstOrNull { (_, snap) -> snap.officialReceipt == null && snap.pendingToCover > 0.009 }
+            ?: pairs.firstOrNull { (_, snap) -> snap.officialReceipt == null }
+            ?: pairs.firstOrNull()
+    }
+
     var movementTypeName by rememberSaveable {
         mutableStateOf(PaymentContribution.PayrollMovementType.ABONO.name)
     }
@@ -3694,24 +3797,31 @@ private fun RegisterPayrollPaymentDialog(
     var selectedPlanId by rememberSaveable(availablePayrollPlans) {
         mutableStateOf(availablePayrollPlans.firstOrNull()?.plan?.id.orEmpty())
     }
-    var selectedEmployeeId by rememberSaveable { mutableStateOf("") }
+    var selectedEmployeeId by rememberSaveable(year, weekOfYear, activeEmployees.size) {
+        mutableStateOf(defaultEmpWithSnap?.first?.id.orEmpty())
+    }
     var selectedStatus by rememberSaveable { mutableStateOf(ContributionStatus.PAGADO) }
     var logAsExpense by rememberSaveable { mutableStateOf(true) }
     var selectedDateMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
-    var amountStr by rememberSaveable { mutableStateOf("") }
-    var conceptStr by rememberSaveable { mutableStateOf("") }
+    var amountStr by rememberSaveable(year, weekOfYear) {
+        mutableStateOf(defaultEmpWithSnap?.second?.pendingToCover?.let { formatEditablePayrollAmount(it) }.orEmpty())
+    }
+    var conceptStr by rememberSaveable(year, weekOfYear) {
+        mutableStateOf(defaultEmpWithSnap?.first?.let { "Pago nómina: ${it.name}" }.orEmpty())
+    }
 
     val selectedPlanUi = remember(availablePayrollPlans, selectedPlanId) {
         availablePayrollPlans.find { it.plan.id == selectedPlanId } ?: availablePayrollPlans.firstOrNull()
     }
     val selectedEmployee = remember(activeEmployees, selectedEmployeeId) {
-        activeEmployees.find { it.id == selectedEmployeeId }
+        activeEmployees.find { it.id == selectedEmployeeId } ?: activeEmployees.firstOrNull()
     }
     val selectedEmpSnapshot = remember(
         selectedEmployee,
         year,
         weekOfYear,
+        isCurrentWeek,
         weekContributions,
         weekReceipts
     ) {
@@ -3724,7 +3834,8 @@ private fun RegisterPayrollPaymentDialog(
                 year = year,
                 weekOfYear = weekOfYear,
                 contribsInWeek = weekContributions,
-                officialReceipt = empReceipt
+                officialReceipt = empReceipt,
+                isCurrentWeek = isCurrentWeek
             )
         }
     }
@@ -3886,13 +3997,13 @@ private fun RegisterPayrollPaymentDialog(
                     }
                 }
 
-                // Employee Selector Chips (calculates attendance earned - advances - prior payments)
+                // Employee Selector Chips (required whenever employees exist so every movement is synced to an employee)
                 if (activeEmployees.isNotEmpty()) {
                     Text(
                         text = if (movementType == PaymentContribution.PayrollMovementType.ADELANTO) {
-                            "Selecciona el Empleado"
+                            "Selecciona el Empleado (obligatorio)"
                         } else {
-                            "Empleado (calcula salario según asistencia)"
+                            "Empleado vinculado (calcula saldo según asistencia y apartados)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -3902,16 +4013,8 @@ private fun RegisterPayrollPaymentDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        FilterChip(
-                            selected = selectedEmployeeId.isBlank(),
-                            onClick = {
-                                selectedEmployeeId = ""
-                                conceptStr = ""
-                            },
-                            label = { Text("General") }
-                        )
                         activeEmployees.forEach { emp ->
-                            val isEmpSelected = selectedEmployeeId == emp.id
+                            val isEmpSelected = selectedEmployee?.id == emp.id
                             FilterChip(
                                 selected = isEmpSelected,
                                 onClick = {
@@ -3924,14 +4027,18 @@ private fun RegisterPayrollPaymentDialog(
                                         year = year,
                                         weekOfYear = weekOfYear,
                                         contribsInWeek = weekContributions,
-                                        officialReceipt = empReceipt
+                                        officialReceipt = empReceipt,
+                                        isCurrentWeek = isCurrentWeek
                                     )
-                                    conceptStr = if (movementType == PaymentContribution.PayrollMovementType.ADELANTO) {
-                                        "Adelanto: ${emp.name}"
-                                    } else {
-                                        "Pago nómina: ${emp.name}"
+                                    conceptStr = when {
+                                        movementType == PaymentContribution.PayrollMovementType.ADELANTO ->
+                                            "Adelanto: ${emp.name}"
+                                        effectiveStatus == ContributionStatus.EN_CAJA ->
+                                            "Apartado nómina: ${emp.name}"
+                                        else ->
+                                            "Pago nómina: ${emp.name}"
                                     }
-                                    amountStr = formatEditablePayrollAmount(snap.pendingNetToPay)
+                                    amountStr = formatEditablePayrollAmount(snap.pendingToCover)
                                 },
                                 label = { Text(emp.name) }
                             )
@@ -3997,7 +4104,7 @@ private fun RegisterPayrollPaymentDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "$${LedgerViewModel.formatAmount(selectedEmpSnapshot.enCajaAbonosTotal)}",
+                                        text = "-$${LedgerViewModel.formatAmount(selectedEmpSnapshot.enCajaAbonosTotal)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold,
@@ -4014,19 +4121,19 @@ private fun RegisterPayrollPaymentDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (selectedEmpSnapshot.officialReceipt != null) {
-                                        "Estatus semanal:"
-                                    } else {
-                                        "Saldo pendiente por asistencia:"
+                                    text = when {
+                                        selectedEmpSnapshot.officialReceipt != null -> "Estatus semanal:"
+                                        selectedEmpSnapshot.isFullyCoveredInCaja -> "Estatus semanal:"
+                                        else -> "Saldo pendiente por cubrir:"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = if (selectedEmpSnapshot.officialReceipt != null) {
-                                        "Liquidado ✓"
-                                    } else {
-                                        "$${LedgerViewModel.formatAmount(selectedEmpSnapshot.pendingNetToPay)}"
+                                    text = when {
+                                        selectedEmpSnapshot.officialReceipt != null -> "Liquidado ✓"
+                                        selectedEmpSnapshot.isFullyCoveredInCaja -> "En caja ✓"
+                                        else -> "$${LedgerViewModel.formatAmount(selectedEmpSnapshot.pendingToCover)}"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontFamily = JetBrainsMonoFamily,
@@ -4151,9 +4258,7 @@ private fun RegisterPayrollPaymentDialog(
                 HorizontalDivider()
 
                 val canSubmit = parsedAmount > 0.0 &&
-                    (movementType != PaymentContribution.PayrollMovementType.ADELANTO ||
-                        selectedEmployee != null ||
-                        activeEmployees.isEmpty())
+                    (selectedEmployee != null || activeEmployees.isEmpty())
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

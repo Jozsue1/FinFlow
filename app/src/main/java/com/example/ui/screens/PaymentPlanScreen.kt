@@ -23,6 +23,8 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -103,6 +105,7 @@ import com.example.ui.components.AttachReceiptOptionalCard
 import com.example.ui.components.CenteredSelectionPopupDialog
 import com.example.ui.components.DailyReserveScope
 import com.example.ui.components.DeferPaymentPlanDialog
+import com.example.ui.components.DeliverPlanFundsDialog
 import com.example.ui.components.DetailOverviewAccountBreakdownSection
 import com.example.ui.components.GroupedContributionsHistoryCard
 import com.example.ui.components.MonthlyContributionsLineChart
@@ -114,7 +117,9 @@ import com.example.ui.components.PayrollPlanReferencedTableCard
 import com.example.ui.components.PopupSelectorOption
 import com.example.ui.components.ReceiptViewerDialog
 import com.example.ui.components.SafeModalDialog
+import com.example.ui.components.TransferPlanFundsDialog
 import com.example.ui.components.buildPaymentAccountLocationBreakdown
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -126,6 +131,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -488,6 +494,8 @@ fun PaymentPlanScreen(
     fun toggleSelectPlanForBatch(planUi: PaymentPlanUiModel) {
         val planId = planUi.plan.id
         if (planId.isBlank()) return
+        // Payroll plans must always attribute contributions to a specific employee inside the detail screen
+        if (LedgerViewModel.resolvePayrollPlanYearAndWeek(planUi) != null) return
         if (planUi.remainingAmount <= 0.009 && planId !in selectedPlanIds) return
         val next = if (planId in selectedPlanIds) {
             selectedPlanIds - planId
@@ -3175,6 +3183,10 @@ fun PaymentPlanAccountCard(
 
     val isFlexMinPlan = plan.isFlexibleMinimumPlan
     val flexMinAmount = remember(plan.groupId) { plan.minimumContributionAmount.coerceAtLeast(1.0) }
+    val isPayrollPlan = remember(plan.id, plan.name, plan.displayLabel) {
+        PaymentPlan.parseAutoPayrollYearAndWeek(plan.id) != null ||
+            PaymentPlan.isDirectPayPlanName("${plan.name} ${plan.displayLabel}")
+    }
 
     val hasFullContributions = planUi.isCompleted ||
         planUi.remainingAmount <= 0.009 ||
@@ -3973,48 +3985,74 @@ fun PaymentPlanAccountCard(
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut()
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LongPressContributionActionButton(
-                                label = "Apartar $${formatAmount(planUi.recommendedContributionRounded10)}",
-                                completedLabel = "¡En caja!",
-                                leadingIcon = Icons.Default.Savings,
-                                onConfirmed = {
-                                    showCardCheckAnimation = true
-                                    onQuickApply()
-                                },
-                                isUrgentStyle = false,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .testTag("quick_apply_contribution_${plan.id}")
-                            )
-
-                            OutlinedButton(
+                        if (isPayrollPlan) {
+                            FilledTonalButton(
                                 onClick = { onClick() },
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .testTag("open_custom_flex_contribution_${plan.id}")
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("open_payroll_employee_abonos_${plan.id}")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Add,
+                                    imageVector = Icons.Default.Groups,
                                     contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Abonar más",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "Abonar por empleado",
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LongPressContributionActionButton(
+                                    label = "Apartar $${formatAmount(planUi.recommendedContributionRounded10)}",
+                                    completedLabel = "¡En caja!",
+                                    leadingIcon = Icons.Default.Savings,
+                                    onConfirmed = {
+                                        showCardCheckAnimation = true
+                                        onQuickApply()
+                                    },
+                                    isUrgentStyle = false,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .testTag("quick_apply_contribution_${plan.id}")
+                                )
+
+                                OutlinedButton(
+                                    onClick = { onClick() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .testTag("open_custom_flex_contribution_${plan.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Abonar más",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -4104,18 +4142,44 @@ fun PaymentPlanAccountCard(
                                                 modifier = Modifier.testTag("today_partial_badge_${plan.id}")
                                             )
                                         }
-                                        LongPressContributionActionButton(
-                                            label = "$promptPrefix $${formatAmount(promptAmount)}",
-                                            onConfirmed = {
-                                                showCardCheckAnimation = true
-                                                onQuickApply()
-                                            },
-                                            isUrgentStyle = isDueTodayOrOverdue,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(38.dp)
-                                                .testTag("quick_apply_contribution_${plan.id}")
-                                        )
+                                        if (isPayrollPlan) {
+                                            FilledTonalButton(
+                                                onClick = { onClick() },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("open_payroll_employee_abonos_${plan.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Groups,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Abonar por empleado ($${formatAmount(planUi.remainingAmount)})",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        } else {
+                                            LongPressContributionActionButton(
+                                                label = "$promptPrefix $${formatAmount(promptAmount)}",
+                                                onConfirmed = {
+                                                    showCardCheckAnimation = true
+                                                    onQuickApply()
+                                                },
+                                                isUrgentStyle = isDueTodayOrOverdue,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(38.dp)
+                                                    .testTag("quick_apply_contribution_${plan.id}")
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -4693,9 +4757,11 @@ fun PaymentPlanDetailScreen(
     onBack: () -> Unit,
     onApplyRecommendedContribution: (status: ContributionStatus, accountId: String, accountName: String) -> Unit,
     onAddCustomContribution: (amount: Double, dateMillis: Long, note: String, status: ContributionStatus, accountId: String, accountName: String) -> Unit,
-    onUpdateContribution: (contribution: PaymentContribution, newAmount: Double, newDateMillis: Long, newNote: String, newStatus: ContributionStatus, newAccountId: String, newAccountName: String) -> Unit,
+    onUpdateContribution: (contribution: PaymentContribution, newAmount: Double, newDateMillis: Long, newNote: String, newStatus: ContributionStatus, newAccountId: String, newAccountName: String, newEmployeeId: String?) -> Unit,
     onToggleContributionStatus: (contribution: PaymentContribution) -> Unit = {},
     onDeliverEnCajaPayments: () -> Unit = {},
+    onTransferPlanFunds: (fromAccountId: String, toAccount: FinancialAccount, amount: Double, note: String) -> Unit = { _, _, _, _ -> },
+    onDeliverPartialFunds: (sourceAccountId: String?, amount: Double, note: String) -> Unit = { _, _, _ -> },
     onDeleteContribution: (contribution: PaymentContribution) -> Unit,
     onUpdatePlanDetails: (newStartDateMillis: Long, newDueDateMillis: Long, newTotalAmount: Double, newMinimumContributionAmount: Double, newFlexibleFrequency: FlexiblePaymentFrequency, newFlexibleWeekStartDayOfWeek: Int?) -> Unit = { _, _, _, _, _, _ -> },
     onDeferInstallment: (subsequentPlans: List<PaymentPlanUiModel>, weeksToDefer: Int, interestPercent: Double, shiftSubsequentPlans: Boolean) -> Unit = { _, _, _, _ -> },
@@ -4727,8 +4793,10 @@ fun PaymentPlanDetailScreen(
         employee: EmployeeRecord?,
         status: ContributionStatus,
         preferredPlanId: String,
-        logAsExpense: Boolean
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+        logAsExpense: Boolean,
+        accountId: String?,
+        accountName: String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
     readyPlansForFolderPicker: List<ReadyPlanForLoanUiModel> = emptyList(),
     onUpdatePlanWalletFolderSlot: (planUi: PaymentPlanUiModel, folderSlot: String) -> Unit = { _, _ -> },
     onUpdatePlansWalletFolderSlot: (plans: List<PaymentPlanUiModel>, folderSlot: String, groupLabel: String) -> Unit = { _, _, _ -> },
@@ -4954,6 +5022,51 @@ fun PaymentPlanDetailScreen(
     var activeContributionPanel by rememberSaveable(plan.id) { mutableStateOf("NONE") }
     var showPayrollExtraControls by rememberSaveable(plan.id) { mutableStateOf(false) }
     var selectedPayrollEmployeeRow by remember { mutableStateOf<EmployeePayrollPlanRow?>(null) }
+    var transferDialogOriginAccountId by remember { mutableStateOf<String?>(null) }
+    var showDeliverFundsDialog by remember { mutableStateOf(false) }
+    var deliverDialogInitialSourceId by remember { mutableStateOf<String?>(null) }
+
+    val detailAccountBreakdown = remember(planUi.contributions, effectiveAccountOptions) {
+        buildPaymentAccountLocationBreakdown(
+            contributions = planUi.contributions,
+            accountOptions = effectiveAccountOptions
+        )
+    }
+
+    transferDialogOriginAccountId?.let { originAccId ->
+        if (!isFullyCompleted && detailAccountBreakdown.isNotEmpty()) {
+            TransferPlanFundsDialog(
+                planLabel = plan.displayLabel.ifBlank { plan.name }.replace(" & [", " ["),
+                locationBreakdown = detailAccountBreakdown,
+                availableAccounts = effectiveAccountOptions,
+                initialFromAccountId = originAccId,
+                onDismiss = { transferDialogOriginAccountId = null },
+                onConfirmTransfer = { fromId, toAcc, amount, note ->
+                    onTransferPlanFunds(fromId, toAcc, amount, note)
+                    transferDialogOriginAccountId = null
+                }
+            )
+        }
+    }
+
+    if (showDeliverFundsDialog && !isFullyCompleted && detailAccountBreakdown.isNotEmpty()) {
+        DeliverPlanFundsDialog(
+            planLabel = plan.displayLabel.ifBlank { plan.name }.replace(" & [", " ["),
+            locationBreakdown = detailAccountBreakdown,
+            currentPagadoAmount = planUi.pagadoAmount,
+            walletFolderSlot = plan.normalizedWalletFolderSlot,
+            initialSourceAccountId = deliverDialogInitialSourceId,
+            onDismiss = {
+                showDeliverFundsDialog = false
+                deliverDialogInitialSourceId = null
+            },
+            onConfirmDeliver = { sourceAccId, amount, note ->
+                onDeliverPartialFunds(sourceAccId, amount, note)
+                showDeliverFundsDialog = false
+                deliverDialogInitialSourceId = null
+            }
+        )
+    }
 
     val payrollWeekPair = remember(planUi.plan.id, planUi.plan.name, planUi.plan.displayLabel, planUi.dueYear, planUi.dueWeekOfYear, planUi.plan.dueDateMillis) {
         LedgerViewModel.resolvePayrollPlanYearAndWeek(planUi)
@@ -4975,23 +5088,28 @@ fun PaymentPlanDetailScreen(
         PayrollPlanEmployeeActionDialog(
             planUi = planUi,
             row = empRow,
+            availableAccounts = effectiveAccountOptions,
+            resolvedFolderInfo = resolvedFolderInfo,
+            onAssignOrChangeFolder = { showContributionFolderPicker = true },
             onDismiss = { selectedPayrollEmployeeRow = null },
             onLiquidateEmployee = { record ->
                 onSavePayrollRecord(record, true)
                 selectedPayrollEmployeeRow = null
             },
-            onRecordEmployeeAbono = { amount, status, note ->
+            onRecordEmployeeAbono = { amount, dateMillis, status, note, accountId, accountName ->
                 onRecordPayrollMovement(
                     empRow.year,
                     empRow.weekOfYear,
                     amount,
-                    System.currentTimeMillis(),
+                    dateMillis,
                     note,
                     PaymentContribution.PayrollMovementType.ABONO,
                     empRow.employee,
                     status,
                     plan.id,
-                    status == ContributionStatus.PAGADO
+                    status == ContributionStatus.PAGADO,
+                    accountId,
+                    accountName
                 )
                 selectedPayrollEmployeeRow = null
             }
@@ -5030,9 +5148,19 @@ fun PaymentPlanDetailScreen(
         EditContributionDialog(
             contribution = contrib,
             availableAccounts = effectiveAccountOptions,
+            payrollEmployees = if (isPayrollPlan) payrollEmployeeRows.map { it.employee } else emptyList(),
             onDismiss = { selectedContributionForEdit = null },
-            onSave = { newAmount, newDate, newNote, newStatus, newAccountId, newAccountName ->
-                onUpdateContribution(contrib, newAmount, newDate, newNote, newStatus, newAccountId, newAccountName)
+            onSave = { newAmount, newDate, newNote, newStatus, newAccountId, newAccountName, newEmployeeId ->
+                onUpdateContribution(
+                    contrib,
+                    newAmount,
+                    newDate,
+                    newNote,
+                    newStatus,
+                    newAccountId,
+                    newAccountName,
+                    newEmployeeId
+                )
                 selectedContributionForEdit = null
             },
             onDelete = {
@@ -5587,13 +5715,6 @@ fun PaymentPlanDetailScreen(
                             }
                         }
 
-                        val detailAccountBreakdown = remember(planUi.contributions, effectiveAccountOptions) {
-                            buildPaymentAccountLocationBreakdown(
-                                contributions = planUi.contributions,
-                                accountOptions = effectiveAccountOptions
-                            )
-                        }
-
                         if (!hasFullContributions) {
                             Spacer(modifier = Modifier.height(14.dp))
 
@@ -5673,7 +5794,17 @@ fun PaymentPlanDetailScreen(
                             if (detailAccountBreakdown.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 DetailOverviewAccountBreakdownSection(
-                                    items = detailAccountBreakdown
+                                    items = detailAccountBreakdown,
+                                    canTransfer = !isFullyCompleted && effectiveAccountOptions.size > 1,
+                                    onTransferClick = if (!isFullyCompleted) {
+                                        { fromAccId -> transferDialogOriginAccountId = fromAccId }
+                                    } else null,
+                                    onDeliverFundsClick = if (!isFullyCompleted) {
+                                        { srcAccId ->
+                                            deliverDialogInitialSourceId = srcAccId
+                                            showDeliverFundsDialog = true
+                                        }
+                                    } else null
                                 )
                             }
 
@@ -5708,7 +5839,17 @@ fun PaymentPlanDetailScreen(
                         } else if (detailAccountBreakdown.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             DetailOverviewAccountBreakdownSection(
-                                items = detailAccountBreakdown
+                                items = detailAccountBreakdown,
+                                canTransfer = !isFullyCompleted && effectiveAccountOptions.size > 1,
+                                onTransferClick = if (!isFullyCompleted) {
+                                    { fromAccId -> transferDialogOriginAccountId = fromAccId }
+                                } else null,
+                                onDeliverFundsClick = if (!isFullyCompleted) {
+                                    { srcAccId ->
+                                        deliverDialogInitialSourceId = srcAccId
+                                        showDeliverFundsDialog = true
+                                    }
+                                } else null
                             )
                         }
                     }
@@ -5897,7 +6038,7 @@ fun PaymentPlanDetailScreen(
                 }
             }
 
-            if (!hasFullContributions) {
+            if (!hasFullContributions && !(isPayrollPlan && payrollEmployeeRows.isNotEmpty())) {
                 item(key = "detail_contribution_actions_card") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -8581,13 +8722,22 @@ fun ContributionStatusBadge(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun EditContributionDialog(
     contribution: PaymentContribution,
     availableAccounts: List<FinancialAccount> = emptyList(),
+    payrollEmployees: List<EmployeeRecord> = emptyList(),
     onDismiss: () -> Unit,
-    onSave: (newAmount: Double, newDateMillis: Long, newNote: String, newStatus: ContributionStatus, newAccountId: String, newAccountName: String) -> Unit,
+    onSave: (
+        newAmount: Double,
+        newDateMillis: Long,
+        newNote: String,
+        newStatus: ContributionStatus,
+        newAccountId: String,
+        newAccountName: String,
+        newEmployeeId: String?
+    ) -> Unit,
     onDelete: () -> Unit
 ) {
     val effectiveAccounts = remember(availableAccounts, contribution.userId) {
@@ -8602,6 +8752,15 @@ private fun EditContributionDialog(
                 userId = contribution.userId,
                 name = PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME
             )
+    }
+    val initialEmployeeId = remember(contribution.id, contribution.note, payrollEmployees) {
+        val tagged = contribution.payrollEmployeeId
+        when {
+            tagged.isNotBlank() && payrollEmployees.any { it.id == tagged } -> tagged
+            else -> payrollEmployees.firstOrNull {
+                LedgerViewModel.contributionMatchesPayrollEmployee(contribution, it)
+            }?.id.orEmpty()
+        }
     }
 
     var amountText by rememberSaveable(contribution.id) {
@@ -8629,6 +8788,9 @@ private fun EditContributionDialog(
     }
     val selectedAccount = remember(selectedAccountId, effectiveAccounts, initialAccount) {
         effectiveAccounts.find { it.id == selectedAccountId } ?: initialAccount
+    }
+    var selectedEmployeeId by rememberSaveable(contribution.id) {
+        mutableStateOf(initialEmployeeId)
     }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -8770,6 +8932,42 @@ private fun EditContributionDialog(
                     }
                 }
 
+                if (payrollEmployees.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Empleado vinculado",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            payrollEmployees.forEach { emp ->
+                                FilterChip(
+                                    selected = selectedEmployeeId == emp.id,
+                                    onClick = {
+                                        selectedEmployeeId = emp.id
+                                        if (noteText.isBlank()) {
+                                            noteText = if (selectedStatus == ContributionStatus.EN_CAJA) {
+                                                "Apartado nómina: ${emp.name}"
+                                            } else {
+                                                "Pago nómina: ${emp.name}"
+                                            }
+                                        }
+                                    },
+                                    label = { Text(emp.name, fontWeight = FontWeight.SemiBold) },
+                                    modifier = Modifier.testTag("edit_contrib_emp_chip_${emp.id}")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
@@ -8783,20 +8981,22 @@ private fun EditContributionDialog(
         },
         confirmButton = {
             val parsed = amountText.toDoubleOrNull() ?: 0.0
+            val employeeValid = payrollEmployees.isEmpty() || selectedEmployeeId.isNotBlank()
             Button(
                 onClick = {
-                    if (parsed > 0.0) {
+                    if (parsed > 0.0 && employeeValid) {
                         onSave(
                             parsed,
                             dateMillis,
                             noteText,
                             selectedStatus,
                             selectedAccount.id,
-                            selectedAccount.name
+                            selectedAccount.name,
+                            selectedEmployeeId.takeIf { it.isNotBlank() }
                         )
                     }
                 },
-                enabled = parsed > 0.0,
+                enabled = parsed > 0.0 && employeeValid,
                 modifier = Modifier.testTag("save_edited_contribution_btn")
             ) {
                 Text("Guardar cambios")

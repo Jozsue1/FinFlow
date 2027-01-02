@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -31,6 +32,9 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,8 +44,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,10 +63,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AttendanceDayState
 import com.example.data.model.ContributionStatus
+import com.example.data.model.FinancialAccount
 import com.example.data.model.PaymentContribution
 import com.example.data.model.PaymentPlan
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PayrollRecord
+import com.example.ui.screens.ContributionStatusSelector
+import com.example.ui.screens.ResolvedContributionFolderInfo
+import com.example.ui.screens.SingleContributionFolderGuideBanner
 import com.example.ui.theme.isDarkThemeActive
 import com.example.ui.viewmodel.EmployeePayrollPlanRow
 import com.example.ui.viewmodel.LedgerViewModel.Companion.formatAmount
@@ -99,7 +109,8 @@ fun PayrollPlanReferencedTableCard(
         employeeRows
             .filter { it.officialReceipt == null && it.pendingNetPay > 0.009 }
             .sortedWith(
-                compareByDescending<EmployeePayrollPlanRow> { it.pendingNetPay }
+                compareByDescending<EmployeePayrollPlanRow> { it.pendingToCover }
+                    .thenByDescending { it.enCajaTotal }
                     .thenBy { it.employee.name.lowercase() }
             )
     }
@@ -109,7 +120,10 @@ fun PayrollPlanReferencedTableCard(
             .sortedBy { it.employee.name.lowercase() }
     }
     val totalPendingEmployees = remember(pendingRows) {
-        pendingRows.sumOf { it.pendingNetPay }
+        pendingRows.sumOf { it.pendingToCover }
+    }
+    val totalEnCajaEmployees = remember(pendingRows) {
+        pendingRows.sumOf { it.enCajaTotal }
     }
     var showLiquidatedSection by rememberSaveable(planUi.plan.id) { mutableStateOf(false) }
 
@@ -123,7 +137,7 @@ fun PayrollPlanReferencedTableCard(
         ),
         border = BorderStroke(
             width = 1.dp,
-            color = if (pendingRows.isNotEmpty()) {
+            color = if (totalPendingEmployees > 0.009) {
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
             } else {
                 greenColor.copy(alpha = 0.35f)
@@ -170,10 +184,15 @@ fun PayrollPlanReferencedTableCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (pendingRows.isEmpty()) {
-                                "Sin saldos pendientes (${employeeRows.size} empleados)"
-                            } else {
-                                "${pendingRows.size} pendiente${if (pendingRows.size == 1) "" else "s"} de ${employeeRows.size} empleado${if (employeeRows.size == 1) "" else "s"}"
+                            text = when {
+                                pendingRows.isEmpty() ->
+                                    "Sin saldos pendientes (${employeeRows.size} empleados)"
+                                totalPendingEmployees <= 0.009 && totalEnCajaEmployees > 0.009 ->
+                                    "$${formatAmount(totalEnCajaEmployees)} en caja listos para entregar"
+                                totalEnCajaEmployees > 0.009 ->
+                                    "${pendingRows.size} pend. • $${formatAmount(totalEnCajaEmployees)} en caja"
+                                else ->
+                                    "${pendingRows.size} pendiente${if (pendingRows.size == 1) "" else "s"} de ${employeeRows.size} empleado${if (employeeRows.size == 1) "" else "s"}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -185,17 +204,17 @@ fun PayrollPlanReferencedTableCard(
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (pendingRows.isNotEmpty()) amberBg else greenBg
+                    color = if (totalPendingEmployees > 0.009) amberBg else greenBg
                 ) {
                     Text(
-                        text = if (pendingRows.isNotEmpty()) {
-                            "$${formatAmount(totalPendingEmployees)}"
-                        } else {
-                            "Al día ✓"
+                        text = when {
+                            totalPendingEmployees > 0.009 -> "$${formatAmount(totalPendingEmployees)}"
+                            pendingRows.isNotEmpty() -> "En caja ✓"
+                            else -> "Al día ✓"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (pendingRows.isNotEmpty()) amberColor else greenColor,
+                        color = if (totalPendingEmployees > 0.009) amberColor else greenColor,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
@@ -248,15 +267,17 @@ fun PayrollPlanReferencedTableCard(
                             val detailSubtitle = remember(row) {
                                 buildString {
                                     when {
+                                        row.isFullyCoveredInCaja -> {
+                                            append("En caja $${formatAmount(row.enCajaTotal)} • Listo para entregar")
+                                        }
                                         row.alreadyPaidTotal > 0.009 && row.enCajaTotal > 0.009 -> {
-                                            append("Pagado $${formatAmount(row.alreadyPaidTotal)} • En caja $${formatAmount(row.enCajaTotal)}")
+                                            append("En caja $${formatAmount(row.enCajaTotal)} • Pagado $${formatAmount(row.alreadyPaidTotal)}")
+                                        }
+                                        row.enCajaTotal > 0.009 -> {
+                                            append("En caja $${formatAmount(row.enCajaTotal)} • De $${formatAmount(row.pendingNetPay)}")
                                         }
                                         row.alreadyPaidTotal > 0.009 -> {
                                             append("De $${formatAmount(row.totalEarned)} • Pagado $${formatAmount(row.alreadyPaidTotal)}")
-                                        }
-                                        row.enCajaTotal > 0.009 -> {
-                                            val rest = (row.pendingNetPay - row.enCajaTotal).coerceAtLeast(0.0)
-                                            append("En caja $${formatAmount(row.enCajaTotal)} • Resta $${formatAmount(rest)}")
                                         }
                                         else -> {
                                             append("${row.daysWorked.toInt()} días • Base $${formatAmount(row.totalEarned)}")
@@ -287,7 +308,7 @@ fun PayrollPlanReferencedTableCard(
                                     Text(
                                         text = detailSubtitle,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (row.enCajaTotal > 0.009) greenColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -296,10 +317,14 @@ fun PayrollPlanReferencedTableCard(
                                 Spacer(modifier = Modifier.width(8.dp))
 
                                 Text(
-                                    text = "$${formatAmount(row.pendingNetPay)}",
+                                    text = if (row.isFullyCoveredInCaja) {
+                                        "En caja ✓"
+                                    } else {
+                                        "$${formatAmount(row.pendingToCover)}"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (row.isFullyCoveredInCaja) greenColor else MaterialTheme.colorScheme.primary
                                 )
 
                                 if (!isPlanMarkedAsPaid) {
@@ -309,17 +334,17 @@ fun PayrollPlanReferencedTableCard(
                                         shape = RoundedCornerShape(10.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         modifier = Modifier
-                                            .defaultMinSize(minWidth = 84.dp, minHeight = 48.dp)
+                                            .defaultMinSize(minWidth = 88.dp, minHeight = 48.dp)
                                             .testTag("payroll_table_pay_btn_${emp.id}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.Payments,
+                                            imageVector = if (row.isFullyCoveredInCaja) Icons.Default.CheckCircle else Icons.Default.Payments,
                                             contentDescription = "Pagar o abonar a ${emp.name}",
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "Pagar",
+                                            text = if (row.isFullyCoveredInCaja) "Liquidar" else "Abonar",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1
@@ -442,18 +467,46 @@ fun PayrollPlanReferencedTableCard(
  * full pending balance (creating PayrollRecord + Contribution + Expense) or register a partial
  * payment / cash reserve (Pagado or En caja) linked directly to that employee.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PayrollPlanEmployeeActionDialog(
     planUi: PaymentPlanUiModel,
     row: EmployeePayrollPlanRow,
+    availableAccounts: List<FinancialAccount> = emptyList(),
+    resolvedFolderInfo: ResolvedContributionFolderInfo? = null,
+    onAssignOrChangeFolder: () -> Unit = {},
     onDismiss: () -> Unit,
     onLiquidateEmployee: (PayrollRecord) -> Unit,
-    onRecordEmployeeAbono: (amount: Double, status: ContributionStatus, note: String) -> Unit
+    onRecordEmployeeAbono: (
+        amount: Double,
+        dateMillis: Long,
+        status: ContributionStatus,
+        note: String,
+        accountId: String,
+        accountName: String
+    ) -> Unit
 ) {
     val emp = row.employee
-    val remainingToReserve = (row.pendingNetPay - row.enCajaTotal).coerceAtLeast(0.0)
+    val effectiveAccounts = remember(availableAccounts, planUi.plan.userId) {
+        availableAccounts.ifEmpty { FinancialAccount.defaultPresetAccounts(planUi.plan.userId) }
+    }
+    val defaultAccount = remember(planUi.plan.id, planUi.contributions, effectiveAccounts) {
+        val lastEnCajaId = planUi.contributions.firstOrNull {
+            it.contributionStatus == ContributionStatus.EN_CAJA &&
+                it.accountId.isNotBlank() &&
+                !it.accountId.equals(PaymentContribution.DIRECT_PAID_ACCOUNT_ID, ignoreCase = true)
+        }?.accountId
+        effectiveAccounts.find { it.id == lastEnCajaId }
+            ?: effectiveAccounts.firstOrNull()
+            ?: FinancialAccount(
+                id = PaymentContribution.DEFAULT_CASH_ACCOUNT_ID,
+                userId = planUi.plan.userId,
+                name = PaymentContribution.DEFAULT_CASH_ACCOUNT_NAME
+            )
+    }
+
     val initialEditableAmount = remember(row) {
-        val defaultVal = if (remainingToReserve > 0.009) remainingToReserve else row.pendingNetPay
+        val defaultVal = if (row.pendingToCover > 0.009) row.pendingToCover else row.pendingNetPay
         if (defaultVal % 1.0 == 0.0) {
             defaultVal.toLong().toString()
         } else {
@@ -461,16 +514,57 @@ fun PayrollPlanEmployeeActionDialog(
         }
     }
 
-    var isFullLiquidationMode by rememberSaveable(emp.id, row.year, row.weekOfYear) { mutableStateOf(true) }
+    var isFullLiquidationMode by rememberSaveable(emp.id, row.year, row.weekOfYear) {
+        mutableStateOf(row.isFullyCoveredInCaja)
+    }
     var amountText by rememberSaveable(emp.id, row.year, row.weekOfYear) { mutableStateOf(initialEditableAmount) }
     var noteText by rememberSaveable(emp.id, row.year, row.weekOfYear) { mutableStateOf("") }
     var selectedStatusName by rememberSaveable(emp.id, row.year, row.weekOfYear) {
-        mutableStateOf(ContributionStatus.PAGADO.name)
+        mutableStateOf(ContributionStatus.EN_CAJA.name)
     }
     val selectedStatus = runCatching { ContributionStatus.valueOf(selectedStatusName) }
-        .getOrDefault(ContributionStatus.PAGADO)
+        .getOrDefault(ContributionStatus.EN_CAJA)
+    var selectedAccountId by rememberSaveable(emp.id, row.year, row.weekOfYear) {
+        mutableStateOf(defaultAccount.id)
+    }
+    val selectedAccount = remember(selectedAccountId, effectiveAccounts, defaultAccount) {
+        effectiveAccounts.find { it.id == selectedAccountId } ?: defaultAccount
+    }
+    var selectedDateMillis by rememberSaveable(emp.id, row.year, row.weekOfYear) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
 
     val parsedAmount = amountText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
+    val dateFmt = remember { SimpleDateFormat("EEE, d MMM yyyy", Locale("es", "MX")) }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = PaymentPlan.localMillisToUtcPickerMillis(selectedDateMillis)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let {
+                            selectedDateMillis = PaymentPlan.utcPickerMillisToLocalNoonMillis(it)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Aceptar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancelar")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
 
     SafeFormAlertDialog(
         onDismissRequest = onDismiss,
@@ -491,7 +585,14 @@ fun PayrollPlanEmployeeActionDialog(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "Pendiente: $${formatAmount(row.pendingNetPay)}",
+                        text = when {
+                            row.isFullyCoveredInCaja ->
+                                "Cubierto en caja ($${formatAmount(row.enCajaTotal)}) • Listo para entregar"
+                            row.enCajaTotal > 0.009 ->
+                                "Pendiente: $${formatAmount(row.pendingToCover)} • En caja: $${formatAmount(row.enCajaTotal)}"
+                            else ->
+                                "Pendiente: $${formatAmount(row.pendingToCover)}"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -521,74 +622,34 @@ fun PayrollPlanEmployeeActionDialog(
                             )
                             if (row.alreadyPaidTotal > 0.009) {
                                 Text(
-                                    text = "Ya pagado / adelantos: $${formatAmount(row.alreadyPaidTotal)}",
+                                    text = "Ya pagado / adelantos: -$${formatAmount(row.alreadyPaidTotal)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (row.enCajaTotal > 0.009) {
                                 Text(
-                                    text = "Ya apartado en caja: $${formatAmount(row.enCajaTotal)}",
+                                    text = "Apartado en caja: -$${formatAmount(row.enCajaTotal)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
+                            Text(
+                                text = "Por cubrir ahora: $${formatAmount(row.pendingToCover)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
 
-                // Mode toggle: Full Liquidation vs Partial Payment / Reserve
+                // Mode toggle: Abonar vs Liquidar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isFullLiquidationMode) {
-                        Button(
-                            onClick = { isFullLiquidationMode = true },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("payroll_emp_mode_liquidate_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Liquidar",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { isFullLiquidationMode = true },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("payroll_emp_mode_liquidate_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Liquidar",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
                     if (!isFullLiquidationMode) {
                         Button(
                             onClick = { isFullLiquidationMode = false },
@@ -634,14 +695,79 @@ fun PayrollPlanEmployeeActionDialog(
                             )
                         }
                     }
+
+                    if (isFullLiquidationMode) {
+                        Button(
+                            onClick = { isFullLiquidationMode = true },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("payroll_emp_mode_liquidate_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ReceiptLong,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Liquidar",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { isFullLiquidationMode = true },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("payroll_emp_mode_liquidate_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ReceiptLong,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Liquidar",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 if (isFullLiquidationMode) {
                     Text(
-                        text = "Se liquidará el saldo pendiente de $${formatAmount(row.pendingNetPay)} a ${emp.name}, generando su recibo oficial de nómina y el registro de gasto correspondiente.",
+                        text = "Se entregará la liquidación total de $${formatAmount(row.pendingNetPay)} a ${emp.name}, generando su recibo oficial de nómina y actualizando el gasto correspondiente.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (row.enCajaTotal > 0.009) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (row.pendingToCover > 0.009) {
+                                    "Incluye $${formatAmount(row.enCajaTotal)} ya apartados en caja + $${formatAmount(row.pendingToCover)} adicionales (sin duplicar gastos)."
+                                } else {
+                                    "Se entregarán los $${formatAmount(row.enCajaTotal)} ya apartados en caja (sin cargo adicional)."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                 } else {
                     OutlinedTextField(
                         value = amountText,
@@ -654,83 +780,55 @@ fun PayrollPlanEmployeeActionDialog(
                             .testTag("payroll_emp_abono_amount_input")
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val isPagado = selectedStatus == ContributionStatus.PAGADO
-                        Surface(
-                            onClick = { selectedStatusName = ContributionStatus.PAGADO.name },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isPagado) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (isPagado) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("payroll_emp_status_pagado_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = if (isPagado) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Pagado",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isPagado) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                    ContributionStatusSelector(
+                        selectedStatus = selectedStatus,
+                        onSelectStatus = { selectedStatusName = it.name },
+                        tagPrefix = "payroll_emp_status",
+                        availableAccounts = effectiveAccounts,
+                        selectedAccountId = selectedAccount.id,
+                        onSelectAccount = { acc -> selectedAccountId = acc.id }
+                    )
 
-                        Surface(
-                            onClick = { selectedStatusName = ContributionStatus.EN_CAJA.name },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (!isPagado) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (!isPagado) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("payroll_emp_status_encaja_btn")
+                    if (resolvedFolderInfo != null) {
+                        SingleContributionFolderGuideBanner(
+                            folderInfo = resolvedFolderInfo,
+                            isEnCajaStatus = selectedStatus == ContributionStatus.EN_CAJA,
+                            onAssignOrChangeFolder = onAssignOrChangeFolder
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showDatePicker = true }
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("payroll_emp_abono_date_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Savings,
-                                    contentDescription = null,
-                                    tint = if (!isPagado) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "Fecha del abono",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "En caja",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (!isPagado) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "Fecha (toca para cambiar)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = dateFmt.format(Date(selectedDateMillis)),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -740,7 +838,15 @@ fun PayrollPlanEmployeeActionDialog(
                         value = noteText,
                         onValueChange = { noteText = it },
                         label = { Text("Nota (opcional)") },
-                        placeholder = { Text("Ej. Abono parcial ${emp.name}") },
+                        placeholder = {
+                            Text(
+                                if (selectedStatus == ContributionStatus.EN_CAJA) {
+                                    "Ej. Apartado nómina: ${emp.name}"
+                                } else {
+                                    "Ej. Pago nómina: ${emp.name}"
+                                }
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -819,7 +925,14 @@ fun PayrollPlanEmployeeActionDialog(
                                 "Pago nómina: ${emp.name}"
                             }
                         }
-                        onRecordEmployeeAbono(parsedAmount, selectedStatus, effectiveNote)
+                        onRecordEmployeeAbono(
+                            parsedAmount,
+                            selectedDateMillis,
+                            selectedStatus,
+                            effectiveNote,
+                            selectedAccount.id,
+                            selectedAccount.name
+                        )
                     }
                 },
                 enabled = isFullLiquidationMode || parsedAmount > 0.0,
@@ -831,8 +944,10 @@ fun PayrollPlanEmployeeActionDialog(
                 Text(
                     text = if (isFullLiquidationMode) {
                         "Liquidar $${formatAmount(row.pendingNetPay)}"
+                    } else if (selectedStatus == ContributionStatus.EN_CAJA) {
+                        "Apartar en caja"
                     } else {
-                        "Guardar abono"
+                        "Guardar pago"
                     },
                     fontWeight = FontWeight.Bold
                 )
