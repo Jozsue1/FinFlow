@@ -555,6 +555,8 @@ class LedgerViewModel(
     @Volatile private var hasLoadedVehiclesSnapshot: Boolean = false
     @Volatile private var hasAttemptedAutoSuautoSync: Boolean = false
     private val imageLookupInFlightVehicleIds = ConcurrentHashMap.newKeySet<String>()
+    private val sessionManuallyAssignedFolderPlanIds = ConcurrentHashMap.newKeySet<String>()
+    private val autoReleasedStaleFolderPlanIds = ConcurrentHashMap.newKeySet<String>()
 
     private var remoteAguinaldoContributions: List<AguinaldoContribution> = emptyList()
     private var optimisticUpsertedAguinaldos: Map<String, AguinaldoContribution> = emptyMap()
@@ -1129,6 +1131,104 @@ class LedgerViewModel(
             }
             _dashboardState.value = UiState.Success(builtData)
         }
+        val latestPlansForFolderCleanup = (_dashboardState.value as? UiState.Success)?.data?.let {
+            it.paymentPlans + it.completedPaymentPlans
+        }.orEmpty()
+        if (latestPlansForFolderCleanup.isNotEmpty()) {
+            scheduleStaleDeliveredFolderCleanup(latestPlansForFolderCleanup)
+        }
+    }
+
+    private fun scheduleStaleDeliveredFolderCleanup(allPlans: List<PaymentPlanUiModel>) {
+        if (!hasLoadedPlansSnapshot) return
+        val stalePlans = allPlans.filter { planUi ->
+            val plan = planUi.plan
+            plan.id.isNotBlank() &&
+                plan.normalizedWalletFolderSlot.isNotEmpty() &&
+                plan.id !in sessionManuallyAssignedFolderPlanIds &&
+                plan.id !in autoReleasedStaleFolderPlanIds &&
+                (planUi.isMarkedAsPaid ||
+                    plan.status == PaymentPlanStatus.PAID.name ||
+                    (planUi.enCajaAmount <= 0.009 && planUi.pagadoAmount > 0.009))
+        }
+        if (stalePlans.isEmpty()) return
+        val clearedMap = stalePlans.associate { planUi ->
+            autoReleasedStaleFolderPlanIds.add(planUi.plan.id)
+            planUi.plan.id to planUi.plan.copy(walletFolderSlot = "")
+        }
+        _optimisticallyUpsertedPlans.update { it + clearedMap }
+        launchSyncTask {
+            refreshDashboardStateImmediate(deferPatternsToBackground = true)
+            val result = repository.updatePaymentPlansWalletFolderSlot(
+                planIds = clearedMap.keys.toList(),
+                folderSlot = ""
+            )
+            if (result.isSuccess) {
+                commitAndReleaseTempPlans(upserted = clearedMap)
+            } else {
+                autoReleasedStaleFolderPlanIds.removeAll(clearedMap.keys)
+            }
+        }
+    }
+
+    private fun resolveOrSuggestWalletFolderSlotForEnCaja(
+        planUi: PaymentPlanUiModel,
+        alreadyReservedSlots: Set<String> = emptySet(),
+        groupAssignedSlots: Map<String, String> = emptyMap(),
+        preferredFolderSlot: String? = null
+    ): String {
+        val existingDirect = planUi.plan.normalizedWalletFolderSlot
+        if (existingDirect.isNotEmpty()) return existingDirect
+
+        val normalizedPreferred = PaymentPlan.normalizeWalletFolderSlot(preferredFolderSlot)
+        if (normalizedPreferred.isNotEmpty()) return normalizedPreferred
+
+        val currentData = (_dashboardState.value as? UiState.Success)?.data
+            ?: cachedDashboardByUser[currentUserId]
+        val allKnownPlans = (currentData?.paymentPlans.orEmpty() + currentData?.completedPaymentPlans.orEmpty())
+            .distinctBy { it.plan.id }
+        val activeWithCash = allKnownPlans.filter { candidate ->
+            !candidate.isMarkedAsPaid &&
+                candidate.plan.status != PaymentPlanStatus.PAID.name &&
+                candidate.enCajaAmount > 0.009 &&
+                candidate.plan.normalizedWalletFolderSlot.isNotEmpty()
+        }
+
+        val builtInGroup = PaymentPlan.resolveReadyAccountGroupLabel(
+            name = planUi.plan.name,
+            displayLabel = planUi.plan.displayLabel
+        )
+        if (builtInGroup != null) {
+            val normGroupKey = PaymentPlan.normalizeMotivoText(builtInGroup)
+            groupAssignedSlots[normGroupKey]?.takeIf { it.isNotEmpty() }?.let { return it }
+            val existingGroupSlot = activeWithCash
+                .asSequence()
+                .filter { candidate ->
+                    PaymentPlan.resolveReadyAccountGroupLabel(
+                        name = candidate.plan.name,
+                        displayLabel = candidate.plan.displayLabel
+                    ).equals(builtInGroup, ignoreCase = true)
+                }
+                .map { it.plan.normalizedWalletFolderSlot }
+                .minByOrNull { PaymentPlan.walletFolderSlotSortIndex(it) }
+            if (!existingGroupSlot.isNullOrEmpty()) return existingGroupSlot
+        }
+
+        if (planUi.plan.groupId.isNotBlank()) {
+            val seriesKey = "series:${planUi.plan.groupId}"
+            groupAssignedSlots[seriesKey]?.takeIf { it.isNotEmpty() }?.let { return it }
+            val existingSeriesSlot = activeWithCash
+                .asSequence()
+                .filter { candidate -> candidate.plan.groupId == planUi.plan.groupId }
+                .map { it.plan.normalizedWalletFolderSlot }
+                .minByOrNull { PaymentPlan.walletFolderSlotSortIndex(it) }
+            if (!existingSeriesSlot.isNullOrEmpty()) return existingSeriesSlot
+        }
+
+        val occupiedSlots = activeWithCash
+            .map { it.plan.normalizedWalletFolderSlot }
+            .toSet() + alreadyReservedSlots
+        return PaymentPlan.WALLET_FOLDER_SLOTS.firstOrNull { slot -> slot !in occupiedSlots }.orEmpty()
     }
 
     private fun scheduleBackgroundPatternRecompute(
@@ -5137,6 +5237,13 @@ class LedgerViewModel(
         val normalizedSlot = PaymentPlan.normalizeWalletFolderSlot(folderSlot)
         if (plan.normalizedWalletFolderSlot == normalizedSlot) return
 
+        if (normalizedSlot.isNotEmpty()) {
+            sessionManuallyAssignedFolderPlanIds.add(plan.id)
+            autoReleasedStaleFolderPlanIds.remove(plan.id)
+        } else {
+            sessionManuallyAssignedFolderPlanIds.remove(plan.id)
+        }
+
         val updatedPlan = plan.copy(walletFolderSlot = normalizedSlot)
         _optimisticallyUpsertedPlans.update { it + (updatedPlan.id to updatedPlan) }
         refreshDashboardStateImmediate()
@@ -5176,6 +5283,16 @@ class LedgerViewModel(
         val validPlans = plans.map { it.plan }.filter { it.id.isNotBlank() }.distinctBy { it.id }
         if (validPlans.isEmpty()) return
         val normalizedSlot = PaymentPlan.normalizeWalletFolderSlot(folderSlot)
+        if (normalizedSlot.isNotEmpty()) {
+            validPlans.forEach { plan ->
+                sessionManuallyAssignedFolderPlanIds.add(plan.id)
+                autoReleasedStaleFolderPlanIds.remove(plan.id)
+            }
+        } else {
+            validPlans.forEach { plan ->
+                sessionManuallyAssignedFolderPlanIds.remove(plan.id)
+            }
+        }
         val updatedMap = validPlans.associate { plan ->
             plan.id to plan.copy(walletFolderSlot = normalizedSlot)
         }
@@ -5490,7 +5607,26 @@ class LedgerViewModel(
             targetAccountId = resolvedAccountId,
             targetAccountName = resolvedAccountName
         )
-        val updatedPlan = planUi.plan.copy(paidAmount = newTotalPaid, status = nextStatus)
+        val resolvedFolderSlot = if (effectiveStatus == ContributionStatus.EN_CAJA) {
+            resolveOrSuggestWalletFolderSlotForEnCaja(planUi = planUi)
+        } else {
+            planUi.plan.normalizedWalletFolderSlot
+        }
+        val slotToPersist = if (
+            effectiveStatus == ContributionStatus.EN_CAJA &&
+            planUi.plan.normalizedWalletFolderSlot.isEmpty() &&
+            resolvedFolderSlot.isNotEmpty()
+        ) {
+            autoReleasedStaleFolderPlanIds.remove(planUi.plan.id)
+            resolvedFolderSlot
+        } else {
+            null
+        }
+        val updatedPlan = planUi.plan.copy(
+            paidAmount = newTotalPaid,
+            status = nextStatus,
+            walletFolderSlot = slotToPersist ?: planUi.plan.walletFolderSlot
+        )
         val payrollExpenseTx = buildDirectPaidPayrollExpenseIfNeeded(
             plan = planUi.plan,
             contribution = optContrib,
@@ -5502,9 +5638,14 @@ class LedgerViewModel(
             _optimisticallyUpsertedTxs.update { it + (payrollExpenseTx.id to payrollExpenseTx) }
         }
         refreshDashboardStateImmediate()
+        val folderSuffix = if (effectiveStatus == ContributionStatus.EN_CAJA && resolvedFolderSlot.isNotEmpty()) {
+            " • Guardar en hoja $resolvedFolderSlot"
+        } else {
+            ""
+        }
         postBanner(
             if (effectiveStatus == ContributionStatus.EN_CAJA) {
-                "¡Apartado en caja ($resolvedAccountName) por $${formatAmount(amountToApply)} en ${planUi.plan.displayLabel}!"
+                "¡Apartado en caja ($resolvedAccountName) por $${formatAmount(amountToApply)} en ${planUi.plan.displayLabel}$folderSuffix!"
             } else {
                 "¡Aporte (${effectiveStatus.label}) de $${formatAmount(amountToApply)} aplicado a ${planUi.plan.displayLabel}!"
             }
@@ -5520,7 +5661,8 @@ class LedgerViewModel(
                 accountId = optContrib.accountId,
                 accountName = optContrib.accountName,
                 contributionId = contribId,
-                contributionStatus = effectiveStatus
+                contributionStatus = effectiveStatus,
+                walletFolderSlot = slotToPersist
             )
             if (result.isSuccess) {
                 commitAndReleaseTempContributions(upserted = mapOf(contribId to optContrib))
@@ -5622,20 +5764,41 @@ class LedgerViewModel(
                 status = ContributionStatus.PAGADO
             )
         }
+        val releasedFolderSlot = planUi.plan.normalizedWalletFolderSlot
+        val planWithReleasedFolder = if (releasedFolderSlot.isNotEmpty() && planUi.plan.id.isNotBlank()) {
+            sessionManuallyAssignedFolderPlanIds.remove(planUi.plan.id)
+            planUi.plan.copy(walletFolderSlot = "")
+        } else {
+            null
+        }
 
         _optimisticallyUpsertedContributions.update { it + optimisticMap }
+        if (planWithReleasedFolder != null) {
+            _optimisticallyUpsertedPlans.update { it + (planWithReleasedFolder.id to planWithReleasedFolder) }
+        }
         if (payrollExpensesToSync.isNotEmpty()) {
             _optimisticallyUpsertedTxs.update { it + payrollExpensesToSync.associateBy { tx -> tx.id } }
         }
         refreshDashboardStateImmediate()
+        val releasedSlotSuffix = if (releasedFolderSlot.isNotEmpty()) {
+            " • Hoja $releasedFolderSlot liberada"
+        } else {
+            ""
+        }
         postBanner(
-            "¡Pago entregado! $${formatAmount(totalDelivered)} marcado como pagado en ${planUi.plan.displayLabel}"
+            "¡Pago entregado! $${formatAmount(totalDelivered)} marcado como pagado en ${planUi.plan.displayLabel}$releasedSlotSuffix"
         )
 
         launchSyncTask {
-            val result = repository.markContributionsAsPaidBatch(updatedContribs)
+            val result = repository.markContributionsAsPaidBatch(
+                updatedContributions = updatedContribs,
+                planIdToReleaseFolderSlot = planWithReleasedFolder?.id
+            )
             if (result.isSuccess) {
                 commitAndReleaseTempContributions(upserted = optimisticMap)
+                if (planWithReleasedFolder != null) {
+                    commitAndReleaseTempPlans(upserted = mapOf(planWithReleasedFolder.id to planWithReleasedFolder))
+                }
                 payrollExpensesToSync.forEach { tx ->
                     val txRes = repository.addTransactionWithSync(tx)
                     if (txRes.isSuccess) {
@@ -5647,6 +5810,9 @@ class LedgerViewModel(
                 }
             } else {
                 _optimisticallyUpsertedContributions.update { it - optimisticMap.keys }
+                if (planWithReleasedFolder != null) {
+                    _optimisticallyUpsertedPlans.update { it - planWithReleasedFolder.id }
+                }
                 if (payrollExpensesToSync.isNotEmpty()) {
                     _optimisticallyUpsertedTxs.update { it - payrollExpensesToSync.map { tx -> tx.id }.toSet() }
                 }
@@ -5672,12 +5838,15 @@ class LedgerViewModel(
         val nowMs = System.currentTimeMillis()
         val batchContribs = linkedMapOf<String, PaymentContribution>()
         val batchPlans = linkedMapOf<String, PaymentPlan>()
+        val reservedSlotsInBatch = mutableSetOf<String>()
+        val groupAssignedSlotsInBatch = mutableMapOf<String, String>()
 
         data class BatchSyncSpec(
             val originalPlan: PaymentPlan,
             val updatedPlan: PaymentPlan,
             val contribution: PaymentContribution,
-            val effectiveStatus: ContributionStatus
+            val effectiveStatus: ContributionStatus,
+            val assignedFolderSlot: String?
         )
 
         val syncSpecs = validEntries.map { (planUi, amountToApply) ->
@@ -5715,7 +5884,39 @@ class LedgerViewModel(
                 targetAccountId = resolvedAccountId,
                 targetAccountName = resolvedAccountName
             )
-            val updatedPlan = planUi.plan.copy(paidAmount = newTotalPaid, status = nextStatus)
+            val slotToPersist = if (
+                effectiveStatus == ContributionStatus.EN_CAJA &&
+                planUi.plan.normalizedWalletFolderSlot.isEmpty()
+            ) {
+                val suggested = resolveOrSuggestWalletFolderSlotForEnCaja(
+                    planUi = planUi,
+                    alreadyReservedSlots = reservedSlotsInBatch,
+                    groupAssignedSlots = groupAssignedSlotsInBatch
+                )
+                if (suggested.isNotEmpty()) {
+                    reservedSlotsInBatch.add(suggested)
+                    PaymentPlan.resolveReadyAccountGroupLabel(
+                        name = planUi.plan.name,
+                        displayLabel = planUi.plan.displayLabel
+                    )?.let { groupLabel ->
+                        groupAssignedSlotsInBatch[PaymentPlan.normalizeMotivoText(groupLabel)] = suggested
+                    }
+                    if (planUi.plan.groupId.isNotBlank()) {
+                        groupAssignedSlotsInBatch["series:${planUi.plan.groupId}"] = suggested
+                    }
+                    autoReleasedStaleFolderPlanIds.remove(planUi.plan.id)
+                    suggested
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            val updatedPlan = planUi.plan.copy(
+                paidAmount = newTotalPaid,
+                status = nextStatus,
+                walletFolderSlot = slotToPersist ?: planUi.plan.walletFolderSlot
+            )
 
             batchContribs[contribId] = optContrib
             batchPlans[planUi.plan.id] = updatedPlan
@@ -5724,7 +5925,8 @@ class LedgerViewModel(
                 originalPlan = planUi.plan,
                 updatedPlan = updatedPlan,
                 contribution = optContrib,
-                effectiveStatus = effectiveStatus
+                effectiveStatus = effectiveStatus,
+                assignedFolderSlot = slotToPersist
             )
         }
 
@@ -5757,7 +5959,8 @@ class LedgerViewModel(
                     accountId = spec.contribution.accountId,
                     accountName = spec.contribution.accountName,
                     contributionId = spec.contribution.id,
-                    contributionStatus = spec.effectiveStatus
+                    contributionStatus = spec.effectiveStatus,
+                    walletFolderSlot = spec.assignedFolderSlot
                 )
                 val syncedPayrollTx = batchPayrollTxs[spec.contribution.id]
                 if (result.isSuccess) {
@@ -5825,7 +6028,26 @@ class LedgerViewModel(
             targetAccountId = resolvedAccountId,
             targetAccountName = resolvedAccountName
         )
-        val updatedPlan = planUi.plan.copy(paidAmount = newTotalPaid, status = nextStatus)
+        val resolvedFolderSlot = if (effectiveStatus == ContributionStatus.EN_CAJA) {
+            resolveOrSuggestWalletFolderSlotForEnCaja(planUi = planUi)
+        } else {
+            planUi.plan.normalizedWalletFolderSlot
+        }
+        val slotToPersist = if (
+            effectiveStatus == ContributionStatus.EN_CAJA &&
+            planUi.plan.normalizedWalletFolderSlot.isEmpty() &&
+            resolvedFolderSlot.isNotEmpty()
+        ) {
+            autoReleasedStaleFolderPlanIds.remove(planUi.plan.id)
+            resolvedFolderSlot
+        } else {
+            null
+        }
+        val updatedPlan = planUi.plan.copy(
+            paidAmount = newTotalPaid,
+            status = nextStatus,
+            walletFolderSlot = slotToPersist ?: planUi.plan.walletFolderSlot
+        )
         val payrollExpenseTx = buildDirectPaidPayrollExpenseIfNeeded(
             plan = planUi.plan,
             contribution = optContrib,
@@ -5842,7 +6064,12 @@ class LedgerViewModel(
         } else {
             effectiveStatus.label
         }
-        postBanner("¡Aporte ($destinationSuffix) de $${formatAmount(amount)} registrado en ${planUi.plan.displayLabel}!")
+        val folderSuffix = if (effectiveStatus == ContributionStatus.EN_CAJA && resolvedFolderSlot.isNotEmpty()) {
+            " • Guardar en hoja $resolvedFolderSlot"
+        } else {
+            ""
+        }
+        postBanner("¡Aporte ($destinationSuffix) de $${formatAmount(amount)} registrado en ${planUi.plan.displayLabel}$folderSuffix!")
 
         launchSyncTask {
             val result = repository.addPaymentContribution(
@@ -5854,7 +6081,8 @@ class LedgerViewModel(
                 accountId = optContrib.accountId,
                 accountName = optContrib.accountName,
                 contributionId = contribId,
-                contributionStatus = effectiveStatus
+                contributionStatus = effectiveStatus,
+                walletFolderSlot = slotToPersist
             )
             if (result.isSuccess) {
                 commitAndReleaseTempContributions(upserted = mapOf(contribId to optContrib))
@@ -5927,12 +6155,22 @@ class LedgerViewModel(
             targetAccountId = resolvedAccountId,
             targetAccountName = resolvedAccountName
         )
+        val remainingEnCajaAfterUpdate = planUi.contributions
+            .map { if (it.id == contribution.id) updatedContrib else it }
+            .filter { it.resolveStatusForPlan(planUi.plan) == ContributionStatus.EN_CAJA }
+            .sumOf { it.amount }
+        val shouldClearFolderAfterUpdate = remainingEnCajaAfterUpdate <= 0.009 &&
+            planUi.plan.normalizedWalletFolderSlot.isNotEmpty()
+        if (shouldClearFolderAfterUpdate) {
+            sessionManuallyAssignedFolderPlanIds.remove(planUi.plan.id)
+        }
         val updatedPlan = planUi.plan.copy(
             paidAmount = updatedTotalPaid,
             status = nextStatus,
             paidAtMillis = if (hasPendingBalance) 0L else planUi.plan.paidAtMillis,
             paidFromAccountId = if (hasPendingBalance) "" else planUi.plan.paidFromAccountId,
-            paidFromAccountName = if (hasPendingBalance) "" else planUi.plan.paidFromAccountName
+            paidFromAccountName = if (hasPendingBalance) "" else planUi.plan.paidFromAccountName,
+            walletFolderSlot = if (shouldClearFolderAfterUpdate) "" else planUi.plan.walletFolderSlot
         )
 
         var siblingExpenseTx: LedgerTransaction? = null
@@ -6056,7 +6294,8 @@ class LedgerViewModel(
             val result = repository.updatePaymentContribution(
                 plan = planUi.plan,
                 updatedContribution = updatedContrib,
-                newTotalPaid = updatedTotalPaid
+                newTotalPaid = updatedTotalPaid,
+                clearWalletFolderSlot = shouldClearFolderAfterUpdate
             )
             if (result.isSuccess) {
                 if (updatedContrib.id.isNotBlank()) {
@@ -6138,12 +6377,22 @@ class LedgerViewModel(
             planUi.plan.status == PaymentPlanStatus.PAID.name -> PaymentPlanStatus.PAID.name
             else -> PaymentPlanStatus.COMPLETED.name
         }
+        val remainingEnCajaAfterDelete = planUi.contributions
+            .filter { it.id != contribId }
+            .filter { it.resolveStatusForPlan(planUi.plan) == ContributionStatus.EN_CAJA }
+            .sumOf { it.amount }
+        val shouldClearFolderAfterDelete = remainingEnCajaAfterDelete <= 0.009 &&
+            planUi.plan.normalizedWalletFolderSlot.isNotEmpty()
+        if (shouldClearFolderAfterDelete) {
+            sessionManuallyAssignedFolderPlanIds.remove(planUi.plan.id)
+        }
         val updatedPlan = planUi.plan.copy(
             paidAmount = updatedTotalPaid,
             status = nextStatus,
             paidAtMillis = if (hasPendingBalance) 0L else planUi.plan.paidAtMillis,
             paidFromAccountId = if (hasPendingBalance) "" else planUi.plan.paidFromAccountId,
-            paidFromAccountName = if (hasPendingBalance) "" else planUi.plan.paidFromAccountName
+            paidFromAccountName = if (hasPendingBalance) "" else planUi.plan.paidFromAccountName,
+            walletFolderSlot = if (shouldClearFolderAfterDelete) "" else planUi.plan.walletFolderSlot
         )
 
         var linkedPayrollIdToDelete: String? = null
@@ -6206,7 +6455,8 @@ class LedgerViewModel(
             val result = repository.deletePaymentContribution(
                 plan = planUi.plan,
                 contributionId = contribution.id,
-                newTotalPaid = updatedTotalPaid
+                newTotalPaid = updatedTotalPaid,
+                clearWalletFolderSlot = shouldClearFolderAfterDelete
             )
             if (result.isSuccess) {
                 commitAndReleaseTempPlans(upserted = mapOf(planUi.plan.id to updatedPlan))
@@ -6513,6 +6763,9 @@ class LedgerViewModel(
         val effectivePaid = maxOf(survivingExistingSum + addedContribsSum, planUi.plan.totalAmount)
 
         val releasedFolderSlot = planUi.plan.normalizedWalletFolderSlot
+        if (releasedFolderSlot.isNotEmpty()) {
+            sessionManuallyAssignedFolderPlanIds.remove(planUi.plan.id)
+        }
         val paidPlan = planUi.plan.copy(
             paidAmount = effectivePaid,
             status = PaymentPlanStatus.PAID.name,

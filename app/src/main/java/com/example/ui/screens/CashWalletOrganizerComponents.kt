@@ -1144,6 +1144,11 @@ internal fun WalletFolderSlotPickerDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val closestFreeSlot = remember(slotOccupantsMap) {
+                        PaymentPlan.WALLET_FOLDER_SLOTS.firstOrNull { candidateSlot ->
+                            slotOccupantsMap[candidateSlot].isNullOrEmpty()
+                        }.orEmpty()
+                    }
                     val slotRows = PaymentPlan.WALLET_FOLDER_SLOTS.chunked(2)
                     slotRows.forEach { rowSlots ->
                         Row(
@@ -1154,6 +1159,7 @@ internal fun WalletFolderSlotPickerDialog(
                                 val isSelected = currentSlot == slot
                                 val occupants = slotOccupantsMap[slot].orEmpty()
                                 val isOccupied = occupants.isNotEmpty()
+                                val isSuggestedFree = currentSlot.isEmpty() && !isOccupied && slot == closestFreeSlot
                                 val occupantGroupLabels = occupants.mapNotNull { occ ->
                                     PaymentPlan.resolveReadyAccountGroupLabel(
                                         name = occ.planUi.plan.name,
@@ -1163,6 +1169,7 @@ internal fun WalletFolderSlotPickerDialog(
                                 }.distinct()
                                 val subtitle = when {
                                     isSelected -> "Hoja actual"
+                                    isSuggestedFree -> "Sugerida • Hoja libre"
                                     occupants.isNotEmpty() && occupantGroupLabels.size == 1 &&
                                         occupants.all {
                                             PaymentPlan.resolveReadyAccountGroupLabel(
@@ -1179,16 +1186,19 @@ internal fun WalletFolderSlotPickerDialog(
 
                                 val tileBg = when {
                                     isSelected -> if (isDark) Color(0xFF312E81) else Color(0xFFEEF2FF)
+                                    isSuggestedFree -> if (isDark) Color(0xFF064E3B).copy(alpha = 0.5f) else Color(0xFFECFDF5)
                                     isOccupied -> if (isDark) Color(0xFF1E293B) else Color(0xFFFFFBEB)
                                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                                 }
                                 val tileBorder = when {
                                     isSelected -> if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+                                    isSuggestedFree -> if (isDark) Color(0xFF34D399) else Color(0xFF10B981)
                                     isOccupied -> if (isDark) Color(0xFFF59E0B).copy(alpha = 0.45f) else Color(0xFFFCD34D)
                                     else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                                 }
                                 val badgeColor = when {
                                     isSelected -> if (isDark) Color(0xFFC7D2FE) else Color(0xFF4338CA)
+                                    isSuggestedFree -> if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
                                     isOccupied -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
                                     else -> MaterialTheme.colorScheme.onSurface
                                 }
@@ -1287,8 +1297,40 @@ internal fun WalletFolderSlotPickerDialog(
 data class ResolvedContributionFolderInfo(
     val folderSlot: String,
     val groupLabel: String?,
-    val inheritedFromGroupOrSeries: Boolean = false
-)
+    val inheritedFromGroupOrSeries: Boolean = false,
+    val suggestedFolderSlot: String = ""
+) {
+    val effectiveDisplaySlot: String
+        get() = folderSlot.ifBlank { suggestedFolderSlot }
+    val isSuggestedOnly: Boolean
+        get() = folderSlot.isBlank() && suggestedFolderSlot.isNotBlank()
+}
+
+internal fun findOccupiedWalletFolderSlots(
+    allPlans: List<PaymentPlanUiModel>,
+    excludedPlanIds: Set<String> = emptySet()
+): Set<String> {
+    return allPlans
+        .asSequence()
+        .filter { candidate ->
+            candidate.plan.id !in excludedPlanIds &&
+                !candidate.isMarkedAsPaid &&
+                candidate.plan.status != PaymentPlanStatus.PAID.name &&
+                candidate.enCajaAmount > 0.009 &&
+                candidate.plan.normalizedWalletFolderSlot.isNotEmpty()
+        }
+        .map { it.plan.normalizedWalletFolderSlot }
+        .toSet()
+}
+
+internal fun suggestNextAvailableWalletFolderSlot(
+    allPlans: List<PaymentPlanUiModel>,
+    excludedPlanIds: Set<String> = emptySet(),
+    alreadyReservedSlots: Set<String> = emptySet()
+): String {
+    val occupied = findOccupiedWalletFolderSlots(allPlans, excludedPlanIds) + alreadyReservedSlots
+    return PaymentPlan.WALLET_FOLDER_SLOTS.firstOrNull { slot -> slot !in occupied }.orEmpty()
+}
 
 internal fun resolveEffectiveContributionFolder(
     plan: PaymentPlan,
@@ -1309,12 +1351,14 @@ internal fun resolveEffectiveContributionFolder(
         )
     }
 
-    val activeUnpaidPlans = allPlans.filter { candidate ->
-        !candidate.isMarkedAsPaid && candidate.plan.status != PaymentPlanStatus.PAID.name
+    val activePlansWithCash = allPlans.filter { candidate ->
+        !candidate.isMarkedAsPaid &&
+            candidate.plan.status != PaymentPlanStatus.PAID.name &&
+            candidate.enCajaAmount > 0.009
     }
 
     if (groupLabel != null) {
-        val groupSlot = activeUnpaidPlans
+        val groupSlot = activePlansWithCash
             .asSequence()
             .filter { candidate ->
                 candidate.plan.normalizedWalletFolderSlot.isNotEmpty() &&
@@ -1336,7 +1380,7 @@ internal fun resolveEffectiveContributionFolder(
     }
 
     if (plan.groupId.isNotBlank()) {
-        val seriesSlot = activeUnpaidPlans
+        val seriesSlot = activePlansWithCash
             .asSequence()
             .filter { candidate ->
                 candidate.plan.groupId == plan.groupId &&
@@ -1353,10 +1397,15 @@ internal fun resolveEffectiveContributionFolder(
         }
     }
 
+    val closestFreeSlot = suggestNextAvailableWalletFolderSlot(
+        allPlans = allPlans,
+        excludedPlanIds = setOf(plan.id)
+    )
     return ResolvedContributionFolderInfo(
         folderSlot = "",
         groupLabel = groupLabel,
-        inheritedFromGroupOrSeries = false
+        inheritedFromGroupOrSeries = false,
+        suggestedFolderSlot = closestFreeSlot
     )
 }
 
@@ -1366,7 +1415,8 @@ internal data class ContributionFolderDestination(
     val folderSlot: String,
     val amount: Double,
     val itemCount: Int,
-    val isGroupedCategory: Boolean
+    val isGroupedCategory: Boolean,
+    val isSuggested: Boolean = false
 ) {
     val sortFolderIndex: Int
         get() = PaymentPlan.walletFolderSlotSortIndex(folderSlot)
@@ -1381,6 +1431,7 @@ internal fun buildMultiSelectFolderDestinations(
 
     val groupedBuckets = linkedMapOf<String, MutableList<Pair<PaymentPlanUiModel, Double>>>()
     val destinations = mutableListOf<ContributionFolderDestination>()
+    val reservedSuggestedSlots = mutableSetOf<String>()
 
     selectedPlansWithAmounts.forEach { entry ->
         val plan = entry.first.plan
@@ -1397,6 +1448,19 @@ internal fun buildMultiSelectFolderDestinations(
                 allPlans = allPlans,
                 customGroupLabels = customGroupLabels
             )
+            val assignedSlot = resolved.folderSlot
+            val suggestedSlot = if (assignedSlot.isBlank()) {
+                suggestNextAvailableWalletFolderSlot(
+                    allPlans = allPlans,
+                    excludedPlanIds = setOf(plan.id),
+                    alreadyReservedSlots = reservedSuggestedSlots
+                ).also { nextFree ->
+                    if (nextFree.isNotEmpty()) reservedSuggestedSlots.add(nextFree)
+                }
+            } else {
+                ""
+            }
+            val effectiveSlot = assignedSlot.ifBlank { suggestedSlot }
             val cleanTitle = plan.displayLabel
                 .ifBlank { plan.name }
                 .replace(" & [", " [")
@@ -1404,10 +1468,11 @@ internal fun buildMultiSelectFolderDestinations(
                 ContributionFolderDestination(
                     key = "plan_${plan.id}",
                     displayLabel = cleanTitle,
-                    folderSlot = resolved.folderSlot,
+                    folderSlot = effectiveSlot,
                     amount = entry.second,
                     itemCount = 1,
-                    isGroupedCategory = false
+                    isGroupedCategory = false,
+                    isSuggested = assignedSlot.isBlank() && suggestedSlot.isNotBlank()
                 )
             )
         }
@@ -1424,6 +1489,18 @@ internal fun buildMultiSelectFolderDestinations(
             }
             .minByOrNull { PaymentPlan.walletFolderSlotSortIndex(it) }
             .orEmpty()
+        val suggestedGroupSlot = if (directOrResolvedSlot.isBlank()) {
+            suggestNextAvailableWalletFolderSlot(
+                allPlans = allPlans,
+                excludedPlanIds = entries.map { it.first.plan.id }.toSet(),
+                alreadyReservedSlots = reservedSuggestedSlots
+            ).also { nextFree ->
+                if (nextFree.isNotEmpty()) reservedSuggestedSlots.add(nextFree)
+            }
+        } else {
+            ""
+        }
+        val effectiveGroupSlot = directOrResolvedSlot.ifBlank { suggestedGroupSlot }
         val sumAmount = entries.sumOf { it.second }
         val count = entries.size
         val formattedGroupTitle = if (count > 1) "$groupLabel ($count)" else groupLabel
@@ -1431,10 +1508,11 @@ internal fun buildMultiSelectFolderDestinations(
             ContributionFolderDestination(
                 key = "group_${PaymentPlan.normalizeMotivoText(groupLabel)}",
                 displayLabel = formattedGroupTitle,
-                folderSlot = directOrResolvedSlot,
+                folderSlot = effectiveGroupSlot,
                 amount = sumAmount,
                 itemCount = count,
-                isGroupedCategory = true
+                isGroupedCategory = true,
+                isSuggested = directOrResolvedSlot.isBlank() && suggestedGroupSlot.isNotBlank()
             )
         )
     }
@@ -1507,26 +1585,27 @@ internal fun SingleContributionFolderGuideBanner(
     ) {
         val isDark = isDarkThemeActive
         val hasSlot = folderInfo.folderSlot.isNotBlank()
-        val containerColor = if (hasSlot) {
-            if (isDark) Color(0xFF1E1B4B).copy(alpha = 0.78f) else Color(0xFFEEF2FF)
-        } else {
-            if (isDark) Color(0xFF451A03).copy(alpha = 0.45f) else Color(0xFFFFFBEB)
+        val isSuggestedOnly = folderInfo.isSuggestedOnly
+        val containerColor = when {
+            hasSlot -> if (isDark) Color(0xFF1E1B4B).copy(alpha = 0.78f) else Color(0xFFEEF2FF)
+            isSuggestedOnly -> if (isDark) Color(0xFF064E3B).copy(alpha = 0.52f) else Color(0xFFECFDF5)
+            else -> if (isDark) Color(0xFF451A03).copy(alpha = 0.45f) else Color(0xFFFFFBEB)
         }
-        val borderColor = if (hasSlot) {
-            if (isDark) Color(0xFF818CF8).copy(alpha = 0.6f) else Color(0xFFA5B4FC)
-        } else {
-            if (isDark) Color(0xFFF59E0B).copy(alpha = 0.55f) else Color(0xFFFCD34D)
+        val borderColor = when {
+            hasSlot -> if (isDark) Color(0xFF818CF8).copy(alpha = 0.6f) else Color(0xFFA5B4FC)
+            isSuggestedOnly -> if (isDark) Color(0xFF34D399).copy(alpha = 0.65f) else Color(0xFF6EE7B7)
+            else -> if (isDark) Color(0xFFF59E0B).copy(alpha = 0.55f) else Color(0xFFFCD34D)
         }
-        val accentColor = if (hasSlot) {
-            if (isDark) Color(0xFFC7D2FE) else Color(0xFF3730A3)
-        } else {
-            if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+        val accentColor = when {
+            hasSlot -> if (isDark) Color(0xFFC7D2FE) else Color(0xFF3730A3)
+            isSuggestedOnly -> if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
+            else -> if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
         }
 
-        val headline = if (hasSlot) {
-            "Guardar aportación en hoja ${folderInfo.folderSlot}"
-        } else {
-            "Sin hoja de cartera asignada"
+        val headline = when {
+            hasSlot -> "Guardar aportación en hoja ${folderInfo.folderSlot}"
+            isSuggestedOnly -> "Hoja sugerida: ${folderInfo.suggestedFolderSlot}"
+            else -> "Todas las hojas (A1–A14) ocupadas"
         }
         val subtitle = when {
             hasSlot && folderInfo.groupLabel != null ->
@@ -1535,6 +1614,10 @@ internal fun SingleContributionFolderGuideBanner(
             hasSlot ->
                 "Cartera organizadora" +
                     if (onAssignOrChangeFolder != null) " • Toca para cambiar" else ""
+            isSuggestedOnly && folderInfo.groupLabel != null ->
+                "Primera hoja libre para ${folderInfo.groupLabel} • Se asignará al aportar o toca para cambiar"
+            isSuggestedOnly ->
+                "Primera hoja libre en tu libreta • Se asignará al aportar o toca para cambiar"
             folderInfo.groupLabel != null ->
                 "Toca para elegir hoja (A1–A14) para ${folderInfo.groupLabel}"
             else ->
@@ -1607,18 +1690,22 @@ internal fun SingleContributionFolderGuideBanner(
 
                 Surface(
                     shape = RoundedCornerShape(9.dp),
-                    color = if (hasSlot) {
-                        if (isDark) Color(0xFF4338CA) else Color(0xFF4F46E5)
-                    } else {
-                        accentColor.copy(alpha = if (isDark) 0.24f else 0.16f)
+                    color = when {
+                        hasSlot -> if (isDark) Color(0xFF4338CA) else Color(0xFF4F46E5)
+                        isSuggestedOnly -> if (isDark) Color(0xFF059669) else Color(0xFF10B981)
+                        else -> accentColor.copy(alpha = if (isDark) 0.24f else 0.16f)
                     }
                 ) {
                     Text(
-                        text = if (hasSlot) folderInfo.folderSlot else "+ Hoja",
+                        text = when {
+                            hasSlot -> folderInfo.folderSlot
+                            isSuggestedOnly -> "Sug. ${folderInfo.suggestedFolderSlot}"
+                            else -> "+ Hoja"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        fontFamily = if (hasSlot) JetBrainsMonoFamily else MaterialTheme.typography.labelMedium.fontFamily,
-                        color = if (hasSlot) Color.White else accentColor,
+                        fontFamily = if (hasSlot || isSuggestedOnly) JetBrainsMonoFamily else MaterialTheme.typography.labelMedium.fontFamily,
+                        color = if (hasSlot || isSuggestedOnly) Color.White else accentColor,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     )
                 }
@@ -1688,10 +1775,18 @@ internal fun MultiSelectFolderDestinationsStrip(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(7.dp),
-                            color = if (hasSlot) Color(0xFF4338CA) else Color.White.copy(alpha = 0.14f)
+                            color = when {
+                                hasSlot && dest.isSuggested -> Color(0xFF059669)
+                                hasSlot -> Color(0xFF4338CA)
+                                else -> Color.White.copy(alpha = 0.14f)
+                            }
                         ) {
                             Text(
-                                text = if (hasSlot) dest.folderSlot else "Sin hoja",
+                                text = when {
+                                    hasSlot && dest.isSuggested -> "Sug. ${dest.folderSlot}"
+                                    hasSlot -> dest.folderSlot
+                                    else -> "Sin hoja"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontFamily = if (hasSlot) JetBrainsMonoFamily else MaterialTheme.typography.labelSmall.fontFamily,

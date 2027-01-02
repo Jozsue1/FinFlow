@@ -1710,7 +1710,8 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         accountId: String = "acc_efectivo",
         accountName: String = "Efectivo",
         contributionId: String = "",
-        contributionStatus: ContributionStatus = plan.defaultContributionStatus()
+        contributionStatus: ContributionStatus = plan.defaultContributionStatus(),
+        walletFolderSlot: String? = null
     ): Result<String> {
         val uid = requireUserId()
         require(plan.id.isNotBlank()) { "Plan ID must not be blank" }
@@ -1743,14 +1744,15 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         return try {
             val batch = db.batch()
             batch.set(contribRef, contribution.toCreateMap(uid))
-            batch.update(
-                planRef,
-                mapOf(
-                    "paidAmount" to newTotalPaid.coerceAtLeast(0.0),
-                    "status" to nextStatus,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val planUpdates = mutableMapOf<String, Any>(
+                "paidAmount" to newTotalPaid.coerceAtLeast(0.0),
+                "status" to nextStatus,
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (walletFolderSlot != null) {
+                planUpdates["walletFolderSlot"] = PaymentPlan.normalizeWalletFolderSlot(walletFolderSlot)
+            }
+            batch.update(planRef, planUpdates)
             batch.commit().awaitWithOfflineSupport()
             Result.success(contribId)
         } catch (e: CancellationException) {
@@ -1930,7 +1932,8 @@ class LedgerRepository(private val db: FirebaseFirestore) {
     suspend fun updatePaymentContribution(
         plan: PaymentPlan,
         updatedContribution: PaymentContribution,
-        newTotalPaid: Double
+        newTotalPaid: Double,
+        clearWalletFolderSlot: Boolean = false
     ): Result<Unit> {
         val uid = requireUserId()
         require(updatedContribution.id.isNotBlank()) { "Contribution ID must not be blank" }
@@ -1969,6 +1972,9 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                 planUpdates["paidFromAccountId"] = ""
                 planUpdates["paidFromAccountName"] = ""
             }
+            if (clearWalletFolderSlot) {
+                planUpdates["walletFolderSlot"] = ""
+            }
             batch.update(planRef, planUpdates)
             batch.commit().awaitWithOfflineSupport()
             Result.success(Unit)
@@ -1981,28 +1987,51 @@ class LedgerRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun markContributionsAsPaidBatch(
-        updatedContributions: List<PaymentContribution>
+        updatedContributions: List<PaymentContribution>,
+        planIdToReleaseFolderSlot: String? = null
     ): Result<Unit> {
         val uid = requireUserId()
         val validContribs = updatedContributions.filter { it.id.isNotBlank() }.distinctBy { it.id }
-        if (validContribs.isEmpty()) return Result.success(Unit)
-        val contribCollection = db.collection("users").document(uid)
-            .collection("payment_contributions")
+        val cleanReleasePlanId = planIdToReleaseFolderSlot?.trim().orEmpty()
+        if (validContribs.isEmpty() && cleanReleasePlanId.isEmpty()) return Result.success(Unit)
+        val userDoc = db.collection("users").document(uid)
+        val contribCollection = userDoc.collection("payment_contributions")
+        val planCollection = userDoc.collection("payment_plans")
         return try {
-            validContribs.chunked(400).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { contrib ->
-                    batch.update(
-                        contribCollection.document(contrib.id),
-                        mapOf(
-                            "note" to contrib.note.trim().take(200),
-                            "accountId" to contrib.accountId.trim().take(80),
-                            "accountName" to contrib.accountName.trim().take(100),
-                            "updatedAt" to FieldValue.serverTimestamp()
+            var releasedPlanInBatch = false
+            if (validContribs.isNotEmpty()) {
+                validContribs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { contrib ->
+                        batch.update(
+                            contribCollection.document(contrib.id),
+                            mapOf(
+                                "note" to contrib.note.trim().take(200),
+                                "accountId" to contrib.accountId.trim().take(80),
+                                "accountName" to contrib.accountName.trim().take(100),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
+                    }
+                    if (!releasedPlanInBatch && cleanReleasePlanId.isNotEmpty()) {
+                        batch.update(
+                            planCollection.document(cleanReleasePlanId),
+                            mapOf(
+                                "walletFolderSlot" to "",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        releasedPlanInBatch = true
+                    }
+                    batch.commit().awaitWithOfflineSupport()
                 }
-                batch.commit().awaitWithOfflineSupport()
+            } else if (cleanReleasePlanId.isNotEmpty()) {
+                planCollection.document(cleanReleasePlanId).update(
+                    mapOf(
+                        "walletFolderSlot" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWithOfflineSupport()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -2016,7 +2045,8 @@ class LedgerRepository(private val db: FirebaseFirestore) {
     suspend fun deletePaymentContribution(
         plan: PaymentPlan,
         contributionId: String,
-        newTotalPaid: Double
+        newTotalPaid: Double,
+        clearWalletFolderSlot: Boolean = false
     ): Result<Unit> {
         val uid = requireUserId()
         require(contributionId.isNotBlank()) { "Contribution ID must not be blank" }
@@ -2044,6 +2074,9 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                 planUpdates["paidAtMillis"] = 0L
                 planUpdates["paidFromAccountId"] = ""
                 planUpdates["paidFromAccountName"] = ""
+            }
+            if (clearWalletFolderSlot) {
+                planUpdates["walletFolderSlot"] = ""
             }
             batch.update(planRef, planUpdates)
             batch.commit().awaitWithOfflineSupport()

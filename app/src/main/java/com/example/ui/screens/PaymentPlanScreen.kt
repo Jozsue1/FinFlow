@@ -3200,7 +3200,7 @@ fun PaymentPlanAccountCard(
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (resolvedFolderInfo != null && resolvedFolderInfo.folderSlot.isNotBlank()) {
+                        if (planUi.enCajaAmount > 0.009 && resolvedFolderInfo != null && resolvedFolderInfo.folderSlot.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             CompactContributionFolderPill(
                                 folderInfo = resolvedFolderInfo,
@@ -3616,7 +3616,9 @@ fun PaymentPlanAccountCard(
                     )
                 }
 
-                val hasAssignedFolderPill = resolvedFolderInfo != null && resolvedFolderInfo.folderSlot.isNotBlank()
+                val hasAssignedFolderPill = planUi.enCajaAmount > 0.009 &&
+                    resolvedFolderInfo != null &&
+                    resolvedFolderInfo.folderSlot.isNotBlank()
                 if (planUi.enCajaAmount > 0.009 || planUi.pagadoAmount > 0.009 || hasAssignedFolderPill) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3706,7 +3708,7 @@ fun PaymentPlanAccountCard(
                     exit = scaleOut(targetScale = 0.8f, animationSpec = tween(200)) + fadeOut(animationSpec = tween(200))
                 ) {
                     CardContributionCheckAnimationBanner(
-                        folderSlot = resolvedFolderInfo?.folderSlot.orEmpty(),
+                        folderSlot = resolvedFolderInfo?.effectiveDisplaySlot.orEmpty(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("card_contribution_check_anim_${plan.id}")
